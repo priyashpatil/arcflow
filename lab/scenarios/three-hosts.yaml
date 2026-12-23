@@ -1,0 +1,57 @@
+# A small shop: a web tier, an API, and a database host, plus a switch, a
+# private peer without an exporter, and a worker that joins later.
+network: lab
+
+hosts:
+  - name: web-1
+    address: 10.10.0.11
+    labels: { site: blr-1, env: lab }
+    workloads:
+      - { key: compose/shop/web, kind: compose, group: shop, role: frontend,
+          name: web, image: "nginx:1.27", listen: [tcp/80] }
+
+  - name: app-1
+    address: 10.10.0.21
+    labels: { site: blr-1, env: lab }
+    workloads:
+      - { key: compose/shop/api, kind: compose, group: shop, role: backend,
+          name: api, image: "ghcr.io/example/shop-api:2.4", listen: [tcp/8080] }
+      - { key: systemd/app-1/node_exporter.service, kind: systemd,
+          name: node_exporter.service, listen: [tcp/9100] }
+
+  - name: db-1
+    address: 10.10.0.31
+    labels: { site: blr-1, env: lab }
+    workloads:
+      - { key: compose/shop/db, kind: compose, group: shop, role: database,
+          name: db, image: "postgres:17", listen: [tcp/5432] }
+      - { key: compose/shop/cache, kind: compose, group: shop, role: cache,
+          name: cache, image: "redis:7", listen: [tcp/6379] }
+
+  - name: worker-1
+    address: 10.10.0.41
+    labels: { site: blr-1, env: lab }
+    join_at: 4m
+    workloads:
+      - { key: compose/shop/worker, kind: compose, group: shop, role: worker,
+          name: worker, image: "ghcr.io/example/shop-worker:2.4" }
+
+devices:
+  - { name: core-switch, address: 10.10.0.1, port: 161 }
+
+connections:
+  - { from: public, to: "web-1:80", connections: 20, sent_bps: 50000, received_bps: 400000 }
+  - { from: web-1/compose/shop/web, to: "app-1:8080", connections: 8, sent_bps: 40000, received_bps: 300000 }
+  - { from: app-1/compose/shop/api, to: "db-1:5432", connections: 10, sent_bps: 200000, received_bps: 600000 }
+  - { from: app-1/compose/shop/api, to: "db-1:6379", connections: 4, sent_bps: 30000, received_bps: 30000 }
+  - { from: app-1/compose/shop/api, to: "public:443", connections: 2, sent_bps: 5000, received_bps: 8000 }
+  - { from: web-1/compose/shop/web, to: "10.10.0.99:9000", connections: 1, sent_bps: 1000, received_bps: 1000 }
+  - { from: app-1/compose/shop/api, to: "10.10.0.1:161", proto: udp, connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: worker-1/compose/shop/worker, to: "db-1:5432", connections: 2, sent_bps: 20000, received_bps: 50000 }
+  - { from: worker-1/compose/shop/worker, to: "db-1:6379", connections: 2, sent_bps: 10000, received_bps: 10000 }
+
+events:
+  - { at: 3m, action: traffic, from: app-1/compose/shop/api, factor: 10 }
+  - { at: 5m, action: traffic, from: app-1/compose/shop/api, factor: 1 }
+  - { at: 6m, action: down, host: db-1 }
+  - { at: 8m, action: up, host: db-1 }

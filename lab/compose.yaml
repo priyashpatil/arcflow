@@ -1,0 +1,64 @@
+# The ArcFlow lab; see docs/architecture/lab.md.
+# Run from the repository root: docker compose -f lab/compose.yaml up -d --build
+name: arcflow-lab
+
+services:
+  sim:
+    build:
+      context: ..
+      dockerfile: lab/sim/Dockerfile
+    command: ["-scenario=/scenarios/${SCENARIO:-three-hosts}.yaml", "-advertise=sim:9100"]
+    volumes:
+      - ./scenarios:/scenarios:ro
+    ports:
+      - "127.0.0.1:9100:9100"
+
+  # The real exporter, reading the Docker host's own sockets. The redis pair
+  # below gives it live traffic to report.
+  exporter:
+    build:
+      context: ..
+      dockerfile: cmd/arcflow-exporter/Dockerfile
+    command: ["--host=docker-lab", "--network=docker-lab"]
+    pid: host
+    cgroup: host
+    privileged: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  redis:
+    image: redis:8-alpine
+
+  redis-client:
+    image: redis:8-alpine
+    command: ["redis-cli", "-h", "redis", "-r", "-1", "-i", "1", "PING"]
+    depends_on: [redis]
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.159.0
+    command:
+      - -promscrape.config=/etc/victoriametrics/scrape.yaml
+      - -promscrape.httpSDCheckInterval=15s
+      - -retentionPeriod=30d
+      - -storageDataPath=/storage
+    volumes:
+      - ./victoriametrics:/etc/victoriametrics:ro # a folder, so edits survive a SIGHUP reload
+      - victoriametrics:/storage
+    ports:
+      - "127.0.0.1:8428:8428"
+
+  vmalert:
+    image: victoriametrics/vmalert:v1.159.0
+    command:
+      - -datasource.url=http://victoriametrics:8428
+      - -remoteWrite.url=http://victoriametrics:8428
+      - -remoteRead.url=http://victoriametrics:8428
+      - -rule=/rules/*.yaml
+      - -evaluationInterval=15s
+      - -notifier.blackhole
+    volumes:
+      - ./rules:/rules:ro
+    depends_on: [victoriametrics]
+
+volumes:
+  victoriametrics:

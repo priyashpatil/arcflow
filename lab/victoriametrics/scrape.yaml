@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # Simulated hosts; each target's `instance` is its simulated address.
+  - job_name: arcflow-exporter
+    http_sd_configs:
+      - url: http://sim:9100/sd/hosts
+    # The real exporter on the Docker host.
+    static_configs:
+      - targets: [exporter:9810]
+
+  # Simulated devices without an exporter, as snmp_exporter targets would be.
+  - job_name: devices
+    http_sd_configs:
+      - url: http://sim:9100/sd/devices

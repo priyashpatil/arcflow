@@ -7,10 +7,10 @@ exporters; everything from the metrics database onward is the real thing.
 ```diagram
 ╭──────────────────╮  scrape  ╭─────────────────╮ rules  ╭─────────╮
 │ simulator        │◀━━━━━━━━━│ VictoriaMetrics │◀──────▶│ vmalert │
-│ one /metrics per │          ╰────────┬────────╯ ALERTS ╰─────────╯
-│ simulated host   │  backfill         │ PromQL
-╰────────┬─────────╯─────────────────▶ │
-         │ reads                       ▼
+│ one /metrics per │          ╰────────┬──┬─────╯ ALERTS ╰─────────╯
+│ simulated host   │  backfill         │  │ scrape ╭───────────────╮
+╰────────┬─────────╯─────────────────▶ │  ╰───────▶│ real exporter │
+         │ reads                PromQL ▼           ╰───────────────╯
 ╭────────┴─────────╮          ╭─────────────────╮  SQL   ╭──────────╮
 │ scenario files   │          │ ArcFlow server  │───────▶│ Postgres │
 ╰──────────────────╯          ╰────────┬────────╯        ╰──────────╯
@@ -38,6 +38,9 @@ exporters; everything from the metrics database onward is the real thing.
   `instance` to its simulated host address.
 - **vmalert**: evaluates ordinary alert rules (`lab/rules`) over the
   simulated metrics and remote-writes `ALERTS` back to VictoriaMetrics.
+- **Real exporter** (`lab/compose.yaml`): `arcflow-exporter` reading the
+  Docker host's kernel, with a Redis server and client giving it live
+  traffic; it reports under its own `network`, apart from the simulation.
 - **ArcFlow and its Postgres**: the server under test, built from the repo.
 - **Zitadel**: the lab's identity provider, with its own Postgres; not part
   of ArcFlow and never shipped with it.
@@ -58,6 +61,6 @@ exporters; everything from the metrics database onward is the real thing.
   URL and OIDC settings, no lab-only code paths.
 - A scenario is a file; a new network shape is a new scenario, not new
   simulator code.
-- The simulator never reads the kernel; the real exporter's kernel collection
-  is tested separately, on one or two containers with real traffic.
+- The simulator never reads the kernel; only the real exporter does, on
+  containers with real traffic.
 - Lab services stay out of the ArcFlow image and its runtime dependencies.
