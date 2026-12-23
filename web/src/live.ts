@@ -44,11 +44,18 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
     if (q.parent) params.set('parent', q.parent);
     if (q.expand?.length) params.set('expand', q.expand.join(','));
     // An open node or link panel refetches when the map changes, so its
-    // traffic is from the same poll as the map.
-    const refreshDetails = () =>
-      qc.invalidateQueries({
-        predicate: (query) => ['getNode', 'getEdge'].includes((query.queryKey[0] as { _id?: string })._id ?? ''),
-      });
+    // traffic is from the same poll as the map. Events that arrive together
+    // make one refetch, and a refetch already running is kept, not replaced.
+    let refresh: ReturnType<typeof setTimeout> | undefined;
+    const refreshDetails = () => {
+      clearTimeout(refresh);
+      refresh = setTimeout(() =>
+        qc.invalidateQueries(
+          { predicate: (query) => ['getNode', 'getEdge'].includes((query.queryKey[0] as { _id?: string })._id ?? '') },
+          { cancelRefetch: false },
+        ),
+      200);
+    };
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const alive = () => {
       clearTimeout(watchdog);
@@ -105,6 +112,7 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
     alive();
     return () => {
       clearTimeout(watchdog);
+      clearTimeout(refresh);
       es.close();
     };
   }, [keyText, enabled, token, epoch]); // keyText stands for q and key
