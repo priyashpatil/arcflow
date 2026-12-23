@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Plus, X } from 'lucide-react';
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Datasource, DatasourceForm, DatasourcePatch, SecretState, TestResult } from '../api';
 import {
   createDatasourceMutation,
@@ -64,17 +65,20 @@ function DatasourcesPageBody() {
           ))}
         </div>
       )}
-      {(edit === 'new' || editing) && (
-        <div className="drawer-backdrop" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })}>
-          <aside className="drawer" onClick={(e) => e.stopPropagation()}>
-            <button className="close" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} title="Close">
-              <X size={18} />
-            </button>
-            <h2>{editing ? `Edit ${editing.name}` : 'Add datasource'}</h2>
-            <DatasourceEditor key={edit} ds={editing} onDone={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} />
-          </aside>
-        </div>
-      )}
+      {/* On body, so the drawer covers the top bar instead of sliding under it. */}
+      {(edit === 'new' || editing) &&
+        createPortal(
+          <div className="drawer-backdrop" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })}>
+            <aside className="drawer" onClick={(e) => e.stopPropagation()}>
+              <button className="close" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} title="Close">
+                <X size={18} />
+              </button>
+              <h2>{editing ? `Edit ${editing.name}` : 'Add datasource'}</h2>
+              <DatasourceEditor key={edit} ds={editing} onDone={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} />
+            </aside>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
