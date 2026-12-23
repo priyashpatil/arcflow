@@ -501,9 +501,9 @@ function Canvas(props: {
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
   // On a new generation: fit when the view or direction changed; after an
-  // expand or collapse, keep the toggled node where it was on screen until
-  // its new contents land, then fit the whole map as Fit view does; and hide
-  // links while cards slide to their new places.
+  // expand or collapse, keep the zoom and the toggled node where it was on
+  // screen, so the reader keeps their place; and hide links while cards
+  // slide to their new places.
   const prev = useRef<Gen>(undefined);
   const fitted = useRef('');
   const [settling, setSettling] = useState(false);
@@ -524,8 +524,7 @@ function Canvas(props: {
       const id = toggled.id;
       const a = old && absolute(old, id);
       const b = absolute(gen, id);
-      if (landed) fit(gen);
-      else if (a && b) {
+      if (a && b) {
         const vp = flow.getViewport();
         flow.setViewport({ x: vp.x - (b.x - a.x) * vp.zoom, y: vp.y - (b.y - a.y) * vp.zoom, zoom: vp.zoom }, { duration: 320 });
       }

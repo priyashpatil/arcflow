@@ -102,8 +102,9 @@ export function edgeLabel(e: Edge) {
 }
 
 // layout places a view's nodes and routes its links with ELK in a worker.
-// Nodes go in key order so the same view always lands in the same place.
-// Node positions are relative to the parent frame, as React Flow expects;
+// Nodes go in key order so the same view always lands in the same place,
+// and stay in that order within their layer, so an expand or collapse
+// doesn't reshuffle the siblings around it. Node positions are relative to the parent frame, as React Flow expects;
 // link routes are absolute.
 export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, direction: Direction): Promise<Layout> {
   const sorted = [...nodes].sort((a, b) => a.key.localeCompare(b.key));
@@ -123,7 +124,8 @@ export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, 
       'elk.direction': elkDirection[direction],
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
       'elk.json.edgeCoords': 'ROOT',
-      'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+      'elk.layered.considerModelOrder.strategy': 'PREFER_NODES',
+      'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
       'elk.layered.spacing.nodeNodeBetweenLayers': '64',
       'elk.layered.spacing.edgeNodeBetweenLayers': '24',
       'elk.spacing.nodeNode': '28',
