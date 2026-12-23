@@ -52,29 +52,20 @@ exporter, and Zitadel for sign-in. It needs Docker.
 
 ## Run it
 
-ArcFlow needs PostgreSQL, an OpenID Connect provider, a Prometheus or
-VictoriaMetrics server, and `arcflow-exporter` on each host it maps.
+ArcFlow needs PostgreSQL, an OpenID Connect provider, and a Prometheus or
+VictoriaMetrics server.
 
-1. Pull the image:
-
-   ```sh
-   docker pull ghcr.io/priyashpatil/arcflow
-   ```
-
-2. Configure it with the `ARCFLOW_` environment variables read in
-   `cmd/arcflow/main.go`; sign-in and secrets are covered in
-   [security.md](docs/architecture/security.md).
-3. Run the exporter on each host, from `ghcr.io/priyashpatil/arcflow-exporter`
-   or a binary on the [releases page](https://github.com/priyashpatil/arcflow/releases),
-   and have your metrics server scrape it; see
-   [exporter.md](docs/architecture/exporter.md).
-4. Sign in as an admin and add your metrics server under Datasources.
+1. [Deploy the server](docs/deploy.md) with Docker Compose, connect your
+   identity provider, and add your metrics database. Every setting is listed
+   there.
+2. [Run the exporter](docs/exporter.md) on each host you want on the map,
+   and have your metrics server scrape it.
 
 ## Docs
 
+- [Deploy](docs/deploy.md) and [exporter](docs/exporter.md) guides.
 - [Architecture](docs/architecture/README.md): the parts and how they connect.
-- [API](docs/spec/api.md), [metric contract](docs/spec/metrics-contract.md),
-  and [database](docs/spec/database.md).
+- [API](docs/spec/api.md) and [metric contract](docs/spec/metrics-contract.md).
 - [Lab](docs/architecture/lab.md): the simulator and local stack.
 
 ArcFlow is in alpha: the API and the metric contract are `v1alpha1` and may
