@@ -30,14 +30,6 @@ current as things change.
 - **Small footprint**: one container and one PostgreSQL database; ArcFlow
   stores no metrics and only pulls from your metrics database.
 
-| Open in place | Node details |
-| --- | --- |
-| ![The lab network opened inside the map of all networks](docs/images/open-in-place.png) | ![The api workload selected, its links lit and its detail panel open](docs/images/node-detail.png) |
-
-| Replay | On a phone |
-| --- | --- |
-| ![The shop group replaying the last 15 minutes](docs/images/replay.png) | ![The lab network on a phone](docs/images/phone.png) |
-
 ## Try it
 
 The lab runs ArcFlow against a simulated network, with VictoriaMetrics, a real
