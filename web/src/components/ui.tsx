@@ -168,7 +168,9 @@ export function Sparkline({ points }: { points?: SparkPoint[] | null }) {
       </svg>
       <div className="spark-legend">
         <span>peak {fmtRate(max)}</span>
-        <span>now {fmtRate(pts[pts.length - 1].v)}</span>
+        <span>
+          {new Date(pts[pts.length - 1].t).toLocaleTimeString(undefined, { timeStyle: 'short' })} {fmtRate(pts[pts.length - 1].v)}
+        </span>
       </div>
     </div>
   );

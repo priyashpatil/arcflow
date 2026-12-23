@@ -89,6 +89,7 @@ export function ReplayBar({
         {rp.playing ? <Pause size={15} /> : <Play size={15} />}
       </button>
       <select
+        name="replay-range"
         value={win.minutes}
         onChange={(e) => setWin(replayWindow(Number(e.target.value)))}
         aria-label="Replay range"

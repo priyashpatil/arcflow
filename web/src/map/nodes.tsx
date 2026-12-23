@@ -88,8 +88,9 @@ export type Label = { text: string; small?: boolean };
 // app-web-<sha> and app-jobs-<sha> or units named *.service, it shows the
 // whole words that differ and then as many neighbouring words as fit, the
 // end first; a shared extension such as ".service" is left off without an
-// ellipsis. Other names keep their start and end. When that cuts words at
-// 14px but not at 12px, the label is set at 12px.
+// ellipsis, and then also from siblings that fit, so a frame's units show
+// it all or none. Other names keep their start and end. When the label at
+// 12px shows more of the name than at 14px, it is set at 12px.
 export function cardLabels(nodes: Node[], width: (s: string) => number = textWidth): Map<string, Label> {
   const siblings = new Map<string | null, Node[]>();
   for (const n of nodes) siblings.set(n.parent_id, [...(siblings.get(n.parent_id) ?? []), n]);
@@ -98,10 +99,28 @@ export function cardLabels(nodes: Node[], width: (s: string) => number = textWid
     if (n.type === 'stub' || width(n.name) <= room(n)) continue;
     const text = shorten(n.name, siblings.get(n.parent_id)!, (s) => width(s) <= room(n));
     const smaller = shorten(n.name, siblings.get(n.parent_id)!, (s) => (width(s) * 12) / 14 <= room(n));
-    out.set(n.id, text.includes('…') && !smaller.includes('…') ? { text: smaller, small: true } : { text });
+    const kept = (t: string) => t.replaceAll('…', '').replace(/\.[a-z]+$/i, '').length;
+    out.set(n.id, kept(smaller) > kept(text) ? { text: smaller, small: true } : { text });
+  }
+  for (const group of siblings.values()) {
+    const dropped = new Set(
+      group.flatMap((n) => {
+        const [l, x] = [out.get(n.id), ext(n.name)];
+        return l && x && !l.text.endsWith(x) ? [x] : [];
+      }),
+    );
+    const shown = new Set(group.map((n) => out.get(n.id)?.text ?? n.name));
+    for (const n of group) {
+      const x = ext(n.name);
+      if (n.type === 'stub' || out.has(n.id) || !x || !dropped.has(x)) continue;
+      const text = n.name.slice(0, -x.length);
+      if (!shown.has(text)) out.set(n.id, { text });
+    }
   }
   return out;
 }
+
+const ext = (name: string) => name.match(/\.[a-z]+$/i)?.[0];
 
 function shorten(name: string, siblings: Node[], fits: (s: string) => boolean) {
   if (fits(name)) return name;

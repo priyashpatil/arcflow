@@ -69,9 +69,6 @@ type Anchor = { id: string; open: boolean; until: number };
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
 const minimap = { width: 160, height: 110 };
-// readable is the smallest zoom an automatic fit goes to; cards are still
-// legible there.
-const readable = 0.25;
 
 // The map is read-only: keyboard hints say how to select, not delete.
 const ariaLabels = {
@@ -499,9 +496,9 @@ function Canvas(props: {
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
   // On a new generation: fit when the view or direction changed; after an
-  // expand or collapse, keep the toggled node where it was on screen, and
-  // once its new shape lands, zoom out as far as it takes to show all of it;
-  // and hide links while cards slide to their new places.
+  // expand or collapse, keep the toggled node where it was on screen until
+  // its new contents land, then fit the whole map as Fit view does; and hide
+  // links while cards slide to their new places.
   const prev = useRef<Gen>(undefined);
   const fitted = useRef('');
   const [settling, setSettling] = useState(false);
@@ -522,19 +519,10 @@ function Canvas(props: {
       const id = toggled.id;
       const a = old && absolute(old, id);
       const b = absolute(gen, id);
-      if (a && b) {
+      if (landed) fit(gen);
+      else if (a && b) {
         const vp = flow.getViewport();
-        const x = vp.x - (b.x - a.x) * vp.zoom;
-        const y = vp.y - (b.y - a.y) * vp.zoom;
-        const [W, H] = [wrap.current?.clientWidth ?? 800, wrap.current?.clientHeight ?? 600];
-        const fits = x + b.x * vp.zoom >= 0 && y + b.y * vp.zoom >= 0 && x + (b.x + b.width) * vp.zoom <= W && y + (b.y + b.height) * vp.zoom <= H;
-        // Until the new contents land the node stays put; then the whole map
-        // fits as Fit view does, or on a map too large to read that way, the
-        // node and everything in it.
-        if (!landed) flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
-        else if (fitZoom(gen) >= readable) fit(gen);
-        else if (!fits) frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom, 0);
-        else flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
+        flow.setViewport({ x: vp.x - (b.x - a.x) * vp.zoom, y: vp.y - (b.y - a.y) * vp.zoom, zoom: vp.zoom }, { duration: 320 });
       }
     }
     if (!old) return;
@@ -553,14 +541,6 @@ function Canvas(props: {
   const fit = (g: Gen) => {
     const { xs, ys } = bounds(g);
     if (xs.length) frame(xs, ys, 1.1, 0);
-  };
-  // fitZoom is the zoom at which the whole map fits the uncovered canvas.
-  const fitZoom = (g: Gen) => {
-    const { xs, ys } = bounds(g);
-    if (!xs.length) return 1;
-    const [w, h] = [Math.max(...xs) - Math.min(...xs) || 1, Math.max(...ys) - Math.min(...ys) || 1];
-    const a = area(w, h);
-    return Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
   };
 
   // area is the canvas left uncovered by the minimap and the controls:
