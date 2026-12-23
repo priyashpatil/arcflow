@@ -29,51 +29,67 @@ type Workload struct {
 
 var containerID = regexp.MustCompile(`[0-9a-f]{64}`)
 
+const (
+	retryAfter  = 30 * time.Second // a failed container lookup is not retried sooner
+	recheckEach = time.Minute      // how often a missing Docker socket is looked for again
+)
+
 // Resolver maps PIDs to workloads. It is not safe for concurrent use.
 type Resolver struct {
 	host     string
 	procRoot string
-	docker   *http.Client // nil without a Docker socket
+	socket   string
+	docker   *http.Client // nil while the Docker socket is missing
+	checked  time.Time
 	cache    map[string]Workload
+	failed   map[string]time.Time // container ID -> last failed lookup
 	used     map[string]bool
 }
 
 // New returns a resolver for host. dockerSocket may be empty.
 func New(host, procRoot, dockerSocket string) *Resolver {
-	r := &Resolver{host: host, procRoot: procRoot, cache: map[string]Workload{}, used: map[string]bool{}}
-	if dockerSocket != "" {
-		r.docker = &http.Client{
-			Timeout: 2 * time.Second,
-			Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", dockerSocket)
-			}},
-		}
-	}
+	r := &Resolver{host: host, procRoot: procRoot, socket: dockerSocket,
+		cache: map[string]Workload{}, failed: map[string]time.Time{}, used: map[string]bool{}}
+	r.checkDocker()
 	return r
 }
 
-// Resolve names pid's workload. A failed container lookup falls back to the
-// process and is returned as an error alongside it.
+// checkDocker connects to the Docker socket when it exists.
+func (r *Resolver) checkDocker() {
+	r.checked = time.Now()
+	if _, err := os.Stat(r.socket); err != nil {
+		r.docker = nil
+		return
+	}
+	if r.docker == nil {
+		r.docker = &http.Client{
+			Timeout: 2 * time.Second,
+			Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", r.socket)
+			}},
+		}
+	}
+}
+
+// Resolve names pid's workload. A failed container lookup returns only the
+// error, so the container is not misnamed as a process.
 func (r *Resolver) Resolve(pid int) (Workload, error) {
 	dir := filepath.Join(r.procRoot, strconv.Itoa(pid))
 	cgroup, _ := os.ReadFile(filepath.Join(dir, "cgroup"))
 
-	var err error
 	if id := containerID.Find(cgroup); id != nil && r.docker != nil {
-		var w Workload
-		if w, err = r.container(string(id)); err == nil {
-			return w, nil
-		}
+		return r.container(string(id))
 	}
 	if unit := systemdUnit(string(cgroup)); unit != "" {
-		return Workload{Key: "systemd/" + r.host + "/" + unit, Kind: contract.KindSystemd, Name: unit}, err
+		return Workload{Key: "systemd/" + r.host + "/" + unit, Kind: contract.KindSystemd, Name: unit}, nil
 	}
 	comm, _ := os.ReadFile(filepath.Join(dir, "comm"))
 	name := strings.TrimSpace(string(comm))
-	return Workload{Key: "process/" + r.host + "/" + name, Kind: contract.KindProcess, Name: name}, err
+	return Workload{Key: "process/" + r.host + "/" + name, Kind: contract.KindProcess, Name: name}, nil
 }
 
-// Sweep forgets containers not resolved since the previous Sweep.
+// Sweep forgets containers not resolved since the previous Sweep and
+// failures old enough to retry, and looks for the Docker socket again.
 func (r *Resolver) Sweep() {
 	for id := range r.cache {
 		if !r.used[id] {
@@ -81,6 +97,14 @@ func (r *Resolver) Sweep() {
 		}
 	}
 	clear(r.used)
+	for id, t := range r.failed {
+		if time.Since(t) >= retryAfter {
+			delete(r.failed, id)
+		}
+	}
+	if time.Since(r.checked) >= recheckEach {
+		r.checkDocker()
+	}
 }
 
 func (r *Resolver) container(id string) (Workload, error) {
@@ -88,6 +112,19 @@ func (r *Resolver) container(id string) (Workload, error) {
 	if w, ok := r.cache[id]; ok {
 		return w, nil
 	}
+	if _, ok := r.failed[id]; ok {
+		return Workload{}, fmt.Errorf("inspect container: failed within %s", retryAfter)
+	}
+	w, err := r.inspect(id)
+	if err != nil {
+		r.failed[id] = time.Now()
+		return Workload{}, err
+	}
+	r.cache[id] = w
+	return w, nil
+}
+
+func (r *Resolver) inspect(id string) (Workload, error) {
 	resp, err := r.docker.Get("http://docker/containers/" + id + "/json")
 	if err != nil {
 		return Workload{}, fmt.Errorf("inspect container: %w", err)
@@ -126,7 +163,6 @@ func (r *Resolver) container(id string) (Workload, error) {
 		w.Key, w.Kind, w.Name = "container/"+r.host+"/"+name, contract.KindContainer, name
 	}
 	w.Ports = ports.FromDocker(c.NetworkSettings.Ports, w.Key)
-	r.cache[id] = w
 	return w, nil
 }
 

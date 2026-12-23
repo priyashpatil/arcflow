@@ -88,7 +88,8 @@ per exporter, so carrying it everywhere adds no series.
     Kubernetes pod and Service IPs resolve through a read-only watch of pods
     and Services; Unix peers always resolve.
   - a private IP address.
-  - `public`, for any address outside private ranges, inbound or outbound.
+  - `public`, for any unicast address outside private ranges, inbound or
+    outbound.
     `--peer.public-addresses` keeps outbound public addresses instead.
 - **peer_host**: the host a workload-key peer runs on, when the exporter
   knows it (Kubernetes `nodeName`, this host); empty otherwise.
@@ -117,8 +118,7 @@ aggregation: it appears in no metric, label, or log, and only its count shows
 in `arcflow_exporter_filtered_total`.
 
 ```text
---collector.<name> / --no-collector.<name>   tcp, udp, unix, conntrack,
-                                             workloads, ebpf
+--collector.<name> / --no-collector.<name>   tcp, udp, unix, conntrack
 --network=<name>                             the network label
 --peer.public-addresses                      keep outbound public IPs
 --filter.address-include=<cidr>,...          local and peer addresses
@@ -170,9 +170,11 @@ scaling.
 
 ## Collection
 
-- A background sampler reads sockets and conntrack every 5 s and adds closed
-  connections' final byte counts to in-memory counters; a scrape only reads
-  them. Connections shorter than 5 s are seen only through conntrack.
+- A background sampler reads live TCP sockets and conntrack UDP flows every
+  5 s and adds their byte counts' growth to in-memory counters; a scrape only
+  reads them. Bytes a TCP connection moves after the last sample that saw it
+  are not counted, so a connection that opens and closes between samples
+  counts nothing.
 - Counters never reset while the exporter runs, so several scrapers read the
   same values.
 
@@ -182,9 +184,9 @@ scaling.
   ephemeral ports, or public addresses (unless `--peer.public-addresses`).
 - Connections aggregate per workload, peer, and port, never per connection.
 - At most 2,000 series per host and 100 peers per workload by default. Above
-  a cap the lowest-traffic peers are dropped and counted in
-  `arcflow_exporter_truncated_total`; a dropped peer returns only when it
-  outranks a kept one by 20%, so membership does not flap.
+  a cap the lowest-traffic peers are dropped first, then other series, and
+  counted in `arcflow_exporter_truncated_total`; a dropped peer returns only
+  when it outranks a kept one by 20%, so membership does not flap.
 - `arcflow_request_duration_seconds` uses six fixed buckets: 5 ms, 25 ms,
   100 ms, 250 ms, 1 s, 5 s.
 - Recommended scrape interval: 30 s.

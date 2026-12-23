@@ -34,8 +34,8 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
   server for `/metrics` only.
 - **Collectors** (`internal/exporter/collect`): a background sampler that
   reads local addresses, listening sockets, established sockets with byte
-  counters, and conntrack entries every 5 s, and keeps closed connections'
-  final counts; a scrape only reads what it has accumulated.
+  counters, and conntrack entries every 5 s; a scrape only reads what it has
+  accumulated.
 - **Workload resolver** (`internal/exporter/workload`): maps a socket's
   process to a stable workload name and group: Compose project and service,
   container name, systemd unit, Kubernetes owner, or executable; resolves

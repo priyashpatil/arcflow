@@ -7,6 +7,7 @@ package registry
 import (
 	"cmp"
 	"io"
+	"maps"
 	"math"
 	"net/netip"
 	"regexp"
@@ -29,7 +30,8 @@ type Options struct {
 	Host, Network, Version string
 	PublicPeers            bool // keep outbound public addresses
 	Filter                 filter.Set
-	MaxSeries, MaxPeers    int // per host and per workload; zero is unlimited
+	MaxSeries, MaxPeers    int    // per host and per workload; zero is unlimited
+	EphemeralLow           uint16 // start of the ephemeral port range; zero is Linux's default
 }
 
 const (
@@ -43,10 +45,16 @@ const (
 	hysteresis = 1.2
 	// How much of a peer's traffic score each sample replaces.
 	scoreWeight = 0.3
+	// A socket or flow missing from this many samples in a row is
+	// forgotten; until then a read that missed it does not restart its
+	// counts.
+	missedSamples = 3
 )
 
-// collectorAddresses counts filtered host addresses.
-const collectorAddresses = "addresses"
+const (
+	collectorAddresses = "addresses" // filtered host addresses
+	collectorWorkloads = "workloads"
+)
 
 // connKey is one aggregated connection series; proto is collect.Unix for
 // Unix sockets, which use path and leave direction and port empty.
@@ -68,6 +76,15 @@ type unixListenerKey struct{ workload, path string }
 type sockKey struct {
 	ns, cookie uint64
 	src, dst   netip.AddrPort
+}
+
+// sockState is an open socket or flow. A TCP socket is classified once and
+// keeps its key while it lives, so it does not change series when the other
+// end or its listener goes first.
+type sockState struct {
+	bytes  [2]uint64 // counts already added
+	key    connKey
+	missed int // samples since it was last seen
 }
 
 // endpoint is a local client endpoint; ns is 0 unless the address is
@@ -95,8 +112,9 @@ type Registry struct {
 	active        map[connKey]time.Time  // last open connection or byte change
 	score         map[connKey]float64    // recent traffic, ranks peers for the caps
 	kept          map[connKey]bool       // published under the caps
-	dropped       map[connKey]bool       // truncated by the caps
-	last          map[sockKey][2]uint64  // per open socket or flow, counts already added
+	dropped       map[any]bool           // any series key truncated by the caps
+	socks         map[sockKey]*sockState // per open socket or flow
+	localAddrs    map[netip.Addr]int     // namespace addresses, samples since last seen
 	errors        map[string]uint64      // per collector
 	filtered      map[string]uint64      // per collector
 	truncated     map[string]uint64      // per collector
@@ -116,8 +134,9 @@ func New(opt Options) *Registry {
 		active:        map[connKey]time.Time{},
 		score:         map[connKey]float64{},
 		kept:          map[connKey]bool{},
-		dropped:       map[connKey]bool{},
-		last:          map[sockKey][2]uint64{},
+		dropped:       map[any]bool{},
+		socks:         map[sockKey]*sockState{},
+		localAddrs:    map[netip.Addr]int{},
 		errors:        map[string]uint64{},
 		filtered:      map[string]uint64{},
 		truncated:     map[string]uint64{},
@@ -141,14 +160,16 @@ type sock struct {
 }
 
 // Update applies one sample. resolve names a PID's workload; it is called
-// before the lock is taken, since it may call the container runtime.
+// before the lock is taken, since it may call the container runtime. The
+// sockets of a PID it fails for are skipped this sample.
 func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Workload, error)) {
 	f := r.opt.Filter
 	named := map[int]workload.Workload{}
+	failed := map[int]bool{}
 	resolveErrs := 0
 	owner := func(inode uint32) (int, workload.Workload, bool) {
 		pid, ok := s.Owners[inode]
-		if !ok || inode == 0 {
+		if !ok || inode == 0 || failed[pid] {
 			return 0, workload.Workload{}, false
 		}
 		w, ok := named[pid]
@@ -156,6 +177,8 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			var err error
 			if w, err = resolve(pid); err != nil {
 				resolveErrs++
+				failed[pid] = true
+				return 0, workload.Workload{}, false
 			}
 			named[pid] = w
 		}
@@ -170,7 +193,17 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	endpoints := map[endpoint]int{}   // TCP client endpoint -> PID
 	unixByInode := map[uint32]collect.UnixSocket{}
 	badAddrs := map[netip.Addr]bool{} // on a filtered host interface
+	nsWorkloads := map[uint64]map[string]bool{}
 	var hostNS uint64
+	ownsNS := func(ns uint64, local netip.AddrPort, w workload.Workload) {
+		if local.Addr() == dockerDNS {
+			return
+		}
+		if nsWorkloads[ns] == nil {
+			nsWorkloads[ns] = map[string]bool{}
+		}
+		nsWorkloads[ns][w.Key] = true
+	}
 	endpointKey := func(ns uint64, ap netip.AddrPort) endpoint {
 		if !ap.Addr().IsLoopback() {
 			ns = 0
@@ -204,6 +237,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			if !ok {
 				continue
 			}
+			ownsNS(ns.Inode, so.Local, w)
 			if so.State == collect.StateListen {
 				listeners[ns.Inode] = append(listeners[ns.Inode], sock{contract.ProtoTCP, so.Local.Addr(), so.Local.Port(), w.Key, pid, false})
 			} else {
@@ -215,6 +249,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			if !ok || so.Local.Port() == 0 {
 				continue
 			}
+			ownsNS(ns.Inode, so.Local, w)
 			u := sock{contract.ProtoUDP, so.Local.Addr(), so.Local.Port(), w.Key, pid, so.State == collect.StateEstablished}
 			udpSocks[ns.Inode] = append(udpSocks[ns.Inode], u)
 			if !u.connected {
@@ -223,6 +258,16 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		}
 		for _, u := range ns.Unix {
 			unixByInode[u.Inode] = u
+			owner(u.Inode)
+		}
+	}
+	// nsOwner is the one workload with sockets in a namespace, if only one.
+	nsOwner := map[uint64]string{}
+	for ns, ws := range nsWorkloads {
+		if len(ws) == 1 && ns != hostNS {
+			for w := range ws {
+				nsOwner[ns] = w
+			}
 		}
 	}
 
@@ -282,30 +327,47 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		}
 		return sock{}, false
 	}
-	classify := func(ip netip.Addr, outbound bool) string {
-		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) {
-			return ip.String()
+	// peerAddr is a peer address as a label. An address on this host, now
+	// or in recent samples, that no workload explains would be a container
+	// address, so it is refused, as are multicast and broadcast.
+	peerAddr := func(ns uint64, ip netip.Addr, outbound bool) (string, bool) {
+		_, recent := r.localAddrs[ip]
+		if _, local := nsOf(ns, ip); local || recent || ip.IsMulticast() || ip == broadcast {
+			return "", false
 		}
-		if outbound && r.opt.PublicPeers {
-			return ip.String()
+		if ip.IsPrivate() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) || (outbound && r.opt.PublicPeers) {
+			return ip.String(), true
 		}
-		return contract.PeerPublic
+		return contract.PeerPublic, true
+	}
+	// clientPeer names an inbound connection's client that no local socket
+	// matches: the workload owning its namespace, else its address.
+	clientPeer := func(ns uint64, src netip.Addr) (peer, peerHost string, ok bool) {
+		if target, local := nsOf(ns, src); local && nsOwner[target] != "" {
+			return nsOwner[target], r.opt.Host, true
+		}
+		peer, ok = peerAddr(ns, src, false)
+		return peer, "", ok
 	}
 	// outboundPeer names the destination of an outbound connection and its
 	// listening port: a published port resolves to its container's port.
-	outboundPeer := func(proto string, ns uint64, dst netip.AddrPort) (peer, peerHost string, port uint16) {
+	outboundPeer := func(proto string, ns uint64, dst netip.AddrPort) (peer, peerHost string, port uint16, ok bool) {
 		target, local := nsOf(ns, dst.Addr())
 		if local && target == hostNS {
 			if m, ok := ports.Lookup(mappings, proto, dst.Addr(), dst.Port()); ok {
-				return m.Workload, r.opt.Host, m.ContainerPort
+				return m.Workload, r.opt.Host, m.ContainerPort, true
 			}
 		}
 		if local {
 			if l, ok := listening(proto, target, dst); ok {
-				return l.workload, r.opt.Host, dst.Port()
+				return l.workload, r.opt.Host, dst.Port(), true
+			}
+			if w := nsOwner[target]; w != "" {
+				return w, r.opt.Host, dst.Port(), true
 			}
 		}
-		return classify(dst.Addr(), true), "", dst.Port()
+		peer, ok = peerAddr(ns, dst.Addr(), true)
+		return peer, "", dst.Port(), ok
 	}
 	allowed := func(k connKey, addrs ...netip.Addr) bool {
 		for _, a := range addrs {
@@ -315,6 +377,35 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		}
 		return !f.Ports.Excludes(k.port) && f.Workload(k.workload) && (k.peerHost == "" || f.Workload(k.peer))
 	}
+	// tcpKey classifies a TCP connection; false skips it this sample.
+	tcpKey := func(ns uint64, so collect.Socket, pid int, w workload.Workload) (connKey, bool) {
+		k, ok := connKey{workload: w.Key, proto: contract.ProtoTCP}, true
+		if _, in := listening(contract.ProtoTCP, ns, so.Local); in {
+			if proxies[pid] && mapped(contract.ProtoTCP, ns, so.Local) {
+				return k, false
+			}
+			k.direction, k.port = contract.DirectionInbound, servicePort(so.Local)
+			if peer, found := endpoints[endpointKey(ns, so.Remote)]; found {
+				if proxies[peer] {
+					return k, false // the client that dialed the published port reports it
+				}
+				k.peer, k.peerHost = named[peer].Key, r.opt.Host
+			} else {
+				k.peer, k.peerHost, ok = clientPeer(ns, so.Remote.Addr())
+			}
+		} else {
+			k.direction = contract.DirectionOutbound
+			k.peer, k.peerHost, k.port, ok = outboundPeer(contract.ProtoTCP, ns, so.Remote)
+			if proxies[pid] && published[k.peer] {
+				return k, false
+			}
+		}
+		if ok && !allowed(k, so.Local.Addr(), so.Remote.Addr()) {
+			filtered[collect.TCP]++
+			return k, false
+		}
+		return k, ok
+	}
 
 	// Pass 2: classify and aggregate.
 	deltas := map[connKey][2]uint64{}
@@ -322,7 +413,6 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	curListeners := map[listenerKey]bool{}
 	curUnixListeners := map[unixListenerKey]bool{}
 	workloads := map[string]workload.Workload{}
-	last := map[sockKey][2]uint64{}
 	inboundUDP := map[sock]bool{}
 	add := func(k connKey, pid int, sent, recv uint64, open bool) {
 		d := deltas[k]
@@ -335,8 +425,16 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, st := range r.socks {
+		st.missed++
+	}
 	for _, ns := range s.Namespaces {
 		for _, so := range ns.Sockets {
+			sk := sockKey{ns: ns.Inode, cookie: so.Cookie}
+			st := r.socks[sk]
+			if st != nil {
+				st.missed = 0
+			}
 			pid, w, ok := owner(so.Inode)
 			if !ok {
 				continue
@@ -355,59 +453,43 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				continue
 			}
 
-			k := connKey{workload: w.Key, proto: contract.ProtoTCP}
-			if _, in := listening(contract.ProtoTCP, ns.Inode, so.Local); in {
-				if proxies[pid] && mapped(contract.ProtoTCP, ns.Inode, so.Local) {
+			if st == nil {
+				k, ok := tcpKey(ns.Inode, so, pid, w)
+				if !ok {
 					continue
 				}
-				k.direction, k.port = contract.DirectionInbound, servicePort(so.Local)
-				if peer, ok := endpoints[endpointKey(ns.Inode, so.Remote)]; ok {
-					if proxies[peer] {
-						continue // the client that dialed the published port reports it
-					}
-					k.peer, k.peerHost = named[peer].Key, r.opt.Host
-				} else {
-					k.peer = classify(so.Remote.Addr(), false)
-				}
-			} else {
-				k.direction = contract.DirectionOutbound
-				k.peer, k.peerHost, k.port = outboundPeer(contract.ProtoTCP, ns.Inode, so.Remote)
-				if proxies[pid] && published[k.peer] {
-					continue
-				}
+				st = &sockState{key: k}
+				r.socks[sk] = st
 			}
-			if !allowed(k, so.Local.Addr(), so.Remote.Addr()) {
-				filtered[collect.TCP]++
-				continue
-			}
-			sk := sockKey{ns: ns.Inode, cookie: so.Cookie}
-			prev := r.last[sk]
 			cur := [2]uint64{so.BytesSent, so.BytesReceived}
-			last[sk] = cur
-			add(k, pid, sub(cur[0], prev[0]), sub(cur[1], prev[1]), so.State == collect.StateEstablished)
+			add(st.key, pid, sub(cur[0], st.bytes[0]), sub(cur[1], st.bytes[1]), so.State == collect.StateEstablished)
+			st.bytes = cur
 		}
 
 		for _, fl := range ns.Flows {
 			sk := sockKey{ns: ns.Inode, src: fl.OrigSrc, dst: fl.OrigDst}
-			prev := r.last[sk]
-			cur := [2]uint64{fl.BytesOrig, fl.BytesReply}
-			last[sk] = cur
-			dOrig, dReply := sub(cur[0], prev[0]), sub(cur[1], prev[1])
+			st := r.socks[sk]
+			if st == nil {
+				st = &sockState{}
+				r.socks[sk] = st
+			}
+			dOrig, dReply := sub(fl.BytesOrig, st.bytes[0]), sub(fl.BytesReply, st.bytes[1])
+			st.bytes, st.missed = [2]uint64{fl.BytesOrig, fl.BytesReply}, 0
 
 			if l, ok := udpAt(ns.Inode, fl.ReplySrc); ok && !(proxies[l.pid] && mapped(contract.ProtoUDP, ns.Inode, fl.ReplySrc)) {
 				k := connKey{workload: l.workload, proto: contract.ProtoUDP, direction: contract.DirectionInbound, port: servicePort(fl.ReplySrc)}
 				client, local := nsOf(ns.Inode, fl.OrigSrc.Addr())
-				c, found := sock{}, false
+				c, found, known := sock{}, false, true
 				if local {
 					c, found = udpAt(client, fl.OrigSrc)
 				}
 				if found {
 					k.peer, k.peerHost = c.workload, r.opt.Host
 				} else {
-					k.peer = classify(fl.OrigSrc.Addr(), false)
+					k.peer, k.peerHost, known = clientPeer(ns.Inode, fl.OrigSrc.Addr())
 				}
 				switch {
-				case found && proxies[c.pid]:
+				case found && proxies[c.pid], !known:
 				case !allowed(k, fl.OrigSrc.Addr(), fl.ReplySrc.Addr()):
 					filtered[collect.UDP]++
 				default:
@@ -417,9 +499,10 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			}
 			if l, ok := udpAt(ns.Inode, fl.OrigSrc); ok {
 				k := connKey{workload: l.workload, proto: contract.ProtoUDP, direction: contract.DirectionOutbound}
-				k.peer, k.peerHost, k.port = outboundPeer(contract.ProtoUDP, ns.Inode, fl.OrigDst)
+				var known bool
+				k.peer, k.peerHost, k.port, known = outboundPeer(contract.ProtoUDP, ns.Inode, fl.OrigDst)
 				switch {
-				case proxies[l.pid] && published[k.peer]:
+				case !known, proxies[l.pid] && published[k.peer]:
 				case !allowed(k, fl.OrigSrc.Addr(), fl.OrigDst.Addr()):
 					filtered[collect.UDP]++
 				default:
@@ -431,9 +514,10 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 
 	// UDP has no listen state: an unconnected socket is a listener when its
 	// port is below the ephemeral range or a flow arrived on it.
+	low := cmp.Or(r.opt.EphemeralLow, ephemeralLow)
 	for _, ns := range s.Namespaces {
 		for _, u := range udpSocks[ns.Inode] {
-			if u.connected || (u.port >= ephemeralLow && !inboundUDP[u]) {
+			if u.connected || (u.port >= low && !inboundUDP[u]) {
 				continue
 			}
 			ap := netip.AddrPortFrom(u.addr, u.port)
@@ -488,7 +572,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 
 	var curMappings []ports.Mapping
 	for _, m := range mappings {
-		if !f.Workload(m.Workload) || !addrOK(m.HostAddr) {
+		if !f.Workload(m.Workload) || !addrOK(m.HostAddr) || f.Ports.Excludes(m.HostPort) || f.Ports.Excludes(m.ContainerPort) {
 			filtered[m.Proto]++
 			continue
 		}
@@ -522,16 +606,13 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			delete(r.active, k)
 			delete(r.score, k)
 			delete(r.kept, k)
-			delete(r.dropped, k)
 			continue
 		}
 		r.score[k] = (1-scoreWeight)*r.score[k] + scoreWeight*float64(d[0]+d[1]+uint64(n))
 	}
 	for k, w := range workloads {
 		r.workloadSeen[k] = now
-		if old, ok := r.workloads[k]; !ok || w.Started.Before(old.Started) || old.Started.IsZero() {
-			r.workloads[k] = w
-		}
+		r.workloads[k] = w
 	}
 	for k, seen := range r.workloadSeen {
 		if now.Sub(seen) > staleAfter {
@@ -539,18 +620,27 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			delete(r.workloadSeen, k)
 		}
 	}
-	r.addrs, r.listeners, r.unixListeners, r.mappings, r.last = hostAddrs, curListeners, curUnixListeners, curMappings, last
+	maps.DeleteFunc(r.socks, func(_ sockKey, st *sockState) bool { return st.missed >= missedSamples })
+	for a := range r.localAddrs {
+		r.localAddrs[a]++
+	}
+	for a := range addrNS {
+		r.localAddrs[a] = 0
+	}
+	maps.DeleteFunc(r.localAddrs, func(_ netip.Addr, n int) bool { return n >= missedSamples })
+	r.addrs, r.listeners, r.unixListeners, r.mappings = hostAddrs, curListeners, curUnixListeners, curMappings
 	for c, n := range filtered {
 		r.filtered[c] += uint64(n)
 	}
-	r.errors["workloads"] += uint64(resolveErrs)
+	r.errors[collectorWorkloads] += uint64(resolveErrs)
 	r.applyCaps()
 }
 
-// applyCaps picks the published connection keys: at most MaxPeers per
-// workload, then as many as fit in MaxSeries beside the other series,
-// highest traffic first. A kept key's score counts hysteresis times, so a
-// dropped one returns only by beating it by that much.
+// applyCaps picks the published series under MaxSeries: workloads,
+// listeners, port mappings, and Unix listeners in that order, then
+// connection keys, at most MaxPeers per workload, highest traffic first. A
+// kept key's score counts hysteresis times, so a dropped one returns only
+// by beating it by that much.
 func (r *Registry) applyCaps() {
 	maxPeers, budget := r.opt.MaxPeers, r.opt.MaxSeries-r.fixedSeries()
 	if maxPeers <= 0 {
@@ -559,6 +649,43 @@ func (r *Registry) applyCaps() {
 	if r.opt.MaxSeries <= 0 {
 		budget = math.MaxInt
 	}
+	fits := func(n int) bool {
+		if n > budget {
+			return false
+		}
+		budget -= n
+		return true
+	}
+	dropped := map[any]bool{}
+	drop := func(item any, collector string) {
+		dropped[item] = true
+		if !r.dropped[item] {
+			r.truncated[collector]++
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.workloads)) {
+		if !fits(1) {
+			drop(k, collectorWorkloads)
+		}
+	}
+	for _, l := range slices.SortedFunc(maps.Keys(r.listeners), compareListeners) {
+		if !fits(1) {
+			drop(l, l.proto)
+		}
+	}
+	for _, m := range r.mappings {
+		if !fits(1) {
+			drop(m, m.Proto)
+		}
+	}
+	for _, l := range slices.SortedFunc(maps.Keys(r.unixListeners), func(a, b unixListenerKey) int {
+		return cmp.Or(strings.Compare(a.workload, b.workload), strings.Compare(a.path, b.path))
+	}) {
+		if !fits(1) {
+			drop(l, collect.Unix)
+		}
+	}
+
 	type candidate struct {
 		k    connKey
 		rank float64
@@ -582,32 +709,27 @@ func (r *Registry) applyCaps() {
 	slices.SortFunc(survivors, order)
 	kept := map[connKey]bool{}
 	for _, c := range survivors {
-		if n := r.seriesOf(c.k); n <= budget {
-			budget -= n
+		if fits(r.seriesOf(c.k)) {
 			kept[c.k] = true
 		}
 	}
 	for k := range r.conns {
-		if kept[k] {
-			delete(r.dropped, k)
-		} else if !r.dropped[k] {
-			r.dropped[k] = true
-			r.truncated[k.proto]++
+		if !kept[k] {
+			drop(k, k.proto)
 		}
 	}
-	r.kept = kept
+	r.kept, r.dropped = kept, dropped
 }
 
 var (
-	healthCollectors    = []string{collect.TCP, collect.UDP, collect.Unix, collect.Conntrack, "workloads"}
+	healthCollectors    = []string{collect.TCP, collect.UDP, collect.Unix, collect.Conntrack, collectorWorkloads}
 	filteredCollectors  = []string{collect.TCP, collect.UDP, collect.Unix, collectorAddresses}
-	truncatedCollectors = []string{collect.TCP, collect.UDP, collect.Unix}
+	truncatedCollectors = []string{collect.TCP, collect.UDP, collect.Unix, collectorWorkloads}
 )
 
-// fixedSeries counts the series WriteTo writes besides connections.
+// fixedSeries counts the series WriteTo always writes.
 func (r *Registry) fixedSeries() int {
-	return 2 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) +
-		len(r.addrs) + len(r.workloads) + len(r.listeners) + len(r.unixListeners) + len(r.mappings)
+	return 2 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs)
 }
 
 // seriesOf counts the series a connection key writes: Unix sockets and UDP
@@ -619,8 +741,13 @@ func (r *Registry) seriesOf(k connKey) int {
 	return 1
 }
 
-// WriteTo renders the metrics in the Prometheus text format.
+// WriteTo renders the metrics in the Prometheus text format, writing only
+// after the lock is released so a slow reader cannot stall sampling.
 func (r *Registry) WriteTo(out io.Writer) (int64, error) {
+	return r.render().WriteTo(out)
+}
+
+func (r *Registry) render() *contract.Writer {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w := contract.NewWriter()
@@ -651,11 +778,17 @@ func (r *Registry) WriteTo(out io.Writer) (int64, error) {
 			contract.LabelScope, scope(a)), 1)
 	}
 	for _, wl := range r.workloads {
+		if r.dropped[wl.Key] {
+			continue
+		}
 		w.Add(contract.WorkloadInfo, contract.Gauge, base(
 			contract.LabelWorkload, wl.Key, contract.LabelKind, wl.Kind, contract.LabelGroup, wl.Group,
 			contract.LabelRole, wl.Role, contract.LabelName, wl.Name, contract.LabelImage, wl.Image), 1)
 	}
 	for l := range r.listeners {
+		if r.dropped[l] {
+			continue
+		}
 		netns := contract.NetnsPrivate
 		if l.host {
 			netns = contract.NetnsHost
@@ -666,12 +799,18 @@ func (r *Registry) WriteTo(out io.Writer) (int64, error) {
 			contract.LabelNetns, netns), 1)
 	}
 	for _, m := range r.mappings {
+		if r.dropped[m] {
+			continue
+		}
 		w.Add(contract.PortMapping, contract.Gauge, base(
 			contract.LabelProto, m.Proto, contract.LabelHostAddress, m.HostAddr.String(),
 			contract.LabelHostPort, strconv.Itoa(int(m.HostPort)), contract.LabelWorkload, m.Workload,
 			contract.LabelContainerPort, strconv.Itoa(int(m.ContainerPort))), 1)
 	}
 	for l := range r.unixListeners {
+		if r.dropped[l] {
+			continue
+		}
 		w.Add(contract.UnixListener, contract.Gauge, base(contract.LabelWorkload, l.workload, contract.LabelPath, l.path), 1)
 	}
 	for k := range r.kept {
@@ -695,7 +834,7 @@ func (r *Registry) WriteTo(out io.Writer) (int64, error) {
 		}
 	}
 	w.Add(contract.ExporterSeries, contract.Gauge, base(), float64(w.Len()+1))
-	return w.WriteTo(out)
+	return w
 }
 
 // scope is host for addresses other hosts cannot reach: loopback and
@@ -725,7 +864,10 @@ func servicePort(local netip.AddrPort) uint16 {
 // ephemeralLow is the start of Linux's default ephemeral port range.
 const ephemeralLow = 32768
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10") // Tailscale, NetBird, carrier NAT
+var (
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10") // Tailscale, NetBird, carrier NAT
+	broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+)
 
 var (
 	hexRun   = regexp.MustCompile(`[0-9a-f]{12,}`) // container IDs, hashes
@@ -760,6 +902,11 @@ func compareBool(a, b bool) int {
 		return 1
 	}
 	return -1
+}
+
+func compareListeners(a, b listenerKey) int {
+	return cmp.Or(strings.Compare(a.workload, b.workload), strings.Compare(a.proto, b.proto),
+		a.addr.Compare(b.addr), cmp.Compare(a.port, b.port), compareBool(a.host, b.host))
 }
 
 func compareKeys(a, b connKey) int {

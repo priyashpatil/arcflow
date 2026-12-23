@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,15 +64,18 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	if os.Geteuid() != 0 {
+		slog.Warn("Not running as root; without the needed capabilities, other namespaces and socket owners are missed")
+	}
 	if _, err := os.Stat(*docker); *docker != "" && err != nil {
-		slog.Warn("Docker socket unavailable; containers are named as processes", "socket", *docker, "err", err)
-		*docker = ""
+		slog.Warn("Docker socket unavailable; containers are named as processes until it appears", "socket", *docker, "err", err)
 	}
 
 	reg := registry.New(registry.Options{
 		Host: *host, Network: *network, Version: version,
 		PublicPeers: *publicPeers, Filter: set,
 		MaxSeries: *maxSeries, MaxPeers: *maxPeers,
+		EphemeralLow: ephemeralLow(*procRoot),
 	})
 	res := workload.New(*host, *procRoot, *docker)
 	sample := func() {
@@ -98,10 +103,20 @@ func main() {
 		reg.WriteTo(w)
 	})
 	slog.Info("Serving metrics", "address", *listen, "host", *host, "network", *network, "version", version)
-	if err := http.ListenAndServe(*listen, nil); err != nil {
+	srv := &http.Server{Addr: *listen, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second}
+	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("Server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// ephemeralLow reads the start of the ephemeral port range, or returns zero
+// for the registry's default.
+func ephemeralLow(procRoot string) uint16 {
+	b, _ := os.ReadFile(filepath.Join(procRoot, "sys/net/ipv4/ip_local_port_range"))
+	low, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
+	n, _ := strconv.ParseUint(low, 10, 16)
+	return uint16(n)
 }
 
 func parse[T any](dst *T, parse func(string) (T, error), s string) (err error) {

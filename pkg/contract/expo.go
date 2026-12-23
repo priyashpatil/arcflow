@@ -91,7 +91,7 @@ func formatLabels(labels Labels) string {
 		}
 		b.WriteString(k)
 		b.WriteString(`="`)
-		b.WriteString(labelEscaper.Replace(labels[k]))
+		b.WriteString(labelEscaper.Replace(strings.ToValidUTF8(labels[k], "")))
 		b.WriteByte('"')
 	}
 	b.WriteByte('}')

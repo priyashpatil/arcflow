@@ -2,9 +2,11 @@ package registry
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/priyashpatil/arcflow/internal/exporter/collect"
 	"github.com/priyashpatil/arcflow/internal/exporter/filter"
@@ -289,6 +291,109 @@ func TestUDPFlows(t *testing.T) {
 		`arcflow_connections{direction="outbound",` + common + `,peer="compose/shop/cache",peer_host="h1",port="8125",proto="udp",workload="compose/shop/api"} 1`,
 		`arcflow_connections{direction="inbound",` + common + `,peer="compose/shop/api",peer_host="h1",port="8125",proto="udp",workload="compose/shop/cache"} 1`,
 	}, []string{"51000", "arcflow_connection_bytes_total"}) // no conntrack accounting, no byte counters
+}
+
+func TestMissedSampleDoesNotDoubleCount(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r.Update(snapshot(1000), resolve)
+	missed := snapshot(1000)
+	missed.Namespaces = slices.Delete(missed.Namespaces, 1, 2) // cache's namespace read failed
+	missed.Namespaces[1].Sockets = append(missed.Namespaces[1].Sockets,
+		collect.Socket{Cookie: 7, State: collect.StateEstablished, Local: ap("172.18.0.3:40003"), Remote: ap("172.18.0.2:6379"), Inode: 33})
+	missed.Owners[33] = 300
+	r.Update(missed, resolve)
+	r.Update(snapshot(1500), resolve)
+
+	expect(t, scrape(r), []string{
+		`arcflow_connection_bytes_total{direction="outbound",flow="sent",` + common + `,peer="compose/shop/cache",peer_host="h1",port="6379",proto="tcp",workload="compose/shop/api"} 1500`,
+		`arcflow_connection_bytes_total{direction="inbound",flow="received",` + common + `,peer="compose/shop/api",peer_host="h1",port="6379",proto="tcp",workload="compose/shop/cache"} 1500`,
+	}, []string{`peer="172.18.0.2"`})
+}
+
+func TestAcceptedConnectionOutlivesListener(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r.Update(snapshot(1000), resolve)
+	closed := snapshot(1500)
+	closed.Namespaces[1].Sockets = closed.Namespaces[1].Sockets[1:] // cache stopped listening
+	r.Update(closed, resolve)
+
+	expect(t, scrape(r), []string{
+		`arcflow_connection_bytes_total{direction="inbound",flow="received",` + common + `,peer="compose/shop/api",peer_host="h1",port="6379",proto="tcp",workload="compose/shop/cache"} 1500`,
+	}, []string{`port="40000"`, `peer="172.18.0.3"`})
+}
+
+func TestUnresolvedInboundPeer(t *testing.T) {
+	s := snapshot(1000)
+	// api's end closed first, and a connection from the bridge gateway has
+	// no socket behind it.
+	s.Namespaces[2].Sockets = s.Namespaces[2].Sockets[1:]
+	s.Namespaces[1].Sockets = append(s.Namespaces[1].Sockets,
+		collect.Socket{Cookie: 6, State: collect.StateEstablished, Local: ap("172.18.0.2:6379"), Remote: ap("172.18.0.1:45000"), Inode: 22})
+	s.Owners[22] = 200
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r.Update(s, resolve)
+
+	expect(t, scrape(r), []string{
+		// The client's namespace belongs to api alone.
+		`arcflow_connections{direction="inbound",` + common + `,peer="compose/shop/api",peer_host="h1",port="6379",proto="tcp",workload="compose/shop/cache"} 1`,
+	}, []string{`peer="172.18.0.3"`, `peer="172.18.0.1"`})
+}
+
+func TestMappingFilteredByPort(t *testing.T) {
+	published := ports.FromDocker(ports.Docker{"80/tcp": {{HostIp: "0.0.0.0", HostPort: "8080"}}}, "compose/shop/web")
+	resolve := func(pid int) (workload.Workload, error) {
+		return map[int]workload.Workload{600: {Key: "compose/shop/web", Kind: "compose", Name: "web", Ports: published}}[pid], nil
+	}
+	p, _ := filter.ParsePorts("8080")
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: filter.Set{Ports: p}})
+	r.Update(mappedSnapshot(), resolve)
+
+	expect(t, scrape(r), nil, []string{"arcflow_port_mapping{", `port="8080"`})
+}
+
+func TestSeriesCapCoversListeners(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns(), MaxSeries: 1})
+	r.Update(snapshot(1000), resolve)
+	got := scrape(r)
+	expect(t, got, nil, []string{"arcflow_listener{", "arcflow_workload_info{"})
+	if n := valueOf(got, `arcflow_exporter_truncated_total{collector="tcp",`); n == "0" || n == "" {
+		t.Errorf("truncated listeners not counted, got %q", n)
+	}
+}
+
+func TestLabelsAreValidUTF8(t *testing.T) {
+	resolve := func(int) (workload.Workload, error) {
+		return workload.Workload{Key: "process/h1/web\xff", Kind: "process", Name: "web\xff"}, nil
+	}
+	r := New(Options{Host: "h1", Network: "lab", Version: "test"})
+	r.Update(collect.Snapshot{
+		Namespaces: []collect.Namespace{{Inode: 1, Host: true, Sockets: []collect.Socket{{State: collect.StateListen, Local: ap("0.0.0.0:80"), Inode: 1}}}},
+		Owners:     map[uint32]int{1: 100},
+	}, resolve)
+	got := scrape(r)
+	if !utf8.ValidString(got) {
+		t.Fatalf("invalid UTF-8 in output\n%q", got)
+	}
+	expect(t, got, nil, []string{"�"})
+}
+
+func TestImageFollowsRedeploy(t *testing.T) {
+	image, started := "redis:7", time.Unix(100, 0)
+	resolve := func(pid int) (workload.Workload, error) {
+		w, err := resolve(pid)
+		if pid == 200 {
+			w.Image, w.Started = image, started
+		}
+		return w, err
+	}
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r.Update(snapshot(1000), resolve)
+	image, started = "redis:8", time.Unix(200, 0)
+	r.Update(snapshot(1000), resolve)
+
+	expect(t, scrape(r), []string{
+		`arcflow_workload_info{group="shop",host="h1",image="redis:8",kind="compose",name="cache",network="lab",role="",workload="compose/shop/cache"} 1`,
+	}, []string{`image="redis:7"`})
 }
 
 // valueOf returns the value on the first line starting with prefix.
