@@ -34,6 +34,7 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(log)
 	if err := loadConfigFile(os.Getenv("ARCFLOW_CONFIG_FILE")); err != nil {
 		log.Error("read config file", "err", err)
 		os.Exit(1)

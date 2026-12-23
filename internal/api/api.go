@@ -268,6 +268,8 @@ func (s *Server) audit(ctx context.Context, q *db.Queries, action, targetType, t
 	return q.InsertAuditEvent(ctx, ev)
 }
 
+// internal logs an unexpected error and answers without its detail.
 func internal(err error) error {
-	return huma.Error500InternalServerError("internal error", err)
+	slog.Error("internal error", "err", err)
+	return huma.Error500InternalServerError("internal error")
 }

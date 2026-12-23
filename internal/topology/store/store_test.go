@@ -154,3 +154,24 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 		t.Errorf("device last seen %v, want %v", seen, later)
 	}
 }
+
+func TestSharedAddressBelongsToNoHost(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour})
+	now := time.Now().UTC().Truncate(time.Second)
+	st := topology.Structure{Hosts: []topology.Host{
+		{Network: "lab", Name: "a", Addrs: []string{"10.0.0.1", "192.168.122.1"}},
+		{Network: "lab", Name: "b", Addrs: []string{"10.0.0.2", "192.168.122.1"}},
+	}}
+	for i := range 2 {
+		if _, err := s.Apply(ctx, st, now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var eps []string
+	pool.QueryRow(ctx, `SELECT array_agg(e ORDER BY e) FROM nodes, unnest(endpoints) e WHERE type = 'host'`).Scan(&eps)
+	if want := []string{"lab/10.0.0.1", "lab/10.0.0.2"}; !slices.Equal(eps, want) {
+		t.Errorf("host endpoints %q, want %q", eps, want)
+	}
+}

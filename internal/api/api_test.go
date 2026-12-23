@@ -212,6 +212,7 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 		t.Errorf("text format: %s %s", resp.Header.Get("Content-Type"), text)
 	}
 	e.want(t, 404, "GET", "/api/v1alpha1/topology?parent=00000000-0000-0000-0000-000000000001", viewer, "", "")
+	e.want(t, 404, "GET", "/api/v1alpha1/topology/events?parent=00000000-0000-0000-0000-000000000001", viewer, "", "")
 
 	// Subscribe, then rename: the stream sends a snapshot, then a patch.
 	req, _ := http.NewRequest("GET", e.srv.URL+"/api/v1alpha1/topology/events?depth=3", nil)
@@ -252,6 +253,7 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 	e.want(t, 403, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", viewer, mergePatch, `{"display_name":"Storefront"}`)
 	e.want(t, 422, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", editor, mergePatch, `{"layout_direction":"down"}`)
 	e.want(t, 422, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", editor, mergePatch, `{"type":"host"}`)
+	e.want(t, 422, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", editor, mergePatch, `{"Display_Name":"x"}`)
 	b = e.want(t, 200, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", editor, mergePatch, `{"display_name":"Storefront","icon":"nginx"}`)
 	if string(b) == "" || !strings.Contains(string(b), `"display_name":"Storefront"`) {
 		t.Errorf("merged fields: %s", b)
@@ -305,6 +307,10 @@ func TestDatasourceSecrets(t *testing.T) {
 	_ = json.Unmarshal(b, &ds)
 	e.want(t, 409, "POST", "/api/v1alpha1/datasources", admin, "application/json",
 		`{"name":"vm","kind":"victoriametrics","url":"http://127.0.0.1:1"}`)
+	// The stored token never follows the datasource to another server.
+	e.want(t, 422, "PATCH", "/api/v1alpha1/datasources/"+ds.ID, admin, mergePatch, `{"url":"http://127.0.0.2:1"}`)
+	e.want(t, 200, "PATCH", "/api/v1alpha1/datasources/"+ds.ID, admin, mergePatch, `{"url":"http://127.0.0.1:1/vm"}`)
+	e.want(t, 422, "PATCH", "/api/v1alpha1/datasources/"+ds.ID, admin, mergePatch, `{"bearer_token":null}`)
 
 	secrets, _ := e.q.AllSecrets(context.Background())
 	if len(secrets) != 1 || bytes.Contains(secrets[0].Ciphertext, []byte("s3cr3t")) {
@@ -324,7 +330,7 @@ func TestDatasourceSecrets(t *testing.T) {
 	e.want(t, 204, "DELETE", "/api/v1alpha1/datasources/"+ds.ID, admin, "", "")
 	e.want(t, 404, "GET", "/api/v1alpha1/datasources/"+ds.ID, admin, "", "")
 	b = e.want(t, 200, "GET", "/api/v1alpha1/audit?target_type=datasource", admin, "", "")
-	if strings.Count(string(b), `"action":"datasource.`) != 3 || strings.Contains(string(b), "s3cr3t") {
+	if strings.Count(string(b), `"action":"datasource.`) != 4 || strings.Contains(string(b), "s3cr3t") {
 		t.Errorf("audit: %s", b)
 	}
 }

@@ -117,6 +117,7 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 		placements = append(placements, placement{k, hostKey(w.Network, w.Host)})
 	}
 
+	dropSharedEndpoints(level1, workloads)
 	for _, level := range []map[string]nodeRow{networks, level1, workloads} {
 		if err := upsertNodes(ctx, q, level, now); err != nil {
 			return nil, err
@@ -178,6 +179,26 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 	}
 
 	return link(ctx, q, st.Conns, now)
+}
+
+// dropSharedEndpoints removes endpoints that more than one node claims in
+// this poll, such as a default bridge address on every host: no single
+// node owns them, so a connection to one shows as an external peer.
+func dropSharedEndpoints(levels ...map[string]nodeRow) {
+	claims := map[string]int{}
+	for _, rows := range levels {
+		for _, r := range rows {
+			for _, e := range slices.Compact(slices.Sorted(slices.Values(r.endpoints))) {
+				claims[e]++
+			}
+		}
+	}
+	for _, rows := range levels {
+		for k, r := range rows {
+			r.endpoints = slices.DeleteFunc(slices.Clone(r.endpoints), func(e string) bool { return claims[e] > 1 })
+			rows[k] = r
+		}
+	}
 }
 
 type edge struct {

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -38,7 +40,7 @@ type framesInput struct {
 	TopologyQuery
 	From time.Time `query:"from" required:"true"`
 	To   time.Time `query:"to" required:"true"`
-	Step int       `query:"step" minimum:"1" doc:"Seconds between frames; default fits 60 frames"`
+	Step int       `query:"step" minimum:"1" maximum:"86400" doc:"Seconds between frames; default fits 60 frames"`
 }
 
 // Frames is a replay: the map's structure over the window, and per frame the
@@ -105,11 +107,14 @@ func build(st poll.State, req view.Request, rev int64) (*view.Topology, error) {
 	return t, nil
 }
 
-func datasourceErr(err error) error {
+// datasourceErr logs a metrics database failure and answers without its
+// detail, which names the datasource's address.
+func (s *Server) datasourceErr(err error) error {
+	s.log.Warn("metrics database query", "err", err)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return huma.Error504GatewayTimeout("metrics database timed out")
 	}
-	return huma.Error502BadGateway("metrics database query failed", err)
+	return huma.Error502BadGateway("metrics database query failed")
 }
 
 func (s *Server) registerTopology() {
@@ -121,9 +126,12 @@ func (s *Server) registerTopology() {
 				return nil, err
 			}
 			st, rev := s.polls.Hub.Current()
+			if in.At.After(time.Now()) {
+				return nil, huma.Error400BadRequest("at must not be in the future")
+			}
 			if !in.At.IsZero() {
 				if st, err = s.polls.At(ctx, in.At); err != nil {
-					return nil, datasourceErr(err)
+					return nil, s.datasourceErr(err)
 				}
 			}
 			t, err := build(st, req, rev)
@@ -141,8 +149,29 @@ func (s *Server) registerTopology() {
 		Schema: &huma.Schema{Type: huma.TypeString, Description: "The view as an indented outline (format=text)"},
 	}
 
-	sse.Register(s.api, op(http.MethodGet, "/topology/events", "streamTopology", auth.Viewer,
-		"Live events: a snapshot, then patches"),
+	events := op(http.MethodGet, "/topology/events", "streamTopology", auth.Viewer,
+		"Live events: a snapshot, then patches", 404, 503)
+	// A stream cannot answer with a problem once it starts, so the first
+	// view is checked before it does. Malformed queries fall through to
+	// input validation.
+	events.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		q := TopologyQuery{Lens: cmp.Or(ctx.Query("lens"), "service"), Parent: ctx.Query("parent"), Depth: 1}
+		if d := ctx.Query("depth"); d != "" {
+			q.Depth, _ = strconv.Atoi(d)
+		}
+		if _, err := uuid.Parse(q.Parent); (q.Parent == "" || err == nil) && q.Depth >= 1 && q.Depth <= 3 && (q.Lens == "service" || q.Lens == "host") {
+			req, _ := s.request(q)
+			st, rev := s.polls.Hub.Current()
+			if _, err := build(st, req, rev); err != nil {
+				var se huma.StatusError
+				errors.As(err, &se)
+				_ = huma.WriteErr(s.api, ctx, se.GetStatus(), se.Error())
+				return
+			}
+		}
+		next(ctx)
+	}}
+	sse.Register(s.api, events,
 		map[string]any{"snapshot": view.Topology{}, "patch": view.Patch{}, "heartbeat": Heartbeat{}},
 		func(ctx context.Context, in *TopologyQuery, send sse.Sender) {
 			req, err := s.request(*in)
@@ -218,7 +247,7 @@ func (s *Server) registerTopology() {
 				return nil, huma.Error422UnprocessableEntity("too many series for this window; ask for a smaller window or a deeper parent")
 			}
 			if err != nil {
-				return nil, datasourceErr(err)
+				return nil, s.datasourceErr(err)
 			}
 			out := &struct{ Body Frames }{}
 			for i, h := range healths {

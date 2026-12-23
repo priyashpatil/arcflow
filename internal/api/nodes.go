@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -264,9 +265,7 @@ func (s *Server) registerNodes() {
 			for _, e := range edges {
 				d.Edges = append(d.Edges, edgeRow(e, lv))
 			}
-			if d.Sparkline, err = s.sparkline(ctx, nodeSelectors(d.NodeRow, s), rng); err != nil {
-				return nil, datasourceErr(err)
-			}
+			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, s), rng)
 			return &struct{ Body NodeDetail }{d}, nil
 		})
 
@@ -327,9 +326,7 @@ func (s *Server) registerNodes() {
 					contract.LabelWorkload, c.Workload, contract.LabelProto, c.Proto, contract.LabelDirection, c.Direction,
 					contract.LabelPeer, c.Peer, contract.LabelPort, strconv.Itoa(c.Port)))
 			}
-			if d.Sparkline, err = s.sparkline(ctx, sel, rng); err != nil {
-				return nil, datasourceErr(err)
-			}
+			d.Sparkline = s.sparkline(ctx, sel, rng)
 			return &struct{ Body EdgeDetail }{d}, nil
 		})
 
@@ -370,6 +367,20 @@ func (s *Server) registerNodes() {
 // mergeOverride applies a validated merge patch, audits it, and republishes
 // the map.
 func (s *Server) mergeOverride(ctx context.Context, targetType, key, id string, patch []byte, out any) error {
+	// Validation matched keys case-insensitively; the stored patch must use
+	// the exact field names, or it would hold keys nothing reads.
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(patch, &keys)
+	t, names := reflect.TypeOf(out).Elem(), map[string]bool{}
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		names[name] = true
+	}
+	for k := range keys {
+		if !names[k] {
+			return huma.Error422UnprocessableEntity("unknown field " + strconv.Quote(k))
+		}
+	}
 	var fields json.RawMessage
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
@@ -452,12 +463,13 @@ func nodeSelectors(n NodeRow, s *Server) []string {
 }
 
 // sparkline sums the byte rate of the selected series over rng, taking the
-// larger value where several datasources report the same point.
-func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Duration) (Sparkline, error) {
+// larger value where several datasources report the same point. It is best
+// effort: a datasource that fails leaves its points out.
+func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Duration) Sparkline {
 	step := max(rng/60, 15*time.Second).Truncate(time.Second)
 	out := Sparkline{StepSeconds: int(step.Seconds()), RateBps: []SparkPoint{}}
 	if len(selectors) == 0 {
-		return out, nil
+		return out
 	}
 	parts := make([]string, len(selectors))
 	for i, sel := range selectors {
@@ -469,7 +481,8 @@ func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Dur
 	for _, c := range s.polls.Clients() {
 		series, err := c.QueryRange(ctx, expr, end.Add(-rng), end, step)
 		if err != nil {
-			return out, err
+			s.log.Warn("sparkline query", "err", err)
+			continue
 		}
 		for _, se := range series {
 			for _, p := range se.Points {
@@ -481,5 +494,5 @@ func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Dur
 		out.RateBps = append(out.RateBps, SparkPoint{T: t, V: v})
 	}
 	slices.SortFunc(out.RateBps, func(a, b SparkPoint) int { return a.T.Compare(b.T) })
-	return out, nil
+	return out
 }

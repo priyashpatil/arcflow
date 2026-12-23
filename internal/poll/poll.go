@@ -57,18 +57,20 @@ type Manager struct {
 	log     *slog.Logger
 	Hub     *live.Hub[State]
 
-	mu      sync.Mutex // guards runners and graph
-	runners map[uuid.UUID]*runner
-	graph   *view.Graph
+	syncMu   sync.Mutex // one Sync at a time
+	reloadMu sync.Mutex // one Reload at a time, so the newest load wins
+	mu       sync.Mutex // guards runners and graph
+	runners  map[uuid.UUID]*runner
+	graph    *view.Graph
 }
 
 type runner struct {
-	ds     db.Datasource
-	client *promql.Client
-	stop   context.CancelFunc
-	done   chan struct{}
+	ds   db.Datasource
+	stop context.CancelFunc
+	done chan struct{}
 
 	mu     sync.Mutex
+	client *promql.Client // nil until its settings load
 	links  []store.Link
 	snap   *live.Snapshot
 	seen   map[string]time.Time // host key -> last live poll that reported it
@@ -108,6 +110,8 @@ func (m *Manager) Ready() bool {
 
 // Sync starts, restarts, and stops runners to match the datasources table.
 func (m *Manager) Sync(ctx context.Context) error {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
 	all, err := m.q.AllDatasources(ctx)
 	if err != nil {
 		return err
@@ -139,19 +143,9 @@ func (m *Manager) Sync(ctx context.Context) error {
 			continue
 		}
 		r := &runner{ds: ds, done: make(chan struct{}), seen: map[string]time.Time{}}
-		cfg, err := m.ClientConfig(ctx, ds)
-		if err == nil {
-			r.client, err = promql.New(cfg)
-		}
-		if err != nil {
-			r.fail(err)
-			close(r.done)
-			r.stop = func() {}
-		} else {
-			rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			r.stop = cancel
-			go m.run(rctx, r)
-		}
+		rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		r.stop = cancel
+		go m.run(rctx, r)
 		m.mu.Lock()
 		m.runners[id] = r
 		m.mu.Unlock()
@@ -211,8 +205,36 @@ func (m *Manager) Status(id uuid.UUID) (Status, bool) {
 	return r.status, true
 }
 
+// connect builds the runner's client, retrying with backoff while its
+// settings cannot load, such as when the key provider is not up yet.
+func (m *Manager) connect(ctx context.Context, r *runner) bool {
+	for wait := time.Second; ; wait = min(2*wait, time.Minute) {
+		cfg, err := m.ClientConfig(ctx, r.ds)
+		var c *promql.Client
+		if err == nil {
+			c, err = promql.New(cfg)
+		}
+		if err == nil {
+			r.mu.Lock()
+			r.client = c
+			r.mu.Unlock()
+			return true
+		}
+		r.fail(err)
+		m.log.Error("datasource settings", "datasource", r.ds.Name, "err", err, "retry_in", wait)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+	}
+}
+
 func (m *Manager) run(ctx context.Context, r *runner) {
 	defer close(r.done)
+	if !m.connect(ctx, r) {
+		return
+	}
 	interval := time.Duration(r.ds.PollIntervalSeconds) * time.Second
 	structure := time.NewTicker(m.cfg.StructureEvery)
 	defer structure.Stop()
@@ -300,6 +322,8 @@ func (r *runner) fail(err error) {
 // Reload rereads the stored graph (after a structure poll or an override
 // change) and publishes.
 func (m *Manager) Reload(ctx context.Context) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	g, err := view.Load(ctx, m.q, time.Now(), m.cfg.ArchiveAfter)
 	if err != nil {
 		return err
@@ -334,9 +358,11 @@ func (m *Manager) Clients() []*promql.Client {
 	defer m.mu.Unlock()
 	var out []*promql.Client
 	for _, r := range m.runners {
+		r.mu.Lock()
 		if r.client != nil {
 			out = append(out, r.client)
 		}
+		r.mu.Unlock()
 	}
 	return out
 }

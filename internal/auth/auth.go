@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -75,7 +76,10 @@ func (v *Verifier) get(ctx context.Context) (*oidc.IDTokenVerifier, error) {
 		return nil, v.lastErr
 	}
 	v.lastTry = time.Now()
-	p, err := oidc.NewProvider(context.WithoutCancel(ctx), v.cfg.Issuer)
+	// go-oidc keeps this context for later key fetches, so the bound is on
+	// the client, not a context deadline.
+	client := oidc.ClientContext(context.WithoutCancel(ctx), &http.Client{Timeout: 10 * time.Second})
+	p, err := oidc.NewProvider(client, v.cfg.Issuer)
 	if err != nil {
 		v.lastErr = fmt.Errorf("identity provider unavailable: %w", err)
 		return nil, v.lastErr

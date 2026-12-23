@@ -1201,6 +1201,10 @@ export type StreamTopologyErrors = {
      */
     403: ErrorModel;
     /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
      * Unprocessable Entity
      */
     422: ErrorModel;
@@ -1208,6 +1212,10 @@ export type StreamTopologyErrors = {
      * Internal Server Error
      */
     500: ErrorModel;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorModel;
 };
 
 export type StreamTopologyError = StreamTopologyErrors[keyof StreamTopologyErrors];

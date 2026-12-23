@@ -6,7 +6,9 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -183,6 +185,9 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 	if f.Name == "" || f.Kind == "" || f.URL == "" {
 		return db.Datasource{}, huma.Error422UnprocessableEntity("name, kind, and url are required")
 	}
+	if u, err := url.Parse(f.URL); err != nil || u.User != nil {
+		return db.Datasource{}, huma.Error422UnprocessableEntity("url must not carry credentials; use auth_type basic")
+	}
 	if f.AuthType == "basic" && (f.BasicUsername == nil || *f.BasicUsername == "") {
 		return db.Datasource{}, huma.Error422UnprocessableEntity("basic auth needs basic_username")
 	}
@@ -226,6 +231,9 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 			return q.InsertSecret(ctx, p)
 		}
 		sameAuth := existing != nil && existing.AuthType == f.AuthType
+		// Stored credentials never follow the datasource to another server.
+		moved := existing != nil && origin(existing.Url) != origin(f.URL)
+		authField := map[string]string{"basic": "password", "bearer": "bearer_token"}[f.AuthType]
 		switch {
 		case f.AuthType == "none":
 			if authID.Valid {
@@ -238,9 +246,12 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 				return err
 			}
 			details["auth_secret"] = "set"
+		case authSec.clear:
+			return huma.Error422UnprocessableEntity(authField + " cannot be removed; set auth_type to none")
+		case moved:
+			return huma.Error422UnprocessableEntity("a new server address needs " + authField + " sent again")
 		case !sameAuth || !authID.Valid:
-			field := map[string]string{"basic": "password", "bearer": "bearer_token"}[f.AuthType]
-			return huma.Error422UnprocessableEntity(f.AuthType + " auth needs " + field)
+			return huma.Error422UnprocessableEntity(f.AuthType + " auth needs " + authField)
 		}
 		switch {
 		case keySec.value != nil:
@@ -252,6 +263,8 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 			orphans = append(orphans, keyID.UUID)
 			keyID = uuid.NullUUID{}
 			details["tls_client_key"] = "deleted"
+		case moved && keyID.Valid:
+			return huma.Error422UnprocessableEntity("a new server address needs tls_client_key sent again")
 		}
 		var err error
 		if existing == nil {
@@ -295,6 +308,15 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 		s.log.Error("restart pollers", "err", err)
 	}
 	return saved, nil
+}
+
+// origin is a URL's scheme and host, the server its credentials go to.
+func origin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
 }
 
 func (s *Server) test(ctx context.Context, cfg promql.Config) TestResult {

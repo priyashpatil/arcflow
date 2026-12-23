@@ -188,7 +188,8 @@ func Decode(res map[string][]promql.Sample) Structure {
 			Peer: l[contract.LabelPeer], PeerHost: l[contract.LabelPeerHost],
 		}
 		port, err := strconv.Atoi(l[contract.LabelPort])
-		if err != nil || wls[wlID{c.Network, c.Host, c.Workload}] == nil || c.Peer == "" {
+		// A protocol outside the contract would fail the whole write.
+		if err != nil || wls[wlID{c.Network, c.Host, c.Workload}] == nil || c.Peer == "" || (c.Proto != "tcp" && c.Proto != "udp") {
 			continue
 		}
 		c.Port = port
