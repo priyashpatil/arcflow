@@ -527,11 +527,11 @@ function Canvas(props: {
   const [gen, setGen] = useState<Gen>();
   // The layouts of this view by shape, so closing what was opened puts
   // every card back where it was.
-  const seen = useRef({ view: '', gens: new Map<string, Gen>() });
+  const seen = useRef({ view: '', gens: new Map<string, Gen>(), levels: new Map() });
   useEffect(() => {
     let live = true;
     const view = `${scope}|${direction}`;
-    if (seen.current.view !== view) seen.current = { view, gens: new Map() };
+    if (seen.current.view !== view) seen.current = { view, gens: new Map(), levels: new Map() };
     const cached = seen.current.gens.get(shape);
     if (cached) {
       setGen(place(cached));
@@ -540,7 +540,7 @@ function Canvas(props: {
     const parents = new Map(nodes.map((n) => [n.id, n.parent_id ?? null]));
     // The last layout of this view seeds this one, so cards keep their places.
     const was = gen?.scope === scope && fitted.current === view ? gen : undefined;
-    layout(nodes, edges, frames, direction, was).then(
+    layout(nodes, edges, frames, direction, was, seen.current.levels).then(
       (l) => {
         if (!live) return;
         const g = { ...l, shape, scope, frames, parents };

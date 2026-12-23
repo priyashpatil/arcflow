@@ -118,15 +118,17 @@ export function edgeLabel(e: Edge) {
 // the last layout's boxes and parents: a level whose cards all sat there
 // before keeps their layers, their order and their place across the flow,
 // and a card that grew or shrank pushes the cards after it in its layer
-// aside; a level with new cards is laid out afresh. Node positions are
-// relative to the parent frame, as React Flow expects; link routes are
-// absolute.
+// aside; a level with new cards is laid out afresh. cache holds the view's
+// laid-out levels by their input, so a frame that did not change keeps its
+// contents exactly. Node positions are relative to the parent frame, as
+// React Flow expects; link routes are absolute.
 export async function layout(
   nodes: Node[],
   edges: Edge[],
   frames: Set<string>,
   direction: Direction,
   was?: { boxes: Map<string, Box>; parents: Map<string, string | null> },
+  cache?: Map<string, ElkNode>,
 ): Promise<Layout> {
   const level = {
     'elk.algorithm': 'layered',
@@ -189,19 +191,24 @@ export async function layout(
     const descend = top ? down.slice(0, down.indexOf(top)) : down;
     // A link enters a frame on the side facing the flow and leaves on the
     // far side, so the level around the frame sees the same flow whether it
-    // is open or closed.
-    const port = (frame: string, out: boolean) => {
-      const id = `${e.id}@${frame}`;
-      const side = sides[direction][out ? 1 : 0];
-      elkNodes.get(frame)!.ports!.push({ id, width: 1, height: 1, layoutOptions: { 'elk.port.side': side } });
+    // is open or closed. The links of one card inside a frame share its port
+    // and the piece to it, so what a frame holds lays out the same wherever
+    // its links go outside: another box opening or closing leaves it as is.
+    const port = (frame: string, out: boolean, end: string) => {
+      const id = `${end}${out ? '>' : '<'}${frame}`;
+      const f = elkNodes.get(frame)!;
+      if (!f.ports!.some((p) => p.id === id))
+        f.ports!.push({ id, width: 1, height: 1, layoutOptions: { 'elk.port.side': sides[direction][out ? 1 : 0] } });
       return id;
     };
     const ids: string[] = [];
     const piece = (inside: string | null, from: string, to: string, label = false) => {
-      const id = `${e.id}#${ids.length}`;
+      const id = label ? `${e.id}#top` : `${from}~${to}`;
       ids.push(id);
+      const level = inside ? elkNodes.get(inside)! : root;
+      if (level.edges!.some((x) => x.id === id)) return;
       const text = edgeLabel(e);
-      (inside ? elkNodes.get(inside)! : root).edges!.push({
+      level.edges!.push({
         id,
         sources: [from],
         targets: [to],
@@ -212,14 +219,14 @@ export async function layout(
     // Out of the source's frames, across the level holding both ends, and
     // into the target's frames; an end that is itself the top frame joins
     // through a port on its own border.
-    let from = climb[0] ?? port(top!, false);
+    let from = climb[0] ?? port(top!, false, e.id);
     for (const f of climb.slice(1)) {
-      const p = port(f, true);
+      const p = port(f, true, e.source);
       piece(f, from, p);
       from = p;
     }
-    const entries = descend.slice(1).map((f) => port(f, false));
-    piece(top, from, entries.at(-1) ?? descend[0] ?? port(top!, true), true);
+    const entries = descend.slice(1).map((f) => port(f, false, e.target));
+    piece(top, from, entries.at(-1) ?? descend[0] ?? port(top!, true, e.id), true);
     for (let i = descend.length - 1; i >= 1; i--) piece(descend[i], entries[i - 1], i === 1 ? descend[0] : entries[i - 2]);
     pieces.set(e.id, ids);
   }
@@ -261,6 +268,11 @@ export async function layout(
   const run = async (g: ElkNode): Promise<void> => {
     const kids = g.children!;
     await Promise.all(kids.filter((k) => frames.has(k.id)).map(run));
+    // In id order, so the same contents make the same input whichever
+    // links came first.
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    g.ports?.sort(byId);
+    g.edges?.sort(byId);
     const id = g === root ? null : g.id;
     const seeded = was && kids.length > 0 && kids.every((k) => was.boxes.has(k.id) && (was.parents.get(k.id) ?? null) === id);
     const flat = (k: ElkNode): ElkNode => ({
@@ -281,14 +293,26 @@ export async function layout(
             'elk.layered.layering.strategy': 'INTERACTIVE',
             'elk.layered.crossingMinimization.strategy': 'INTERACTIVE',
             'elk.layered.nodePlacement.strategy': 'INTERACTIVE',
+            // Ordered by where a card starts, not its centre, so a card
+            // that grew keeps its place among the links beside it.
+            'elk.layered.interactiveReferencePoint': 'TOP_LEFT',
           }
         : g.layoutOptions,
       children: seeded ? seed(kids).map((k) => ({ ...flat(k), x: k.x, y: k.y })) : kids.map(flat),
       edges: g.edges,
     };
+    // A level whose cards, sizes, ports and links are as they were in an
+    // earlier layout of the view keeps that layout exactly.
+    const key = JSON.stringify([
+      g.id,
+      kids.map((k) => [k.id, k.width, k.height, k.ports?.map((p) => [p.id, p.x, p.y]).sort()]),
+      g.ports?.map((p) => p.id),
+      g.edges?.map((e) => [e.id, e.sources, e.targets, e.labels?.[0]?.width]),
+    ]);
     // ELK takes ports on a graph only when it isn't the top one.
     const wrap: ElkNode = { id: '__wrap', layoutOptions: { 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' }, children: [graph] };
-    const out = (await elk.layout(wrap)).children![0];
+    const out = cache?.get(key) ?? (await elk.layout(wrap)).children![0];
+    cache?.set(key, out);
     Object.assign(g, { width: out.width, height: out.height, ports: out.ports });
     for (const c of out.children ?? []) boxes.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, width: c.width ?? 0, height: c.height ?? 0 });
     for (const e of out.edges ?? []) laid.set(e.id, { at: g.id, edge: e });
