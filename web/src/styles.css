@@ -718,6 +718,10 @@ button.link {
   overflow: hidden;
 }
 
+.flow-line,
+.flow-dash {
+  stroke-width: 1.25;
+}
 .flow-line {
   fill: none;
   stroke: var(--flow);

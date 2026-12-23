@@ -71,7 +71,7 @@ Go server embeds the built files and serves them.
   stale; an idle link does not move.
 - Changing the view never blanks the map: the last map stays until the next
   view's layout lands, and cards move to their new places.
-- Link speed and thickness follow traffic volume.
+- Link speed follows traffic volume; every link has the same width.
 - Stale data is shown as stale, never as healthy.
 - Large levels show groups, not hundreds of cards; problems surface on the
   group header.

@@ -122,8 +122,9 @@ function roundedPath(pts: XY[], r = 36) {
   return `${d} L${last.x},${last.y}`;
 }
 
-// TrafficEdge: blue while traffic flows, grey dotted when stale; thickness
-// and motion follow the rate.  An idle link stays still.
+// TrafficEdge: blue while traffic flows, grey dotted when stale; every link
+// has the same width, and its motion speeds up with the rate. An idle link
+// stays still.
 export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps<MapEdge>) {
   const route = data!.route;
   const [bezier, bx, by] = getBezierPath(pos);
@@ -133,17 +134,16 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
   const e = data!.edge;
   const rate = e.rate_bps ?? 0;
   const level = Math.min(4, Math.max(0, Math.log10(1 + rate) - 1.5));
-  const width = 1.25 + level * 0.9;
   const moving = e.status !== 'stale' && rate >= 1;
   const ports = e.ports ?? [];
   return (
     <>
-      <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status}`} style={{ strokeWidth: width }} />
+      <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status}`} />
       {moving && (
         <path
           d={path}
           className="flow-dash"
-          style={{ strokeWidth: width, animationDuration: `${(3.2 - level * 0.65).toFixed(2)}s` }}
+          style={{ animationDuration: `${(3.2 - level * 0.65).toFixed(2)}s` }}
         />
       )}
       <EdgeLabelRenderer>
