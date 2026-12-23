@@ -935,8 +935,9 @@ function Canvas(props: {
   };
   // showBox pans the least that shows a box on the canvas, or centers it
   // at a readable zoom, in the part the detail panel leaves uncovered: left
-  // of it beside the map, above it as a bottom sheet.
-  const showBox = (b: Box, center = false) => {
+  // of it beside the map, above it as a bottom sheet. A box too large to
+  // show whole gives way to else, when given.
+  const showBox = (b: Box, center = false, orElse?: Box) => {
     const el = wrap.current;
     if (!el) return;
     const { x, y, zoom } = flow.getViewport();
@@ -953,6 +954,7 @@ function Canvas(props: {
     }
     // How far to move a span so it shows, its start first when it is
     // larger than the canvas, as a frame's head is.
+    if (orElse && (b.width * zoom > width - 2 * m || b.height * zoom > height - 2 * m)) b = orElse;
     const into = (lo: number, len: number, span: number) => {
       const shown = Math.min(len, span - 2 * m);
       return lo < m ? m - lo : lo + shown > span - m ? span - m - lo - shown : 0;
@@ -976,9 +978,10 @@ function Canvas(props: {
   // Keyboard focus that comes into the map from outside it starts at the
   // first card, or the last link going back, wherever the browser would
   // have started, such as after a click on the empty canvas. Focus the code
-  // moves is left alone. A card, or a link's label, that gets keyboard
-  // focus off screen is brought in by the least pan that shows it; React
-  // Flow's own pan misplaces cards inside frames.
+  // moves is left alone. A card, or a link with its label, that gets
+  // keyboard focus off screen is brought in by the least pan that shows it,
+  // or just the label when the whole link can't show; React Flow's own pan
+  // misplaces cards inside frames.
   const onFocusIn = (ev: FocusEvent<HTMLDivElement>) => {
     const el = ev.target as HTMLElement;
     const keyboard = el.matches(':focus-visible');
@@ -990,16 +993,28 @@ function Canvas(props: {
       if (start && start !== el) return start.focus();
     }
     const id = el.getAttribute('data-id');
-    const label = id && el.classList.contains('react-flow__edge') && gen?.routes.get(id)?.label;
-    const b =
-      gen && id && keyboard && (el.classList.contains('react-flow__node') ? absolute(gen, id) : label && { x: label.x - 80, y: label.y - 16, width: 160, height: 32 });
-    if (b) showBox(b);
+    if (gen && id && keyboard) {
+      const route = el.classList.contains('react-flow__edge') ? gen.routes.get(id) : undefined;
+      const label = route?.label && { x: route.label.x - 80, y: route.label.y - 16, width: 160, height: 32 };
+      if (route) {
+        const pts = [...route.points, ...(label ? [label, { x: label.x + label.width, y: label.y + label.height }] : [])];
+        const xs = pts.map((q) => q.x);
+        const ys = pts.map((q) => q.y);
+        const whole = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+        showBox(whole, false, label || undefined);
+      } else if (el.classList.contains('react-flow__node')) showBox(absolute(gen, id)!);
+    }
     setFocusEdge(el.classList.contains('react-flow__edge') && keyboard ? id : null);
   };
   // React Flow's keyboard selection changes only its own store; Enter or
-  // space on a focused card or link opens its panel as a click does.
+  // space on a focused card or link opens its panel as a click does. + and
+  // - zoom wherever focus is in the map, a card's buttons included.
   const onKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
     const el = ev.target as Element;
+    if ((ev.key === '+' || ev.key === '=' || ev.key === '-') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      return ev.key === '-' ? flow.zoomOut({ duration: 200 }) : flow.zoomIn({ duration: 200 });
+    }
     if (ev.key === 'Tab' && wrap.current) {
       const { order, first, last } = tabOrder();
       const i = order.indexOf(el as HTMLElement);
