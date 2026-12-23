@@ -113,7 +113,7 @@ func setup(t *testing.T) *env {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	st := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour})
+	st := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil)
 	_, err = st.Apply(ctx, topology.Structure{
 		Hosts: []topology.Host{{Network: "lab", Name: "web-1", Instance: "10.0.0.11:9810", Addrs: []string{"10.0.0.11"}, Attrs: map[string]string{}}},
 		Workloads: []topology.Workload{

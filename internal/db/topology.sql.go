@@ -17,7 +17,7 @@ const archiveClaimedExternals = `-- name: ArchiveClaimedExternals :exec
 WITH gone AS (
     UPDATE nodes SET archived_at = $1::timestamptz
     WHERE type IN ('external', 'device') AND key NOT LIKE '%/public' AND archived_at IS NULL
-      AND cardinality(endpoints) = 0
+      AND cardinality(endpoints) = 0 AND attributes->>'provider' IS NULL
     RETURNING id
 )
 UPDATE edges SET archived_at = $1::timestamptz
@@ -26,7 +26,7 @@ WHERE archived_at IS NULL
 `
 
 // A device or external whose address another node now owns leaves the map,
-// with its edges.
+// with its edges. The Internet and provider externals have no addresses.
 func (q *Queries) ArchiveClaimedExternals(ctx context.Context, now time.Time) error {
 	_, err := q.db.Exec(ctx, archiveClaimedExternals, now)
 	return err
@@ -331,22 +331,35 @@ func (q *Queries) ReleaseEndpoints(ctx context.Context, keys []string) error {
 	return err
 }
 
+const releaseExternals = `-- name: ReleaseExternals :exec
+UPDATE nodes SET endpoints = '{}'
+WHERE key = ANY($1::text[]) AND type = 'external' AND cardinality(endpoints) > 0
+`
+
+// Clears the addresses of per-address externals whose peers a provider
+// external now stands for, so ArchiveClaimedExternals retires them.
+func (q *Queries) ReleaseExternals(ctx context.Context, keys []string) error {
+	_, err := q.db.Exec(ctx, releaseExternals, keys)
+	return err
+}
+
 const resolveConnections = `-- name: ResolveConnections :many
 WITH input AS (
-    SELECT unnest($1::text[]) AS network, unnest($2::text[]) AS workload_key, unnest($3::text[]) AS host_key, unnest($4::text[]) AS peer, unnest($5::text[]) AS peer_host, unnest($6::text[]) AS proto, unnest($7::int[]) AS port, unnest($8::int[]) AS ord
+    SELECT unnest($1::text[]) AS network, unnest($2::text[]) AS workload_key, unnest($3::text[]) AS host_key, unnest($4::text[]) AS peer, unnest($5::text[]) AS form, unnest($6::text[]) AS range_key, unnest($7::text[]) AS peer_host, unnest($8::text[]) AS proto, unnest($9::int[]) AS port, unnest($10::int[]) AS ord
 ), resolved AS (
     SELECT i.ord,
            CASE
-             WHEN i.peer = 'public' THEN
+             WHEN i.form = 'public' THEN
                (SELECT id FROM nodes WHERE key = 'external:' || i.network || '/public')
-             WHEN strpos(i.peer, '/') > 0 THEN
+             WHEN i.form = 'workload' THEN
                (SELECT id FROM nodes WHERE key = 'workload:' || i.network || '/' || i.peer)
-             ELSE resolve_peer_ip(i.network, i.peer, i.proto, i.port)
+             ELSE COALESCE(CASE WHEN i.form = 'ip' THEN resolve_peer_ip(i.network, i.peer, i.proto, i.port) END,
+                           (SELECT id FROM nodes WHERE key = i.range_key AND archived_at IS NULL))
            END::uuid AS to_id,
            CASE
-             WHEN strpos(i.peer, '/') > 0 AND i.peer_host <> '' THEN
+             WHEN i.form = 'workload' AND i.peer_host <> '' THEN
                (SELECT id FROM nodes WHERE key = 'host:' || i.network || '/' || i.peer_host)
-             WHEN i.peer <> 'public' AND strpos(i.peer, '/') = 0 THEN
+             WHEN i.form = 'ip' THEN
                (SELECT h.id FROM nodes h
                 WHERE h.type IN ('host', 'device') AND h.archived_at IS NULL
                   AND h.endpoints @> ARRAY[i.network || '/' || i.peer]
@@ -371,6 +384,8 @@ type ResolveConnectionsParams struct {
 	WorkloadKeys []string
 	HostKeys     []string
 	Peers        []string
+	Forms        []string
+	RangeKeys    []string
 	PeerHosts    []string
 	Protos       []string
 	Ports        []int32
@@ -389,13 +404,17 @@ type ResolveConnectionsRow struct {
 }
 
 // One row per input connection, in input order, with both ends resolved;
-// one branch per peer form. to_id is NULL when the peer is unknown.
+// one branch per peer form, which the caller gives (topology.PeerForm). An
+// address or network no node owns resolves to its provider external, by
+// range_key, when it has one. to_id is NULL when the peer is unknown.
 func (q *Queries) ResolveConnections(ctx context.Context, arg ResolveConnectionsParams) ([]ResolveConnectionsRow, error) {
 	rows, err := q.db.Query(ctx, resolveConnections,
 		arg.Networks,
 		arg.WorkloadKeys,
 		arg.HostKeys,
 		arg.Peers,
+		arg.Forms,
+		arg.RangeKeys,
 		arg.PeerHosts,
 		arg.Protos,
 		arg.Ports,

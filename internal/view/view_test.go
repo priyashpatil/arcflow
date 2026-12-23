@@ -21,7 +21,7 @@ import (
 func setup(t *testing.T) (*Graph, []store.Link) {
 	t.Helper()
 	pool := testPool(t)
-	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}).Apply(context.Background(), structure(), time.Now())
+	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(context.Background(), structure(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestDepthLevels(t *testing.T) {
 func TestStaleHostKeepsItsWorkloads(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}).Apply(ctx, structure(), time.Now().Add(-time.Hour))
+	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(ctx, structure(), time.Now().Add(-time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestStaleHostKeepsItsWorkloads(t *testing.T) {
 func TestHostAddressReplacesDevice(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour})
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil)
 	now := time.Now().Add(-time.Minute)
 	st := structure()
 	st.Conns = append(st.Conns, topology.Conn{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp",

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/ipranges"
 	"github.com/priyashpatil/arcflow/internal/topology"
 	"github.com/priyashpatil/arcflow/pkg/contract"
 )
@@ -30,13 +33,16 @@ type Windows struct {
 
 // Store serializes topology writes from every datasource.
 type Store struct {
-	pool *pgxpool.Pool
-	win  Windows
-	mu   sync.Mutex // one topology write at a time, so shared keys never deadlock
+	pool   *pgxpool.Pool
+	win    Windows
+	ranges *ipranges.Ranges // names public peers by provider; nil for none
+	mu     sync.Mutex       // one topology write at a time, so shared keys never deadlock
 }
 
 // New returns a store.
-func New(pool *pgxpool.Pool, win Windows) *Store { return &Store{pool: pool, win: win} }
+func New(pool *pgxpool.Pool, win Windows, ranges *ipranges.Ranges) *Store {
+	return &Store{pool: pool, win: win, ranges: ranges}
+}
 
 // Link ties one connection series to the stored edge it became, for the live
 // poller to attribute traffic.
@@ -55,13 +61,14 @@ type nodeRow struct {
 // Apply writes one structure poll in a single transaction and returns its
 // links.
 func (s *Store) Apply(ctx context.Context, st topology.Structure, now time.Time) ([]Link, error) {
+	s.ensureRanges(ctx, st.Conns)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var links []Link
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		var err error
-		links, err = apply(ctx, q, st, now)
+		links, err = apply(ctx, q, st, s.ranges, now)
 		if err != nil {
 			return err
 		}
@@ -70,7 +77,58 @@ func (s *Store) Apply(ctx context.Context, st topology.Structure, now time.Time)
 	return links, err
 }
 
-func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.Time) ([]Link, error) {
+// ensureRanges loads the provider ranges, outside any transaction, before
+// the first poll with a public peer to name.
+func (s *Store) ensureRanges(ctx context.Context, conns []topology.Conn) {
+	if s.ranges == nil {
+		return
+	}
+	for _, c := range conns {
+		switch topology.PeerForm(c.Peer) {
+		case topology.PeerNet:
+			s.ranges.Ensure(ctx)
+			return
+		case topology.PeerIP:
+			if a, err := netip.ParseAddr(c.Peer); err == nil && a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate() {
+				s.ranges.Ensure(ctx)
+				return
+			}
+		}
+	}
+}
+
+// rangeNode is the provider external for a peer in a published range, keyed
+// by what the range names, so every peer in it shares one node.
+func rangeNode(ranges *ipranges.Ranges, network, peer string) (nodeRow, bool) {
+	rg, ok := ranges.Lookup(peer)
+	if !ok {
+		return nodeRow{}, false
+	}
+	k := "external:" + network + "/ranges/" + slug(rg.Provider) + "/" + slug(rg.Service) + "/" + slug(rg.Region)
+	return nodeRow{key: k, typ: "external", parent: "network:" + network, name: rg.Label(),
+		attrs: map[string]string{"provider": rg.Provider, "service": rg.Service, "region": rg.Region}}, true
+}
+
+// slug keeps a key segment to [a-z0-9._-]; "-" stands for an empty one.
+func slug(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case 'a' <= r && r <= 'z', '0' <= r && r <= '9', r == '.', r == '-':
+			return r
+		case 'A' <= r && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return '_'
+	}, s)
+}
+
+// netKey is the external for a network peer no published range holds.
+func netKey(network, peer string) string { return "external:" + network + "/" + peer }
+
+func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ipranges.Ranges, now time.Time) ([]Link, error) {
 	networks := map[string]nodeRow{}
 	level1 := map[string]nodeRow{} // groups, hosts
 	workloads := map[string]nodeRow{}
@@ -135,9 +193,12 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 	}
 
 	// Peers no node explains become devices (an `up` target has their
-	// address) or externals; public peers share one external per network.
+	// address), provider externals (a published range holds them), or
+	// externals of their own; public peers share one external per network.
+	// A peer that gains a provider releases its own external.
 	var ipPeers db.UnresolvedPeerIPsParams
 	others := map[string]nodeRow{}
+	var released []string
 	for _, c := range st.Conns {
 		switch topology.PeerForm(c.Peer) {
 		case topology.PeerIP:
@@ -145,6 +206,15 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 			ipPeers.Peers = append(ipPeers.Peers, c.Peer)
 			ipPeers.Protos = append(ipPeers.Protos, c.Proto)
 			ipPeers.Ports = append(ipPeers.Ports, int32(c.Port))
+		case topology.PeerNet:
+			k := netKey(c.Network, c.Peer)
+			if rn, ok := rangeNode(ranges, c.Network, c.Peer); ok {
+				others[rn.key] = rn
+				released = append(released, k)
+			} else {
+				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: c.Peer,
+					endpoints: []string{c.Network + "/" + c.Peer}}
+			}
 		case topology.PeerPublic:
 			k := "external:" + c.Network + "/public"
 			others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: "Internet"}
@@ -165,6 +235,9 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 				k := "device:" + u.Network + "/" + u.Peer
 				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + u.Network, name: u.Peer,
 					attrs: map[string]string{"job": t.Job, "instance": t.Instance}, endpoints: ep}
+			} else if rn, ok := rangeNode(ranges, u.Network, u.Peer); ok {
+				others[rn.key] = rn
+				released = append(released, "external:"+u.Network+"/"+u.Peer)
 			} else {
 				k := "external:" + u.Network + "/" + u.Peer
 				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + u.Network, name: u.Peer, endpoints: ep}
@@ -174,11 +247,16 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 	if err := upsertNodes(ctx, q, others, now); err != nil {
 		return nil, err
 	}
+	if len(released) > 0 {
+		if err := q.ReleaseExternals(ctx, released); err != nil {
+			return nil, fmt.Errorf("release externals: %w", err)
+		}
+	}
 	if err := q.ArchiveClaimedExternals(ctx, now); err != nil {
 		return nil, fmt.Errorf("archive claimed externals: %w", err)
 	}
 
-	return link(ctx, q, st.Conns, now)
+	return link(ctx, q, st.Conns, ranges, now)
 }
 
 // dropSharedEndpoints removes endpoints that more than one node claims in
@@ -212,7 +290,7 @@ type edge struct {
 // Outbound series point client to server; an inbound series counts only when
 // its client has no exporter (an external or device). keys[i] is links[i]'s
 // edge key.
-func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn) (links []Link, keys []string, edges map[string]edge, err error) {
+func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *ipranges.Ranges) (links []Link, keys []string, edges map[string]edge, err error) {
 	edges = map[string]edge{}
 	if len(conns) == 0 {
 		return nil, nil, edges, nil
@@ -222,7 +300,15 @@ func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn) (links [
 		p.Networks = append(p.Networks, c.Network)
 		p.WorkloadKeys = append(p.WorkloadKeys, workloadKey(c.Network, c.Workload))
 		p.HostKeys = append(p.HostKeys, hostKey(c.Network, c.Host))
+		form, rangeKey := topology.PeerForm(c.Peer), ""
+		if rn, ok := rangeNode(ranges, c.Network, c.Peer); ok && (form == topology.PeerIP || form == topology.PeerNet) {
+			rangeKey = rn.key
+		} else if form == topology.PeerNet {
+			rangeKey = netKey(c.Network, c.Peer)
+		}
 		p.Peers = append(p.Peers, c.Peer)
+		p.Forms = append(p.Forms, form)
+		p.RangeKeys = append(p.RangeKeys, rangeKey)
 		p.PeerHosts = append(p.PeerHosts, c.PeerHost)
 		p.Protos = append(p.Protos, c.Proto)
 		p.Ports = append(p.Ports, int32(c.Port))
@@ -268,8 +354,9 @@ func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn) (links [
 // Resolve maps connection series to the edges that already exist, writing
 // nothing, for replay; series without an edge are left out.
 func (s *Store) Resolve(ctx context.Context, conns []topology.Conn) ([]Link, error) {
+	s.ensureRanges(ctx, conns)
 	q := db.New(s.pool)
-	links, keys, edges, err := resolve(ctx, q, conns)
+	links, keys, edges, err := resolve(ctx, q, conns, s.ranges)
 	if err != nil || len(edges) == 0 {
 		return nil, err
 	}
@@ -292,8 +379,8 @@ func (s *Store) Resolve(ctx context.Context, conns []topology.Conn) ([]Link, err
 }
 
 // link resolves every connection and writes its edge and edge hosts.
-func link(ctx context.Context, q *db.Queries, conns []topology.Conn, now time.Time) ([]Link, error) {
-	links, linkKeys, edges, err := resolve(ctx, q, conns)
+func link(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *ipranges.Ranges, now time.Time) ([]Link, error) {
+	links, linkKeys, edges, err := resolve(ctx, q, conns, ranges)
 	if err != nil {
 		return nil, err
 	}

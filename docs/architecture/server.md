@@ -47,7 +47,11 @@ web app and API clients. Auth and secrets are covered in
   outbound connections.
 - **Topology store** (`internal/topology/store`): upserts nodes by key,
   writing only changes; links connections to edges in one SQL query, one
-  branch per peer form; archives what has gone unseen.
+  branch per peer form; public peers in a published range share one
+  external per range; archives what has gone unseen.
+- **IP ranges** (`internal/ipranges`): providers' published IP ranges,
+  downloaded daily or read from `ARCFLOW_IP_RANGES_DIR`, which name public
+  peers, such as "AWS S3 ap-south-1"; loaded on the first public peer.
 - **View builder** (`internal/view`): builds one topology response: a
   node's children in a lens, expanded to the requested depth, with
   overrides, live status, traffic, and alerts applied; sums edges between

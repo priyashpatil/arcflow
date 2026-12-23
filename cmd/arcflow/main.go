@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/priyashpatil/arcflow/internal/api"
 	"github.com/priyashpatil/arcflow/internal/auth"
 	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/ipranges"
 	"github.com/priyashpatil/arcflow/internal/poll"
 	"github.com/priyashpatil/arcflow/internal/provision"
 	"github.com/priyashpatil/arcflow/internal/secrets"
@@ -274,6 +276,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	download, err := strconv.ParseBool(env("ARCFLOW_IP_RANGES_DOWNLOAD", "true"))
+	if err != nil {
+		return fmt.Errorf("ARCFLOW_IP_RANGES_DOWNLOAD: want true or false: %w", err)
+	}
+	ranges := ipranges.New(ipranges.Config{Download: download, Dir: os.Getenv("ARCFLOW_IP_RANGES_DIR"), Log: log})
 	dsFile := os.Getenv("ARCFLOW_DATASOURCES_FILE")
 	var provisioned []provision.Datasource
 	if dsFile != "" {
@@ -319,9 +326,10 @@ func run(log *slog.Logger) error {
 		}
 	}
 
-	polls := poll.New(q, store.New(pool, store.Windows{ArchiveAfter: archiveAfter, Retention: retention}), sec,
+	polls := poll.New(q, store.New(pool, store.Windows{ArchiveAfter: archiveAfter, Retention: retention}, ranges), sec,
 		poll.Config{StructureEvery: structureEvery, ArchiveAfter: archiveAfter}, log)
 	go polls.Run(ctx)
+	go ranges.Run(ctx)
 	go func() {
 		for t := time.NewTicker(24 * time.Hour); ; {
 			if n, err := q.DeleteOldAuditEvents(ctx, time.Now().Add(-auditRetention)); err != nil && ctx.Err() == nil {

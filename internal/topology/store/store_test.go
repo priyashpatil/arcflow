@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/ipranges"
 	"github.com/priyashpatil/arcflow/internal/topology"
 )
 
@@ -73,7 +75,7 @@ func structure() topology.Structure {
 func TestApplyLinksEveryPeerForm(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour})
+	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour}, nil)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	links, err := s.Apply(ctx, structure(), now)
@@ -158,7 +160,7 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 func TestSharedAddressBelongsToNoHost(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour})
+	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour}, nil)
 	now := time.Now().UTC().Truncate(time.Second)
 	st := topology.Structure{Hosts: []topology.Host{
 		{Network: "lab", Name: "a", Addrs: []string{"10.0.0.1", "192.168.122.1"}},
@@ -173,5 +175,77 @@ func TestSharedAddressBelongsToNoHost(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT array_agg(e ORDER BY e) FROM nodes, unnest(endpoints) e WHERE type = 'host'`).Scan(&eps)
 	if want := []string{"lab/10.0.0.1", "lab/10.0.0.2"}; !slices.Equal(eps, want) {
 		t.Errorf("host endpoints %q, want %q", eps, want)
+	}
+}
+
+// Public peers in a published range share one external named by it, which
+// takes over their own externals; a network peer outside every range is an
+// external of its own; replay resolves to the same edges.
+func TestProviderExternals(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	win := Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour}
+	now := time.Now().UTC().Truncate(time.Second)
+	conn := func(peer string, port int) topology.Conn {
+		return topology.Conn{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp",
+			Direction: "outbound", Peer: peer, Port: port}
+	}
+	st := topology.Structure{
+		Hosts:     []topology.Host{{Network: "lab", Name: "web-1", Addrs: []string{"10.0.0.11"}}},
+		Workloads: []topology.Workload{{Network: "lab", Host: "web-1", Key: "compose/shop/web", Kind: "compose", Name: "web"}},
+		Conns:     []topology.Conn{conn("151.101.1.1", 443)},
+	}
+	if _, err := New(pool, win, nil).Apply(ctx, st, now); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"fastly.json": `{"addresses":["151.101.0.0/16"]}`,
+		"aws.json":    `{"prefixes":[{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"S3"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(pool, win, ipranges.New(ipranges.Config{Dir: dir}))
+	st.Conns = append(st.Conns, conn("151.101.2.2", 443), conn("52.219.64.0/24", 443), conn("198.51.100.0/24", 443))
+	for i := range 2 {
+		if _, err := s.Apply(ctx, st, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows, err := pool.Query(ctx, `SELECT n.key || ' ' || n.name FROM edges e JOIN nodes n ON n.id = e.to_node_id
+		WHERE e.archived_at IS NULL AND n.archived_at IS NULL ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var v string
+		rows.Scan(&v)
+		got = append(got, v)
+	}
+	want := []string{
+		"external:lab/198.51.100.0/24 198.51.100.0/24",
+		"external:lab/ranges/aws/s3/ap-south-1 AWS S3 ap-south-1",
+		"external:lab/ranges/fastly/-/- Fastly",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("peers:\n got  %q\n want %q", got, want)
+	}
+	var archived bool
+	pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = 'external:lab/151.101.1.1'`).Scan(&archived)
+	if !archived {
+		t.Error("the address's own external stayed on the map")
+	}
+
+	links, err := s.Resolve(ctx, st.Conns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 4 {
+		t.Errorf("replay resolved %d of 4 connections", len(links))
 	}
 }

@@ -214,6 +214,8 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_ICON_ORIGINS`         | none                 | more icon URL origins   |
 | `ARCFLOW_CONFIG_FILE`          | none                 | file of settings        |
 | `ARCFLOW_DATASOURCES_FILE`     | none                 | datasources, YAML       |
+| `ARCFLOW_IP_RANGES_DOWNLOAD`   | `true`               | fetch provider ranges   |
+| `ARCFLOW_IP_RANGES_DIR`        | none                 | range files and cache   |
 
 - `ARCFLOW_DATABASE_URL`, `ARCFLOW_SECRETS_KEY`,
   `ARCFLOW_SECRETS_PREVIOUS_KEY`, and `ARCFLOW_OPENBAO_TOKEN` can instead be
@@ -241,6 +243,13 @@ durations, such as `90s`, `2m`, or `24h`.
   `https://icons.example.com`; the page loads images only from those.
   `https:` allows any, which lets an editor make viewers' browsers fetch
   any URL.
+- Public peers that exporters keep (see [exporter.md](exporter.md)) are named by
+  the provider ranges holding them, fetched from AWS, Google, Oracle,
+  GitHub, Cloudflare, Fastly, and DigitalOcean on the first such peer and
+  daily after. `ARCFLOW_IP_RANGES_DIR` caches them; a file there named like
+  `aws.json` is used instead of the download, and `azure.json`, a Service
+  Tags file from Microsoft, adds Azure. For an offline install, fill the
+  folder and set `ARCFLOW_IP_RANGES_DOWNLOAD=false`.
 - For a PostgreSQL server of your own, add `sslmode=verify-full` and
   `sslrootcert=<CA file>` to the URL, and connect as a role that owns the
   database: migrations run on every start. Behind PgBouncer, use 1.21 or

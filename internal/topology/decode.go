@@ -275,6 +275,7 @@ const (
 	PeerPublic   = "public"
 	PeerWorkload = "workload"
 	PeerIP       = "ip"
+	PeerNet      = "net"
 )
 
 // PeerForm classifies a peer label value.
@@ -282,11 +283,18 @@ func PeerForm(peer string) string {
 	switch {
 	case peer == contract.PeerPublic:
 		return PeerPublic
+	case isPrefix(peer):
+		return PeerNet
 	case strings.Contains(peer, "/"):
 		return PeerWorkload
 	default:
 		return PeerIP
 	}
+}
+
+func isPrefix(s string) bool {
+	_, err := netip.ParsePrefix(s)
+	return err == nil
 }
 
 // InstanceAddr returns the IP in an `instance` label ("10.0.0.5:9100",

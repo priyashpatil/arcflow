@@ -297,7 +297,7 @@ func (s *Server) registerNodes() {
 				}
 				d.Edges = append(d.Edges, l)
 			}
-			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, s), rng)
+			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, edges, s), rng)
 			return &struct{ Body NodeDetail }{d}, nil
 		})
 
@@ -488,8 +488,9 @@ func labels(kv ...string) string {
 	return strings.Join(parts, ",")
 }
 
-// nodeSelectors picks the exporter series a node's traffic shows in.
-func nodeSelectors(n NodeRow, s *Server) []string {
+// nodeSelectors picks the exporter series a node's traffic shows in; a
+// provider external's are those of the peers its edges carry.
+func nodeSelectors(n NodeRow, edges []db.Edge, s *Server) []string {
 	typ, rest, _ := strings.Cut(n.Key, ":")
 	network, local, _ := strings.Cut(rest, "/")
 	switch typ {
@@ -500,7 +501,24 @@ func nodeSelectors(n NodeRow, s *Server) []string {
 	case "workload":
 		return []string{labels(contract.LabelNetwork, network, contract.LabelWorkload, local)}
 	case "device", "external":
-		return []string{labels(contract.LabelNetwork, network, contract.LabelPeer, local)}
+		if n.Attributes["provider"] == "" {
+			return []string{labels(contract.LabelNetwork, network, contract.LabelPeer, local)}
+		}
+		var peers []string
+		seen := map[string]bool{}
+		for _, e := range edges {
+			for _, l := range s.polls.LinksOf(e.ID) {
+				if p := l.Conn.Peer; !seen[p] && len(peers) < 50 {
+					seen[p] = true
+					peers = append(peers, regexp.QuoteMeta(p))
+				}
+			}
+		}
+		if len(peers) == 0 {
+			return nil
+		}
+		slices.Sort(peers)
+		return []string{labels(contract.LabelNetwork, network) + "," + contract.LabelPeer + "=~" + strconv.Quote(strings.Join(peers, "|"))}
 	case "group":
 		st, _ := s.polls.Hub.Current()
 		if st.Graph == nil || st.Graph.ByKey[n.Key] == nil {
