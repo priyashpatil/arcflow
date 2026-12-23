@@ -768,18 +768,42 @@ function Canvas(props: {
     const links = [...wrap.current!.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex]')];
     return { cards, links, order: [...cards, ...links] };
   };
+  // The last key pressed, so focus that Tab brought in can be told from
+  // focus a click or the code moved.
+  const lastKey = useRef({ key: '', shift: false });
+  useEffect(() => {
+    const key = (ev: globalThis.KeyboardEvent) => (lastKey.current = { key: ev.key, shift: ev.shiftKey });
+    const pointer = () => (lastKey.current = { key: '', shift: false });
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('pointerdown', pointer, true);
+    return () => {
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('pointerdown', pointer, true);
+    };
+  }, []);
   // Tabbing into the map starts at the first card, or the last link going
-  // back.
+  // back, wherever the browser would have started. A card that gets
+  // keyboard focus off screen is brought into view; React Flow's own pan
+  // misplaces cards inside frames.
   const onFocusIn = (ev: FocusEvent<HTMLDivElement>) => {
     const el = ev.target as HTMLElement;
     const { cards, links, order } = tabOrder();
-    const from = ev.relatedTarget as HTMLElement | null;
-    if (from && !order.includes(from) && el.matches(':focus-visible') && order.includes(el)) {
-      const back = from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING;
-      const start = back ? (links.at(-1) ?? cards.at(-1)) : cards[0];
-      if (start && start !== el && (el === links[0] || el === cards.at(-1))) return start.focus();
+    if (lastKey.current.key === 'Tab' && !order.includes(ev.relatedTarget as HTMLElement) && order.includes(el)) {
+      const start = lastKey.current.shift ? (links.at(-1) ?? cards.at(-1)) : cards[0];
+      if (start && start !== el) return start.focus();
     }
-    setFocusEdge(el.classList.contains('react-flow__edge') && el.matches(':focus-visible') ? el.getAttribute('data-id') : null);
+    const id = el.getAttribute('data-id');
+    const b = gen && id && el.classList.contains('react-flow__node') && el.matches(':focus-visible') && absolute(gen, id);
+    if (b && wrap.current) {
+      const { x, y, zoom } = flow.getViewport();
+      const [l, t] = [b.x * zoom + x, b.y * zoom + y];
+      const [W, H] = [wrap.current.clientWidth, wrap.current.clientHeight];
+      // A frame larger than the canvas shows its head.
+      const [w, h] = [Math.min(b.width, W / zoom - 80), Math.min(b.height, H / zoom - 80)];
+      if (l < 0 || t < 0 || l + w * zoom > W || t + h * zoom > H)
+        flow.setCenter(b.x + w / 2, b.y + h / 2, { zoom, duration: 240 });
+    }
+    setFocusEdge(el.classList.contains('react-flow__edge') && el.matches(':focus-visible') ? id : null);
   };
   // React Flow's keyboard selection changes only its own store; Enter or
   // space on a focused card or link opens its panel as a click does.
@@ -830,8 +854,16 @@ function Canvas(props: {
         ariaLabelConfig={ariaLabels}
         minZoom={minZoom}
         maxZoom={2}
+        autoPanOnNodeFocus={false}
+        zoomOnDoubleClick={false}
         onNodeClick={(_, n) => setSel({ kind: 'node', id: n.id })}
-        onNodeDoubleClick={(_, n) => canExpand(n.data.node) && onToggle(n.data.node)}
+        onNodeDoubleClick={(_, n) => {
+          // Opens as the toggle button does, so the first click's panel goes
+          // away. It never closes: a frame's empty space is easy to hit.
+          if (!canExpand(n.data.node)) return;
+          setSel(null);
+          onToggle(n.data.node);
+        }}
         onEdgeClick={(_, e) => setSel({ kind: 'edge', id: e.id })}
         onPaneClick={() => setSel(null)}
         onMoveStart={(ev) => {
