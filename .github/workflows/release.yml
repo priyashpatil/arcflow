@@ -12,6 +12,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     strategy:
       matrix:
         include:
@@ -34,7 +36,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@v7
+      - id: build
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.file }}
@@ -45,11 +48,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      # Storage records need an organization-owned repository.
+      - uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
   exporter:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -63,6 +75,9 @@ jobs:
               -o dist/arcflow-exporter-linux-$arch ./cmd/arcflow-exporter
           done
           (cd dist && sha256sum arcflow-exporter-* > SHA256SUMS)
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/arcflow-exporter-linux-*
       - name: Publish the release
         run: gh release create "$GITHUB_REF_NAME" --generate-notes dist/*
         env:

@@ -5,10 +5,13 @@ Upgrade, back up, and rotate the secrets key of a server set up with
 
 ## Upgrade
 
-1. Pull the new image and restart; migrations run on start:
+1. Pull the new image, check that ArcFlow's release workflow built it, and
+   restart; migrations run on start. The check needs the GitHub CLI:
 
    ```sh
-   docker compose pull arcflow && docker compose up -d
+   docker compose pull arcflow
+   gh attestation verify oci://ghcr.io/priyashpatil/arcflow:0.1 --repo priyashpatil/arcflow
+   docker compose up -d
    ```
 
 Check: **Settings**, under the menu, shows the new version under **About**.
