@@ -18,6 +18,7 @@ import (
 	"github.com/priyashpatil/arcflow/internal/exporter/filter"
 	"github.com/priyashpatil/arcflow/internal/exporter/registry"
 	"github.com/priyashpatil/arcflow/internal/exporter/workload"
+	"golang.org/x/sys/unix"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=..."
@@ -64,8 +65,8 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	if os.Geteuid() != 0 {
-		slog.Warn("Not running as root; without the needed capabilities, other namespaces and socket owners are missed")
+	if missing := missingCaps(); len(missing) > 0 {
+		slog.Warn("Missing capabilities; other namespaces and socket owners are missed", "missing", strings.Join(missing, ","))
 	}
 	if _, err := os.Stat(*docker); *docker != "" && err != nil {
 		slog.Warn("Docker socket unavailable; containers are named as processes until it appears", "socket", *docker, "err", err)
@@ -117,6 +118,30 @@ func ephemeralLow(procRoot string) uint16 {
 	low, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
 	n, _ := strconv.ParseUint(low, 10, 16)
 	return uint16(n)
+}
+
+// missingCaps names the capabilities the collectors need that this process
+// lacks: entering namespaces, reading other processes' sockets and fds, and
+// dumping conntrack.
+func missingCaps() []string {
+	status, _ := os.ReadFile("/proc/self/status")
+	var eff uint64
+	for line := range strings.Lines(string(status)) {
+		if hex, ok := strings.CutPrefix(line, "CapEff:"); ok {
+			eff, _ = strconv.ParseUint(strings.TrimSpace(hex), 16, 64)
+		}
+	}
+	var missing []string
+	for _, c := range []struct {
+		bit  int
+		name string
+	}{{unix.CAP_SYS_ADMIN, "CAP_SYS_ADMIN"}, {unix.CAP_SYS_PTRACE, "CAP_SYS_PTRACE"},
+		{unix.CAP_DAC_READ_SEARCH, "CAP_DAC_READ_SEARCH"}, {unix.CAP_NET_ADMIN, "CAP_NET_ADMIN"}} {
+		if eff&(1<<c.bit) == 0 {
+			missing = append(missing, c.name)
+		}
+	}
+	return missing
 }
 
 func parse[T any](dst *T, parse func(string) (T, error), s string) (err error) {
