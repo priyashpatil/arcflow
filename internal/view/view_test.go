@@ -127,8 +127,10 @@ func TestBuildServiceLens(t *testing.T) {
 	if len(top.Alerts) != 1 || top.Alerts[0].Name != "Orphan" {
 		t.Errorf("unplaced alerts %v", top.Alerts)
 	}
+	// The ungrouped backup job sits in db-1's frame, so it offers nothing to
+	// open: its only host is that frame.
 	text := top.Text()
-	for _, want := range []string{"-> db  tcp/5432  1 kB/s", "-> Internet  tcp/443", "-> db  tcp/5432,unix  2 kB/s", "backup.service (workload, stale, 1 inside)"} {
+	for _, want := range []string{"-> db  tcp/5432  1 kB/s", "-> Internet  tcp/443", "-> db  tcp/5432,unix  2 kB/s", "backup.service (workload, stale)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text lacks %q:\n%s", want, text)
 		}

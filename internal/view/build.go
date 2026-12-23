@@ -274,9 +274,20 @@ func (b *builder) lensChildren(v *vnode) []*GNode {
 	case v.leafHost:
 		return nil
 	case n.Type == "workload":
-		return g.HostsOf[n.ID]
+		// The host an ungrouped workload already sits in would only repeat it.
+		return slices.DeleteFunc(slices.Clone(g.HostsOf[n.ID]), v.within)
 	}
 	return g.Children[n.ID]
+}
+
+// within reports whether n frames v already.
+func (v *vnode) within(n *GNode) bool {
+	for p := v.parent; p != nil; p = p.parent {
+		if p.g == n {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) childrenOf(v *vnode) []*vnode {
