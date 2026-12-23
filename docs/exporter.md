@@ -68,7 +68,7 @@ docker logs arcflow-exporter 2>&1 | grep -c 'Missing capabilities'
    ArcFlow's release workflow built it:
 
    ```sh
-   VERSION=v0.1.10
+   VERSION=v0.1.11
    case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
    URL=https://github.com/priyashpatil/arcflow/releases/download/$VERSION
    curl -fsSLO "$URL/arcflow-exporter-linux-$ARCH"
