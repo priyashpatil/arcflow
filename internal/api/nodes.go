@@ -536,7 +536,8 @@ func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Dur
 			}
 			parts[i] = "rate(" + contract.ConnectionBytes + "{" + sel + "}[2m])"
 		}
-		expr := "sum(" + strings.Join(parts, " or ") + ")"
+		// As the live rate: duplicates from paired scrapers once, flows summed.
+		expr := "sum(max by (" + live.ConnLabels + ", flow) (" + strings.Join(parts, " or ") + "))"
 		series, err := c.QueryRange(ctx, expr, end.Add(-rng), end, step)
 		if err != nil {
 			s.log.Warn("sparkline query", "err", err)

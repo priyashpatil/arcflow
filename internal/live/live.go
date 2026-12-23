@@ -77,6 +77,10 @@ type Snapshot struct {
 	Alerts    []Alert
 }
 
+// ConnLabels identify one connection series apart from its flow and the
+// labels a scraper adds.
+const ConnLabels = "network, host, workload, proto, direction, peer, peer_host, port"
+
 // The live queries: small, outbound traffic only plus inbound from clients
 // without exporters, flows summed, idle links dropped, and duplicates from
 // paired scrapers taken once (max) before summing. up and ALERTS come from
@@ -85,8 +89,6 @@ type Snapshot struct {
 // severity="none", such as Watchdog, are left out. rateWindow is the traffic
 // rate's window; connection counts take their peak over it too, since a
 // sample sees only the connections open at that instant.
-const connLabels = "network, host, workload, proto, direction, peer, peer_host, port"
-
 func liveQueries(sel, alertSel string, rateWindow time.Duration) map[string]string {
 	alerts := alertSel
 	if !slices.Contains(matcherLabels(alertSel), "severity") {
@@ -94,9 +96,9 @@ func liveQueries(sel, alertSel string, rateWindow time.Duration) map[string]stri
 	}
 	window := `[` + strconv.Itoa(int(rateWindow.Seconds())) + `s]`
 	return map[string]string{
-		"traffic": `sum by (` + connLabels + `) (max by (` + connLabels + `, flow) (rate(` +
+		"traffic": `sum by (` + ConnLabels + `) (max by (` + ConnLabels + `, flow) (rate(` +
 			topology.Series(contract.ConnectionBytes, sel) + window + `))) > 0`,
-		"conns":     `max by (` + connLabels + `) (max_over_time(` + topology.Series(contract.Connections, sel) + window + `)) > 0`,
+		"conns":     `max by (` + ConnLabels + `) (max_over_time(` + topology.Series(contract.Connections, sel) + window + `)) > 0`,
 		"unix":      `max by (network, host, workload, peer) (` + topology.Series(contract.UnixConnections, sel) + `) > 0`,
 		"hosts":     `count by (network, host, instance) (` + topology.Series(contract.ExporterInfo, sel) + `)`,
 		"up":        `max by (instance) (up)`,
