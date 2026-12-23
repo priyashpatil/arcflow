@@ -5,7 +5,7 @@ collect. ArcFlow sits on top of Prometheus or VictoriaMetrics, finds your
 networks, hosts, workloads, and the traffic between them, and keeps the map
 current as things change.
 
-![ArcFlow showing the lab network: the shop group's services and the traffic between them](docs/images/hero.png)
+![ArcFlow opening the lab network in place, selecting a service, switching to the host lens, and replaying traffic](docs/images/demo.webp)
 
 ## Features
 
