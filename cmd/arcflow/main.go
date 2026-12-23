@@ -1,7 +1,8 @@
 // Command arcflow serves the live topology map: it polls the metrics
 // database, stores the topology in PostgreSQL, and serves the API and web
 // app. `arcflow healthcheck` probes a running server, for container health
-// checks. See docs/architecture/server.md.
+// checks; `arcflow openapi` prints the OpenAPI document, which the web
+// app's client is generated from. See docs/architecture/server.md.
 package main
 
 import (
@@ -34,6 +35,10 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
+	}
+	if len(os.Args) > 1 && os.Args[1] == "openapi" {
+		os.Stdout.Write(api.OpenAPI(version))
+		return
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log); err != nil {

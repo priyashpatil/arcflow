@@ -137,6 +137,10 @@ func (s *Server) registerTopology() {
 			return out, nil
 		})
 
+	s.api.OpenAPI().Paths[Prefix+"/topology"].Get.Responses["200"].Content["text/plain"] = &huma.MediaType{
+		Schema: &huma.Schema{Type: huma.TypeString, Description: "The view as an indented outline (format=text)"},
+	}
+
 	sse.Register(s.api, op(http.MethodGet, "/topology/events", "streamTopology", auth.Viewer,
 		"Live events: a snapshot, then patches"),
 		map[string]any{"snapshot": view.Topology{}, "patch": view.Patch{}, "heartbeat": Heartbeat{}},

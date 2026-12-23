@@ -54,6 +54,21 @@ type Server struct {
 // New registers every route on mux and returns the handler to serve, which
 // also guards the OpenAPI document.
 func New(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec *secrets.Store, v *auth.Verifier, cfg Config, log *slog.Logger) http.Handler {
+	s := newServer(mux, pool, polls, sec, v, cfg, log)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/openapi") {
+			if _, err := s.verify(r.Context(), r.Header.Get("Authorization"), auth.Viewer); err != nil {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(err.GetStatus())
+				_ = json.NewEncoder(w).Encode(err)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func newServer(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec *secrets.Store, v *auth.Verifier, cfg Config, log *slog.Logger) *Server {
 	huma.NewError = newError
 	hc := huma.DefaultConfig("ArcFlow API", cfg.Version)
 	hc.OpenAPIPath = "/api/openapi"
@@ -76,18 +91,14 @@ func New(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec *secre
 	s.registerNodes()
 	s.registerDatasources()
 	s.registerOther()
+	return s
+}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/openapi") {
-			if _, err := s.verify(r.Context(), r.Header.Get("Authorization"), auth.Viewer); err != nil {
-				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(err.GetStatus())
-				_ = json.NewEncoder(w).Encode(err)
-				return
-			}
-		}
-		mux.ServeHTTP(w, r)
-	})
+// OpenAPI returns the OpenAPI document as JSON, built without serving.
+func OpenAPI(version string) []byte {
+	s := newServer(http.NewServeMux(), nil, nil, nil, nil, Config{Version: version}, nil)
+	b, _ := json.MarshalIndent(s.api.OpenAPI(), "", "  ")
+	return append(b, '\n')
 }
 
 // textFormat renders a topology as its outline; anything else as JSON.
