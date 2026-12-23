@@ -52,6 +52,7 @@ getConfig({ throwOnError: true }).then(({ data: cfg }) => {
           client_id={cfg.oidc.client_id}
           redirect_uri={location.origin + '/'}
           scope={(cfg.oidc.scopes ?? ['openid']).join(' ')}
+          revokeTokensOnSignout
           onSigninCallback={(user) => {
             const s = user?.state;
             const to = typeof s === 'string' && s.startsWith('/') && !s.startsWith('//') ? s : '/';
