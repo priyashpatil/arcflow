@@ -6,6 +6,7 @@ package workload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -41,7 +42,7 @@ type Resolver struct {
 	socket   string
 	docker   *http.Client // nil while the Docker socket is missing
 	checked  time.Time
-	cache    map[string]Workload
+	cache    map[string]Workload  // container ID -> workload; zero when Docker does not know it
 	failed   map[string]time.Time // container ID -> last failed lookup
 	used     map[string]bool
 }
@@ -71,6 +72,10 @@ func (r *Resolver) checkDocker() {
 	}
 }
 
+// errNotDocker is a container ID Docker does not know, such as podman's or
+// containerd's.
+var errNotDocker = errors.New("inspect container: not a Docker container")
+
 // Resolve names pid's workload. A failed container lookup returns only the
 // error, so the container is not misnamed as a process.
 func (r *Resolver) Resolve(pid int) (Workload, error) {
@@ -78,7 +83,9 @@ func (r *Resolver) Resolve(pid int) (Workload, error) {
 	cgroup, _ := os.ReadFile(filepath.Join(dir, "cgroup"))
 
 	if id := containerID.Find(cgroup); id != nil && r.docker != nil {
-		return r.container(string(id))
+		if w, err := r.container(string(id)); !errors.Is(err, errNotDocker) {
+			return w, err
+		}
 	}
 	if unit := systemdUnit(string(cgroup)); unit != "" {
 		return Workload{Key: "systemd/" + r.host + "/" + unit, Kind: contract.KindSystemd, Name: unit}, nil
@@ -110,12 +117,19 @@ func (r *Resolver) Sweep() {
 func (r *Resolver) container(id string) (Workload, error) {
 	r.used[id] = true
 	if w, ok := r.cache[id]; ok {
+		if w.Key == "" {
+			return w, errNotDocker
+		}
 		return w, nil
 	}
 	if _, ok := r.failed[id]; ok {
 		return Workload{}, fmt.Errorf("inspect container: failed within %s", retryAfter)
 	}
 	w, err := r.inspect(id)
+	if errors.Is(err, errNotDocker) {
+		r.cache[id] = Workload{}
+		return w, err
+	}
 	if err != nil {
 		r.failed[id] = time.Now()
 		return Workload{}, err
@@ -130,6 +144,9 @@ func (r *Resolver) inspect(id string) (Workload, error) {
 		return Workload{}, fmt.Errorf("inspect container: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return Workload{}, errNotDocker
+	}
 	if resp.StatusCode != http.StatusOK {
 		return Workload{}, fmt.Errorf("inspect container: %s", resp.Status)
 	}

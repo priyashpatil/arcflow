@@ -183,9 +183,12 @@ scaling.
   ephemeral ports, or public addresses (unless `--peer.public-addresses`).
 - Connections aggregate per workload, peer, and port, never per connection.
 - At most 2,000 series per host and 100 peers per workload by default. Above
-  a cap the lowest-traffic peers are dropped first, then other series, and
-  counted in `arcflow_exporter_truncated_total`; a dropped peer returns only
-  when it outranks a kept one by 20%, so membership does not flap.
+  a cap, half the series are kept for connections, whose lowest-traffic
+  peers are dropped first; of the other series, those of `process` workloads
+  are dropped first, and workloads absent for 3 samples are forgotten.
+  Dropped series are counted in `arcflow_exporter_truncated_total`; a
+  dropped peer returns only when it outranks a kept one by 20%, so
+  membership does not flap.
 - `arcflow_request_duration_seconds` uses six fixed buckets: 5 ms, 25 ms,
   100 ms, 250 ms, 1 s, 5 s.
 - Recommended scrape interval: 30 s.

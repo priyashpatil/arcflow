@@ -104,6 +104,7 @@ type Registry struct {
 	addrs         []collect.Addr
 	workloads     map[string]workload.Workload
 	workloadSeen  map[string]time.Time
+	workloadGone  map[string]int // samples since last seen
 	listeners     map[listenerKey]bool
 	unixListeners map[unixListenerKey]bool
 	mappings      []ports.Mapping
@@ -127,6 +128,7 @@ func New(opt Options) *Registry {
 		now:           time.Now,
 		workloads:     map[string]workload.Workload{},
 		workloadSeen:  map[string]time.Time{},
+		workloadGone:  map[string]int{},
 		listeners:     map[listenerKey]bool{},
 		unixListeners: map[unixListenerKey]bool{},
 		conns:         map[connKey]int{},
@@ -630,15 +632,13 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		}
 		r.score[k] = (1-scoreWeight)*r.score[k] + scoreWeight*float64(d[0]+d[1]+uint64(n))
 	}
+	for k := range r.workloadGone {
+		r.workloadGone[k]++
+	}
 	for k, w := range workloads {
 		r.workloadSeen[k] = now
+		r.workloadGone[k] = 0
 		r.workloads[k] = w
-	}
-	for k, seen := range r.workloadSeen {
-		if now.Sub(seen) > staleAfter || hidden[k] {
-			delete(r.workloads, k)
-			delete(r.workloadSeen, k)
-		}
 	}
 	maps.DeleteFunc(r.socks, func(_ sockKey, st *sockState) bool { return st.missed >= missedSamples })
 	for a := range r.localAddrs {
@@ -649,6 +649,16 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	}
 	maps.DeleteFunc(r.localAddrs, func(_ netip.Addr, n int) bool { return n >= missedSamples })
 	r.addrs, r.listeners, r.unixListeners, r.mappings = hostAddrs, curListeners, curUnixListeners, curMappings
+	// Over the series cap, absent workloads go after missedSamples, not
+	// staleAfter, so the workloads present keep the room.
+	over := r.opt.MaxSeries > 0 && r.series() > r.opt.MaxSeries
+	for k, seen := range r.workloadSeen {
+		if now.Sub(seen) > staleAfter || hidden[k] || over && r.workloadGone[k] >= missedSamples {
+			delete(r.workloads, k)
+			delete(r.workloadSeen, k)
+			delete(r.workloadGone, k)
+		}
+	}
 	for c, n := range filtered {
 		r.filtered[c] += uint64(n)
 	}
@@ -657,17 +667,19 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 }
 
 // applyCaps picks the published series under MaxSeries: workloads,
-// listeners, port mappings, and Unix listeners in that order, then
-// connection keys, at most MaxPeers per workload, highest traffic first. A
-// kept key's score counts hysteresis times, so a dropped one returns only
-// by beating it by that much.
+// listeners, port mappings, and Unix listeners in that order, those of
+// process workloads last, up to half the budget; then connection keys, at
+// most MaxPeers per workload, highest traffic first; then the rest of the
+// others while room is left. A kept key's score counts hysteresis times, so
+// a dropped one returns only by beating it by that much.
 func (r *Registry) applyCaps() {
 	maxPeers, budget := r.opt.MaxPeers, r.opt.MaxSeries-r.fixedSeries()
 	if maxPeers <= 0 {
 		maxPeers = math.MaxInt
 	}
+	reserve := budget / 2 // for connections
 	if r.opt.MaxSeries <= 0 {
-		budget = math.MaxInt
+		budget, reserve = math.MaxInt, 0
 	}
 	fits := func(n int) bool {
 		if n > budget {
@@ -683,28 +695,37 @@ func (r *Registry) applyCaps() {
 			r.truncated[collector]++
 		}
 	}
-	for _, k := range slices.Sorted(maps.Keys(r.workloads)) {
-		if !fits(1) {
-			drop(k, collectorWorkloads)
+	// Anyone can name a process, so process workloads and their listeners
+	// come after the others.
+	type item struct {
+		key       any
+		collector string
+	}
+	var items, processes []item
+	add := func(workload string, key any, collector string) {
+		if r.workloads[workload].Kind == contract.KindProcess {
+			processes = append(processes, item{key, collector})
+		} else {
+			items = append(items, item{key, collector})
 		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.workloads)) {
+		add(k, k, collectorWorkloads)
 	}
 	for _, l := range slices.SortedFunc(maps.Keys(r.listeners), compareListeners) {
-		if !fits(1) {
-			drop(l, l.proto)
-		}
+		add(l.workload, l, l.proto)
 	}
 	for _, m := range r.mappings {
-		if !fits(1) {
-			drop(m, m.Proto)
-		}
+		add(m.Workload, m, m.Proto)
 	}
 	for _, l := range slices.SortedFunc(maps.Keys(r.unixListeners), func(a, b unixListenerKey) int {
 		return cmp.Or(strings.Compare(a.workload, b.workload), strings.Compare(a.path, b.path))
 	}) {
-		if !fits(1) {
-			drop(l, collect.Unix)
-		}
+		add(l.workload, l, collect.Unix)
 	}
+	items = append(items, processes...)
+	first := min(len(items), max(budget-reserve, 0))
+	budget -= first
 
 	type candidate struct {
 		k    connKey
@@ -738,7 +759,21 @@ func (r *Registry) applyCaps() {
 			drop(k, k.proto)
 		}
 	}
+	for _, it := range items[first:] {
+		if !fits(1) {
+			drop(it.key, it.collector)
+		}
+	}
 	r.kept, r.dropped = kept, dropped
+}
+
+// series counts the series WriteTo writes without the caps.
+func (r *Registry) series() int {
+	n := r.fixedSeries() + len(r.workloads) + len(r.listeners) + len(r.mappings) + len(r.unixListeners)
+	for k := range r.conns {
+		n += r.seriesOf(k)
+	}
+	return n
 }
 
 var (

@@ -3,6 +3,7 @@ package registry
 import (
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -418,6 +419,58 @@ func TestSeriesCapCoversListeners(t *testing.T) {
 	expect(t, got, nil, []string{"arcflow_listener{", "arcflow_workload_info{"})
 	if n := valueOf(got, `arcflow_exporter_truncated_total{collector="tcp",`); n == "0" || n == "" {
 		t.Errorf("truncated listeners not counted, got %q", n)
+	}
+}
+
+// nginx listening on 80 with a public client, api dialing a database, and
+// spam processes, named to sort first, each listening on a port.
+func spamSnapshot(spam int) collect.Snapshot {
+	ns := collect.Namespace{Inode: 1, Host: true,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("10.0.0.5")}},
+		Sockets: []collect.Socket{
+			{State: collect.StateListen, Local: ap("0.0.0.0:80"), Inode: 10},
+			{Cookie: 1, State: collect.StateEstablished, Local: ap("10.0.0.5:80"), Remote: ap("8.8.4.4:51000"), Inode: 11, BytesSent: 9},
+			{Cookie: 3, State: collect.StateEstablished, Local: ap("10.0.0.5:40000"), Remote: ap("10.0.0.2:5432"), Inode: 30, BytesSent: 9},
+		},
+	}
+	owners := map[uint32]int{10: 100, 11: 100, 30: 300}
+	for i := range spam {
+		ns.Sockets = append(ns.Sockets, collect.Socket{State: collect.StateListen, Local: netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(1000+i)), Inode: uint32(1000 + i)})
+		owners[uint32(1000+i)] = 1000 + i
+	}
+	return collect.Snapshot{Namespaces: []collect.Namespace{ns}, Owners: owners}
+}
+
+func TestProcessesCannotEvictServices(t *testing.T) {
+	resolve := func(pid int) (workload.Workload, error) {
+		if pid >= 1000 {
+			name := "a" + strconv.Itoa(pid)
+			return workload.Workload{Key: "process/h1/" + name, Kind: "process", Name: name}, nil
+		}
+		return resolve(pid)
+	}
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", MaxSeries: 40})
+	services := []string{
+		`arcflow_workload_info{group="",host="h1",image="",kind="systemd",name="nginx.service",network="lab",role="",workload="systemd/h1/nginx.service"} 1`,
+		`arcflow_workload_info{group="shop",host="h1",image="",kind="compose",name="api",network="lab",role="",workload="compose/shop/api"} 1`,
+		`arcflow_listener{address="0.0.0.0",host="h1",netns="host",network="lab",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 1`,
+		`arcflow_connections{direction="inbound",` + common + `,peer="public",peer_host="",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 1`,
+		`arcflow_connections{direction="outbound",` + common + `,peer="10.0.0.2",peer_host="",port="5432",proto="tcp",workload="compose/shop/api"} 1`,
+	}
+	r.Update(spamSnapshot(50), resolve)
+	got := scrape(r)
+	expect(t, got, services, nil)
+	if !strings.Contains(got, "process/h1/a") {
+		t.Errorf("room left over not used for processes\n%s", got)
+	}
+
+	// Over the cap, workloads gone for missedSamples are forgotten.
+	for range missedSamples {
+		r.Update(spamSnapshot(0), resolve)
+	}
+	expect(t, scrape(r), services, []string{"process/h1/a"})
+	if len(r.workloads) != 2 {
+		t.Errorf("want only the 2 present workloads kept, got %d", len(r.workloads))
 	}
 }
 
