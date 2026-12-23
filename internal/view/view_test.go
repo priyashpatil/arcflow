@@ -124,8 +124,25 @@ func TestBuildServiceLens(t *testing.T) {
 	if b := find(t, top, "workload:lab/systemd/db-1/backup.service"); b.IconURL != nil {
 		t.Errorf("unlisted icon %v", *b.IconURL)
 	}
-	if len(top.Alerts) != 1 || top.Alerts[0].Name != "Orphan" {
-		t.Errorf("unplaced alerts %v", top.Alerts)
+	// Every firing alert is listed, most severe first; a placed one names
+	// its node and the way to it, and rolls up onto the collapsed nodes
+	// above it.
+	if len(top.Alerts) != 2 || top.Alerts[0].Name != "Orphan" || top.Alerts[0].NodeID != nil ||
+		top.Alerts[1].NodeID == nil || *top.Alerts[1].NodeID != web.NodeID || top.Alerts[1].NodeName != web.Name {
+		t.Fatalf("alerts %+v", top.Alerts)
+	}
+	if p := top.Alerts[1].Path; len(p) != 3 || p[0] != find(t, top, "network:lab").NodeID || p[2] != web.NodeID {
+		t.Errorf("path to the placed alert %v", p)
+	}
+	if web.AlertCount != 1 || web.AlertSeverity != "warning" || shop.AlertCount != 0 {
+		t.Errorf("alert counts web=%d/%s shop=%d", web.AlertCount, web.AlertSeverity, shop.AlertCount)
+	}
+	closed, err := Build(g, h, Request{Lens: LensService, Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lab := find(t, closed, "network:lab"); lab.AlertCount != 1 || lab.AlertSeverity != "warning" {
+		t.Errorf("collapsed network alerts %d/%s", lab.AlertCount, lab.AlertSeverity)
 	}
 	// The ungrouped backup job sits in db-1's frame, so it offers nothing to
 	// open: its only host is that frame.

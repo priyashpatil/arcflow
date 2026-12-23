@@ -294,6 +294,24 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 	if !strings.Contains(string(b), `"overrides":{"icon":"nginx"}`) || !strings.Contains(string(b), `"hosts":[{`) {
 		t.Errorf("node detail: %s", b)
 	}
+	// Each of the node's links names both ends.
+	var nd struct {
+		Edges []struct {
+			From, To struct {
+				NodeID string `json:"node_id"`
+				Name   string
+			}
+		}
+	}
+	_ = json.Unmarshal(b, &nd)
+	if len(nd.Edges) == 0 {
+		t.Errorf("node detail has no links: %s", b)
+	}
+	for _, l := range nd.Edges {
+		if l.From.Name == "" || l.To.Name == "" || (l.From.NodeID != web && l.To.NodeID != web) {
+			t.Errorf("node detail link: %+v", l)
+		}
+	}
 	// An edge detail with more links of the same map link lists each and
 	// sums them; unknown ones are ignored.
 	var edges struct {

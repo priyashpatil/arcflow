@@ -942,76 +942,6 @@
         },
         "type": "object"
       },
-      "EdgeRow": {
-        "additionalProperties": false,
-        "properties": {
-          "archived_at": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "connections": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "first_seen_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "from_node_id": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "key": {
-            "type": "string"
-          },
-          "last_seen_at": {
-            "description": "When discovery last saw it, advanced at most every 5 minutes",
-            "format": "date-time",
-            "type": "string"
-          },
-          "port": {
-            "format": "int32",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "proto": {
-            "enum": [
-              "tcp",
-              "udp",
-              "unix"
-            ],
-            "type": "string"
-          },
-          "rate_bps": {
-            "format": "double",
-            "type": "number"
-          },
-          "to_node_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "from_node_id",
-          "to_node_id",
-          "proto",
-          "port",
-          "first_seen_at",
-          "last_seen_at",
-          "archived_at",
-          "rate_bps",
-          "connections"
-        ],
-        "type": "object"
-      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -1089,7 +1019,7 @@
         "properties": {
           "alerts": {
             "items": {
-              "$ref": "#/components/schemas/Alert"
+              "$ref": "#/components/schemas/MapAlert"
             },
             "type": [
               "array",
@@ -1289,9 +1219,90 @@
         ],
         "type": "object"
       },
+      "MapAlert": {
+        "additionalProperties": false,
+        "properties": {
+          "active_since": {
+            "description": "When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "datasource": {
+            "description": "The datasource's name",
+            "type": "string"
+          },
+          "datasource_id": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable while the alert fires: a hash of its datasource and labels",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "node_id": {
+            "description": "The stored node the alert names; null when it names none",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node_name": {
+            "description": "That node's name as the map shows it",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored nodes below the view's parent down to node_id, outermost first, to open in place to reach it; empty when node_id is null",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "path",
+          "id",
+          "name",
+          "severity",
+          "labels",
+          "datasource_id",
+          "datasource",
+          "active_since"
+        ],
+        "type": "object"
+      },
       "Node": {
         "additionalProperties": false,
         "properties": {
+          "alert_count": {
+            "description": "Firing alerts on the node, and inside it while it is collapsed",
+            "format": "int64",
+            "type": "integer"
+          },
+          "alert_severity": {
+            "description": "The most severe of those alerts' severity labels",
+            "type": "string"
+          },
           "attributes": {
             "additionalProperties": {
               "type": "string"
@@ -1371,7 +1382,8 @@
           "icon_url",
           "status",
           "collapsed",
-          "child_count"
+          "child_count",
+          "alert_count"
         ],
         "type": "object"
       },
@@ -1401,8 +1413,9 @@
             "type": "object"
           },
           "edges": {
+            "description": "The node's own links, with both ends named",
             "items": {
-              "$ref": "#/components/schemas/EdgeRow"
+              "$ref": "#/components/schemas/EdgeLink"
             },
             "type": [
               "array",
@@ -1664,6 +1677,31 @@
           "issuer",
           "client_id",
           "scopes"
+        ],
+        "type": "object"
+      },
+      "PageAlertDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AlertDetail"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
         ],
         "type": "object"
       },
@@ -1970,7 +2008,7 @@
         "properties": {
           "alerts": {
             "items": {
-              "$ref": "#/components/schemas/Alert"
+              "$ref": "#/components/schemas/MapAlert"
             },
             "type": [
               "array",
@@ -2083,6 +2121,69 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1alpha1/alerts": {
+      "get": {
+        "operationId": "listAlerts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAlertDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Every firing alert with its annotations"
+      }
+    },
     "/api/v1alpha1/alerts/{id}": {
       "get": {
         "operationId": "getAlert",

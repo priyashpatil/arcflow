@@ -87,9 +87,12 @@ level alone exceeds it, the response holds its first 500 nodes by key with
   the server's configured default at the root.
 - `revision` is the server's global change counter when the response was
   built.
-- `alerts` lists firing alerts that name no node, on responses whose
-  `parent` is a network or the root; placed alerts show as node status and
-  in node detail.
+- `alerts` lists the firing alerts within `parent`, most severe first: each
+  alert on a node under it with `node_id` and the `path` of stored nodes to
+  open in place to reach it, and, when `parent` is a network or the root,
+  the alerts that name no node. A node's `alert_count` and `alert_severity`
+  count the alerts on it, and inside it while it is collapsed.
+  `GET /alerts` lists every firing alert with its annotations.
 
 `format=text` prints the same response as a tree, one line per node, its
 outgoing edges beneath it:

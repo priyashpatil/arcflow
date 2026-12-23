@@ -248,23 +248,6 @@ export type EdgeOverrides = {
     display_name?: string | null;
 };
 
-export type EdgeRow = {
-    archived_at: string | null;
-    connections: number;
-    first_seen_at: string;
-    from_node_id: string;
-    id: string;
-    key: string;
-    /**
-     * When discovery last saw it, advanced at most every 5 minutes
-     */
-    last_seen_at: string;
-    port: number | null;
-    proto: 'tcp' | 'udp' | 'unix';
-    rate_bps: number;
-    to_node_id: string;
-};
-
 export type ErrorDetail = {
     /**
      * Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id'
@@ -308,7 +291,7 @@ export type ErrorModel = {
 };
 
 export type Frame = {
-    alerts: Array<Alert> | null;
+    alerts: Array<MapAlert> | null;
     at: string;
     edges: Array<FrameEdge> | null;
     /**
@@ -362,7 +345,49 @@ export type Layout = {
     direction: 'right' | 'down' | 'left' | 'up';
 };
 
+export type MapAlert = {
+    /**
+     * When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it
+     */
+    active_since: string | null;
+    /**
+     * The datasource's name
+     */
+    datasource: string;
+    datasource_id: string;
+    /**
+     * Stable while the alert fires: a hash of its datasource and labels
+     */
+    id: string;
+    labels: {
+        [key: string]: string;
+    };
+    name: string;
+    network?: string;
+    /**
+     * The stored node the alert names; null when it names none
+     */
+    node_id: string | null;
+    /**
+     * That node's name as the map shows it
+     */
+    node_name?: string;
+    /**
+     * Stored nodes below the view's parent down to node_id, outermost first, to open in place to reach it; empty when node_id is null
+     */
+    path: Array<string> | null;
+    severity: string;
+};
+
 export type Node = {
+    /**
+     * Firing alerts on the node, and inside it while it is collapsed
+     */
+    alert_count: number;
+    /**
+     * The most severe of those alerts' severity labels
+     */
+    alert_severity?: string;
     attributes?: {
         [key: string]: string;
     };
@@ -388,7 +413,10 @@ export type NodeDetail = {
     attributes: {
         [key: string]: string;
     };
-    edges: Array<EdgeRow> | null;
+    /**
+     * The node's own links, with both ends named
+     */
+    edges: Array<EdgeLink> | null;
     endpoints: Array<string> | null;
     first_seen_at: string;
     /**
@@ -453,6 +481,11 @@ export type OidcConfig = {
     client_id: string;
     issuer: string;
     scopes: Array<string> | null;
+};
+
+export type PageAlertDetail = {
+    items: Array<AlertDetail> | null;
+    next_cursor: string | null;
 };
 
 export type PageAuditEvent = {
@@ -533,7 +566,7 @@ export type TestResult = {
 };
 
 export type Topology = {
-    alerts: Array<Alert> | null;
+    alerts: Array<MapAlert> | null;
     depth: DepthInfo;
     edges: Array<Edge> | null;
     layout: Layout;
@@ -618,6 +651,43 @@ export type DatasourcePatchWritable = {
     tls_skip_verify?: boolean;
     url?: string;
 };
+
+export type ListAlertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1alpha1/alerts';
+};
+
+export type ListAlertsErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Forbidden
+     */
+    403: ErrorModel;
+    /**
+     * Too Many Requests
+     */
+    429: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+};
+
+export type ListAlertsError = ListAlertsErrors[keyof ListAlertsErrors];
+
+export type ListAlertsResponses = {
+    /**
+     * OK
+     */
+    200: PageAlertDetail;
+};
+
+export type ListAlertsResponse = ListAlertsResponses[keyof ListAlertsResponses];
 
 export type GetAlertData = {
     body?: never;

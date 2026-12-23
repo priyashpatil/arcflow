@@ -49,7 +49,9 @@ func (t *Topology) Text() string {
 	}
 	walk("", indent)
 	for _, a := range t.Alerts {
-		fmt.Fprintf(&sb, "alert %s (%s) not on any node\n", a.Name, a.Severity)
+		if a.NodeID == nil {
+			fmt.Fprintf(&sb, "alert %s (%s) not on any node\n", a.Name, a.Severity)
+		}
 	}
 	return sb.String()
 }

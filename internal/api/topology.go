@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/priyashpatil/arcflow/internal/auth"
-	"github.com/priyashpatil/arcflow/internal/live"
 	"github.com/priyashpatil/arcflow/internal/poll"
 	"github.com/priyashpatil/arcflow/internal/view"
 )
@@ -54,11 +53,11 @@ type Frames struct {
 
 // Frame is the live state at one moment.
 type Frame struct {
-	At      time.Time    `json:"at"`
-	HasData bool         `json:"has_data" doc:"An exporter reported at this moment; false when none did, such as before the first sample"`
-	Nodes   []FrameNode  `json:"nodes"`
-	Edges   []FrameEdge  `json:"edges"`
-	Alerts  []live.Alert `json:"alerts"`
+	At      time.Time       `json:"at"`
+	HasData bool            `json:"has_data" doc:"An exporter reported at this moment; false when none did, such as before the first sample"`
+	Nodes   []FrameNode     `json:"nodes"`
+	Edges   []FrameEdge     `json:"edges"`
+	Alerts  []view.MapAlert `json:"alerts"`
 }
 
 // FrameNode is a node's status in one frame, by view ID.

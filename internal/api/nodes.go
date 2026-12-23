@@ -112,7 +112,7 @@ type NodeDetail struct {
 	Alerts    []live.Alert  `json:"alerts"`
 	Hosts     []NodeRef     `json:"hosts" doc:"Hosts a workload runs on"`
 	Workloads []NodeRef     `json:"workloads" doc:"Workloads placed on a host"`
-	Edges     []EdgeRow     `json:"edges"`
+	Edges     []EdgeLink    `json:"edges" doc:"The node's own links, with both ends named"`
 	Sparkline Sparkline     `json:"sparkline"`
 }
 
@@ -253,7 +253,7 @@ func (s *Server) registerNodes() {
 				return nil, notFound(err, "node")
 			}
 			st, _ := s.polls.Hub.Current()
-			d := NodeDetail{NodeRow: nodeRow(n), Status: "healthy", Alerts: []live.Alert{}, Hosts: []NodeRef{}, Workloads: []NodeRef{}, Edges: []EdgeRow{}}
+			d := NodeDetail{NodeRow: nodeRow(n), Status: "healthy", Alerts: []live.Alert{}, Hosts: []NodeRef{}, Workloads: []NodeRef{}, Edges: []EdgeLink{}}
 			var lv live.Snapshot
 			if st.Health != nil {
 				lv = st.Health.Live
@@ -282,8 +282,20 @@ func (s *Server) registerNodes() {
 			if err != nil {
 				return nil, internal(err)
 			}
+			refs := map[uuid.UUID]NodeRef{}
+			ref := func(id uuid.UUID) NodeRef {
+				if r, ok := refs[id]; ok {
+					return r
+				}
+				refs[id], _ = s.ref(ctx, id)
+				return refs[id]
+			}
 			for _, e := range edges {
-				d.Edges = append(d.Edges, edgeRow(e, lv))
+				l := EdgeLink{EdgeRow: edgeRow(e, lv), From: ref(e.FromNodeID), To: ref(e.ToNodeID), Status: "healthy"}
+				if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
+					l.Status = "stale"
+				}
+				d.Edges = append(d.Edges, l)
 			}
 			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, s), rng)
 			return &struct{ Body NodeDetail }{d}, nil

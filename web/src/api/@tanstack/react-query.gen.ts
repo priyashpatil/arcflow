@@ -3,8 +3,8 @@
 import { type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { createDatasource, deleteDatasource, getAlert, getConfig, getDatasource, getEdge, getNode, getTopology, getTopologyFrames, healthz, listAuditEvents, listDatasources, listNodes, type Options, patchDatasource, patchEdgeOverrides, patchNodeOverrides, readyz, testDatasource, testDatasourceForm, whoAmI } from '../sdk.gen';
-import type { CreateDatasourceData, CreateDatasourceError, CreateDatasourceResponse, DeleteDatasourceData, DeleteDatasourceError, DeleteDatasourceResponse, GetAlertData, GetAlertError, GetAlertResponse, GetConfigData, GetConfigError, GetConfigResponse, GetDatasourceData, GetDatasourceError, GetDatasourceResponse, GetEdgeData, GetEdgeError, GetEdgeResponse, GetNodeData, GetNodeError, GetNodeResponse, GetTopologyData, GetTopologyError, GetTopologyFramesData, GetTopologyFramesError, GetTopologyFramesResponse, GetTopologyResponse, HealthzData, HealthzError, HealthzResponse, ListAuditEventsData, ListAuditEventsError, ListAuditEventsResponse, ListDatasourcesData, ListDatasourcesError, ListDatasourcesResponse, ListNodesData, ListNodesError, ListNodesResponse, PatchDatasourceData, PatchDatasourceError, PatchDatasourceResponse, PatchEdgeOverridesData, PatchEdgeOverridesError, PatchEdgeOverridesResponse, PatchNodeOverridesData, PatchNodeOverridesError, PatchNodeOverridesResponse, ReadyzData, ReadyzError, ReadyzResponse, TestDatasourceData, TestDatasourceError, TestDatasourceFormData, TestDatasourceFormError, TestDatasourceFormResponse, TestDatasourceResponse, WhoAmIData, WhoAmIError, WhoAmIResponse } from '../types.gen';
+import { createDatasource, deleteDatasource, getAlert, getConfig, getDatasource, getEdge, getNode, getTopology, getTopologyFrames, healthz, listAlerts, listAuditEvents, listDatasources, listNodes, type Options, patchDatasource, patchEdgeOverrides, patchNodeOverrides, readyz, testDatasource, testDatasourceForm, whoAmI } from '../sdk.gen';
+import type { CreateDatasourceData, CreateDatasourceError, CreateDatasourceResponse, DeleteDatasourceData, DeleteDatasourceError, DeleteDatasourceResponse, GetAlertData, GetAlertError, GetAlertResponse, GetConfigData, GetConfigError, GetConfigResponse, GetDatasourceData, GetDatasourceError, GetDatasourceResponse, GetEdgeData, GetEdgeError, GetEdgeResponse, GetNodeData, GetNodeError, GetNodeResponse, GetTopologyData, GetTopologyError, GetTopologyFramesData, GetTopologyFramesError, GetTopologyFramesResponse, GetTopologyResponse, HealthzData, HealthzError, HealthzResponse, ListAlertsData, ListAlertsError, ListAlertsResponse, ListAuditEventsData, ListAuditEventsError, ListAuditEventsResponse, ListDatasourcesData, ListDatasourcesError, ListDatasourcesResponse, ListNodesData, ListNodesError, ListNodesResponse, PatchDatasourceData, PatchDatasourceError, PatchDatasourceResponse, PatchEdgeOverridesData, PatchEdgeOverridesError, PatchEdgeOverridesResponse, PatchNodeOverridesData, PatchNodeOverridesError, PatchNodeOverridesResponse, ReadyzData, ReadyzError, ReadyzResponse, TestDatasourceData, TestDatasourceError, TestDatasourceFormData, TestDatasourceFormError, TestDatasourceFormResponse, TestDatasourceResponse, WhoAmIData, WhoAmIError, WhoAmIResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -38,6 +38,24 @@ const createQueryKey = <TOptions extends Options>(id: string, options?: TOptions
     }
     return [params];
 };
+
+export const listAlertsQueryKey = (options?: Options<ListAlertsData>) => createQueryKey('listAlerts', options);
+
+/**
+ * Every firing alert with its annotations
+ */
+export const listAlertsOptions = (options?: Options<ListAlertsData>) => queryOptions<ListAlertsResponse, ListAlertsError, ListAlertsResponse, ReturnType<typeof listAlertsQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await listAlerts({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: listAlertsQueryKey(options)
+});
 
 export const getAlertQueryKey = (options: Options<GetAlertData>) => createQueryKey('getAlert', options);
 

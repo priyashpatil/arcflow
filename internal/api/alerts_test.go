@@ -101,7 +101,20 @@ func TestAlertDetail(t *testing.T) {
 		t.Errorf("alert queries: %s", queries)
 	}
 
+	var list Page[AlertDetail]
+	b = e.want(t, 200, "GET", "/api/v1alpha1/alerts", viewer, "", "")
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].ID != id || list.Items[0].Annotations["summary"] != "web-1 is down" || list.NextCursor != nil {
+		t.Errorf("list: %s", b)
+	}
+
 	f.alertsBad.Store(true)
+	b = e.want(t, 200, "GET", "/api/v1alpha1/alerts", viewer, "", "")
+	if !strings.Contains(string(b), `"annotations_error":"the alerts API could not be reached"`) {
+		t.Errorf("list, unreachable alerts API: %s", b)
+	}
 	b = e.want(t, 200, "GET", path, viewer, "", "")
 	if !strings.Contains(string(b), `"annotations":null`) || !strings.Contains(string(b), `"annotations_error":"the alerts API could not be reached"`) ||
 		strings.Contains(string(b), "10.9.9.9") {

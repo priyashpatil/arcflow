@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateDatasourceData, CreateDatasourceErrors, CreateDatasourceResponses, DeleteDatasourceData, DeleteDatasourceErrors, DeleteDatasourceResponses, GetAlertData, GetAlertErrors, GetAlertResponses, GetConfigData, GetConfigErrors, GetConfigResponses, GetDatasourceData, GetDatasourceErrors, GetDatasourceResponses, GetEdgeData, GetEdgeErrors, GetEdgeResponses, GetNodeData, GetNodeErrors, GetNodeResponses, GetTopologyData, GetTopologyErrors, GetTopologyFramesData, GetTopologyFramesErrors, GetTopologyFramesResponses, GetTopologyResponses, HealthzData, HealthzErrors, HealthzResponses, ListAuditEventsData, ListAuditEventsErrors, ListAuditEventsResponses, ListDatasourcesData, ListDatasourcesErrors, ListDatasourcesResponses, ListNodesData, ListNodesErrors, ListNodesResponses, PatchDatasourceData, PatchDatasourceErrors, PatchDatasourceResponses, PatchEdgeOverridesData, PatchEdgeOverridesErrors, PatchEdgeOverridesResponses, PatchNodeOverridesData, PatchNodeOverridesErrors, PatchNodeOverridesResponses, ReadyzData, ReadyzErrors, ReadyzResponses, StreamTopologyData, StreamTopologyErrors, StreamTopologyResponse, StreamTopologyResponses, TestDatasourceData, TestDatasourceErrors, TestDatasourceFormData, TestDatasourceFormErrors, TestDatasourceFormResponses, TestDatasourceResponses, WhoAmIData, WhoAmIErrors, WhoAmIResponses } from './types.gen';
+import type { CreateDatasourceData, CreateDatasourceErrors, CreateDatasourceResponses, DeleteDatasourceData, DeleteDatasourceErrors, DeleteDatasourceResponses, GetAlertData, GetAlertErrors, GetAlertResponses, GetConfigData, GetConfigErrors, GetConfigResponses, GetDatasourceData, GetDatasourceErrors, GetDatasourceResponses, GetEdgeData, GetEdgeErrors, GetEdgeResponses, GetNodeData, GetNodeErrors, GetNodeResponses, GetTopologyData, GetTopologyErrors, GetTopologyFramesData, GetTopologyFramesErrors, GetTopologyFramesResponses, GetTopologyResponses, HealthzData, HealthzErrors, HealthzResponses, ListAlertsData, ListAlertsErrors, ListAlertsResponses, ListAuditEventsData, ListAuditEventsErrors, ListAuditEventsResponses, ListDatasourcesData, ListDatasourcesErrors, ListDatasourcesResponses, ListNodesData, ListNodesErrors, ListNodesResponses, PatchDatasourceData, PatchDatasourceErrors, PatchDatasourceResponses, PatchEdgeOverridesData, PatchEdgeOverridesErrors, PatchEdgeOverridesResponses, PatchNodeOverridesData, PatchNodeOverridesErrors, PatchNodeOverridesResponses, ReadyzData, ReadyzErrors, ReadyzResponses, StreamTopologyData, StreamTopologyErrors, StreamTopologyResponse, StreamTopologyResponses, TestDatasourceData, TestDatasourceErrors, TestDatasourceFormData, TestDatasourceFormErrors, TestDatasourceFormResponses, TestDatasourceResponses, WhoAmIData, WhoAmIErrors, WhoAmIResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,15 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * Every firing alert with its annotations
+ */
+export const listAlerts = <ThrowOnError extends boolean = false>(options?: Options<ListAlertsData, ThrowOnError>): RequestResult<ListAlertsResponses, ListAlertsErrors, ThrowOnError> => (options?.client ?? client).get<ListAlertsResponses, ListAlertsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/api/v1alpha1/alerts',
+    ...options
+});
 
 /**
  * A firing alert with its annotations

@@ -440,6 +440,28 @@ func (m *Manager) Alert(id string) (live.Alert, *promql.Client, bool) {
 	return live.Alert{}, nil, false
 }
 
+// Firing returns each datasource's firing alerts, as of its last live poll,
+// with its client.
+func (m *Manager) Firing() []Firing {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Firing
+	for _, r := range m.runners {
+		r.mu.Lock()
+		if r.snap != nil && r.client != nil && len(r.snap.Alerts) > 0 {
+			out = append(out, Firing{Alerts: r.snap.Alerts, Client: r.client})
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
+// Firing is one datasource's firing alerts and its client.
+type Firing struct {
+	Alerts []live.Alert
+	Client *promql.Client
+}
+
 // LinksOf returns the connection series that carry an edge, as last
 // resolved.
 func (m *Manager) LinksOf(edge uuid.UUID) []store.Link {

@@ -39,15 +39,24 @@ type Request struct {
 
 // Topology is one /topology response.
 type Topology struct {
-	Parent    *Ref         `json:"parent"`
-	Path      []PathItem   `json:"path"`
-	Depth     DepthInfo    `json:"depth"`
-	Truncated bool         `json:"truncated"`
-	Layout    Layout       `json:"layout"`
-	Revision  int64        `json:"revision"`
-	Nodes     []Node       `json:"nodes"`
-	Edges     []Edge       `json:"edges"`
-	Alerts    []live.Alert `json:"alerts"`
+	Parent    *Ref       `json:"parent"`
+	Path      []PathItem `json:"path"`
+	Depth     DepthInfo  `json:"depth"`
+	Truncated bool       `json:"truncated"`
+	Layout    Layout     `json:"layout"`
+	Revision  int64      `json:"revision"`
+	Nodes     []Node     `json:"nodes"`
+	Edges     []Edge     `json:"edges"`
+	Alerts    []MapAlert `json:"alerts"`
+}
+
+// MapAlert is a firing alert in a view, with the stored node it names, if any,
+// and the way to that node from the view's parent.
+type MapAlert struct {
+	live.Alert
+	NodeID   *uuid.UUID  `json:"node_id" doc:"The stored node the alert names; null when it names none"`
+	NodeName string      `json:"node_name,omitempty" doc:"That node's name as the map shows it"`
+	Path     []uuid.UUID `json:"path" doc:"Stored nodes below the view's parent down to node_id, outermost first, to open in place to reach it; empty when node_id is null"`
 }
 
 // Ref names a stored node.
@@ -89,6 +98,10 @@ type Node struct {
 	Collapsed  bool              `json:"collapsed"`
 	ChildCount int               `json:"child_count"`
 	Attributes map[string]string `json:"attributes,omitempty"`
+	// Alerts count the firing alerts on the node, and on everything
+	// inside it while it is collapsed.
+	AlertCount    int    `json:"alert_count" doc:"Firing alerts on the node, and inside it while it is collapsed"`
+	AlertSeverity string `json:"alert_severity,omitempty" doc:"The most severe of those alerts' severity labels"`
 }
 
 // Edge is one link between two view nodes: the stored edges between them,
@@ -144,7 +157,7 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 		vis: map[uuid.UUID]*vnode{}, pair: map[[2]uuid.UUID]*vnode{}}
 
 	t := &Topology{Depth: DepthInfo{Requested: req.Depth}, Layout: Layout{Direction: req.DefaultDirection},
-		Nodes: []Node{}, Edges: []Edge{}, Alerts: []live.Alert{}, Path: []PathItem{}}
+		Nodes: []Node{}, Edges: []Edge{}, Alerts: []MapAlert{}, Path: []PathItem{}}
 	root := &vnode{path: req.Lens}
 	var parentAnc []*GNode // the parent's lens ancestors, network first, parent last
 	if req.Parent != uuid.Nil {
@@ -224,14 +237,81 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 		t.Nodes = append(t.Nodes, b.node(stubs[k]))
 	}
 
-	if req.Parent == uuid.Nil || root.g.Type == "network" {
-		for _, a := range h.Unplaced {
-			if req.Parent == uuid.Nil || a.Network == "" || "network:"+a.Network == root.g.Key {
-				t.Alerts = append(t.Alerts, a)
+	t.Alerts = b.alerts(root)
+	return t, nil
+}
+
+// alerts lists the firing alerts within the view's parent: those on nodes
+// under it, each with the lens path to its node, and, when the parent is a
+// network or the root, those that name no node.
+func (b *builder) alerts(root *vnode) []MapAlert {
+	out := []MapAlert{}
+	for id, as := range b.h.Alerts {
+		n := b.g.Nodes[id]
+		if n == nil {
+			continue
+		}
+		chain := b.ancestors(n, uuid.Nil)
+		if root.g != nil {
+			i := slices.Index(chain, root.g)
+			if i < 0 || i == len(chain)-1 {
+				continue
+			}
+			chain = chain[i+1:]
+		}
+		path := make([]uuid.UUID, len(chain))
+		for i, c := range chain {
+			path[i] = c.ID
+		}
+		for _, a := range as {
+			out = append(out, MapAlert{Alert: a, NodeID: &n.ID, NodeName: b.name(n), Path: path})
+		}
+	}
+	if root.g == nil || root.g.Type == "network" {
+		for _, a := range b.h.Unplaced {
+			if root.g == nil || a.Network == "" || "network:"+a.Network == root.g.Key {
+				out = append(out, MapAlert{Alert: a, Path: []uuid.UUID{}})
 			}
 		}
 	}
-	return t, nil
+	slices.SortFunc(out, func(x, y MapAlert) int {
+		if c := severity[y.Severity] - severity[x.Severity]; c != 0 {
+			return c
+		}
+		return strings.Compare(x.Name+x.ID, y.Name+y.ID)
+	})
+	return out
+}
+
+// severity ranks alert severity labels; others rank below info.
+var severity = map[string]int{"critical": 3, "warning": 2, "info": 1}
+
+type alertSum struct {
+	count    int
+	severity string
+}
+
+func (s alertSum) add(o alertSum) alertSum {
+	if o.count > 0 && (s.count == 0 || severity[o.severity] > severity[s.severity]) {
+		s.severity = o.severity
+	}
+	s.count += o.count
+	return s
+}
+
+// alertsOn sums the firing alerts on stored node n, and on what it holds in
+// the lens when inside is set, as status rolls up.
+func (b *builder) alertsOn(n *GNode, inside bool) alertSum {
+	var s alertSum
+	for _, a := range b.h.Alerts[n.ID] {
+		s = s.add(alertSum{1, a.Severity})
+	}
+	if inside && (n.Type == "network" || n.Type == "group" || n.Type == "host") {
+		for _, c := range b.lensChildren(&vnode{g: n}) {
+			s = s.add(b.alertsOn(c, true))
+		}
+	}
+	return s
 }
 
 // collect lists a view's nodes depth first, in key order.
@@ -485,6 +565,10 @@ func (b *builder) node(v *vnode) Node {
 	}
 	if v.stub {
 		n.Type, n.ChildCount = "stub", 0
+	}
+	if !v.stub {
+		a := b.alertsOn(v.g, !v.expanded && !v.leafHost)
+		n.AlertCount, n.AlertSeverity = a.count, a.severity
 	}
 	if v.parent != nil && v.parent.id != "" {
 		pid := v.parent.id
