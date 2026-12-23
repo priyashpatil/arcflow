@@ -23,6 +23,10 @@ current as things change.
   links, and what it runs on; rename it or give it an icon.
 - **Alerts on the map**: firing alerts from your own alert rules show on the
   nodes they name.
+- **Named peers**: public peers show as the cloud or CDN range they belong
+  to, such as "AWS S3 ap-south-1", and links over a VPN say "via wg0".
+- **Tour**: on a wall display, the map moves through firing alerts and the
+  busiest links by itself (`?tour=10&kiosk`).
 - **API first**: everything in the app is a versioned REST API with an
   OpenAPI document, plus a live event stream, for scripts and agents.
 - **Your sign-in**: works with your OpenID Connect provider, such as Zitadel,

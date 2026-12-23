@@ -21,6 +21,7 @@ import {
   History,
   LogOut,
   Maximize,
+  Play,
   ScrollText,
   Settings,
   SlidersHorizontal,
@@ -49,13 +50,15 @@ import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import { edgeLabel, layout, liftExternals, nodeSize, placeStubs, systemServices, type Box, type Layout, type XY } from './layout';
 import { alertsText, canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { iso, ReplayBar, replayWindow, useReplay } from './Replay';
+import { baseline, tourStops, type Stop } from './tour';
 
 // expand holds stored node IDs, comma-separated, opened in place. select is
 // the selection by stored ID, so it outlasts a lens switch: node:<node id>,
 // link:<edge id> for the map link carrying that edge, alert:<alert id>, or
 // alerts for the alert list. replay is the replay window in minutes, ending
 // at to, or at the time replay began when to is absent; at is the replayed
-// frame.
+// frame. tour moves the focus every that many seconds; kiosk, for a wall
+// display, hides the top bar and resumes the tour after a minute idle.
 export type MapSearch = {
   lens?: Lens;
   depth?: 1 | 2 | 3;
@@ -66,6 +69,8 @@ export type MapSearch = {
   replay?: 15 | 60 | 360;
   to?: string;
   at?: string;
+  tour?: number;
+  kiosk?: true;
 };
 // alerts: the list of the view's firing alerts, id ''.
 export type Selection = { kind: 'node' | 'edge' | 'alert' | 'alerts'; id: string } | null;
@@ -74,7 +79,7 @@ export type Selection = { kind: 'node' | 'edge' | 'alert' | 'alerts'; id: string
 // empty ones and defaults, so one view has one URL. lens and depth are left
 // out only while this browser's preference is the default too, so a link
 // still says what it shows to someone whose preferences differ.
-const order = ['lens', 'depth', 'dir', 'parent', 'expand', 'select', 'replay', 'to', 'at'];
+const order = ['lens', 'depth', 'dir', 'parent', 'expand', 'select', 'replay', 'to', 'at', 'tour', 'kiosk'];
 export function canonicalSearch(s: Record<string, unknown>) {
   const p = loadPrefs();
   const omit = (k: string, v: unknown) =>
@@ -209,7 +214,8 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const direction: Direction =
     search.dir ?? (prefs.direction !== 'auto' ? prefs.direction : undefined) ?? data?.layout.direction ?? 'right';
   const me = useQuery(whoAmIOptions());
-  const canEdit = me.data?.role === 'editor' || me.data?.role === 'admin';
+  const kiosk = !!search.kiosk;
+  const canEdit = (me.data?.role === 'editor' || me.data?.role === 'admin') && !kiosk;
   const anchor = useRef<Anchor>(undefined);
 
   const set = (s: Partial<MapSearch>) => navigate({ to: '.', search: (old) => ({ ...old, ...s }) });
@@ -322,7 +328,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     } else setSel(null, true);
   };
   useEffect(reach, [drawn, search.select]);
-  const pickAlert = (a: MapAlert) => {
+  const pickAlert = (a: MapAlert, replace = false) => {
     if (!a.node_id || !a.path?.length) return setSel({ kind: 'alert', id: a.id });
     const nodes = data?.nodes ?? [];
     const shut = a.path.slice(0, -1).filter((id) => !nodes.some((n) => n.node_id === id && n.type !== 'stub' && !n.collapsed));
@@ -330,85 +336,140 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     const outer = nodes.find((n) => n.node_id === shut[0] && n.type !== 'stub');
     if (outer) anchor.current = { id: outer.id, open: true, until: Date.now() + 10_000, fit: outer.type === 'network', focus: false };
     const next = [...new Set([...expand, ...shut])].sort();
-    navigate({ to: '.', search: (old) => ({ ...old, expand: next.length ? next.join(',') : undefined, select: `node:${a.node_id}` }) });
+    navigate({
+      to: '.',
+      search: (old) => ({ ...old, expand: next.length ? next.join(',') : undefined, select: `node:${a.node_id}` }),
+      replace,
+    });
+  };
+
+  // The tour moves to the next stop every tour seconds, rebuilding the list
+  // at the end of each pass; its steps replace the URL rather than adding to
+  // history. A pointer, wheel, or key on the map stops it, or in kiosk mode
+  // pauses it for a minute.
+  const base = useRef(baseline());
+  useEffect(() => {
+    if (live.data) base.current.add(live.data.edges ?? [], Date.now());
+  }, [live.data]);
+  const [paused, setPaused] = useState(false);
+  const idle = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pass = useRef<{ stops: Stop[]; i: number }>({ stops: [], i: 0 });
+  const advance = useRef<() => void>(undefined);
+  advance.current = () => {
+    if (!drawn) return;
+    const p = pass.current;
+    if (p.i >= p.stops.length) pass.current = { stops: tourStops(drawn, base.current), i: 0 };
+    const stop = pass.current.stops[pass.current.i++];
+    if (stop?.kind === 'alert') pickAlert(stop.alert, true);
+    else if (stop && drawn.edges?.some((e) => e.id === stop.id)) {
+      reveal.current = stop.id;
+      setSel({ kind: 'edge', id: stop.id }, true);
+    }
+  };
+  const touring = !!search.tour && !paused && !!drawn;
+  useEffect(() => {
+    if (!touring) return;
+    pass.current = { stops: [], i: 0 };
+    advance.current?.();
+    const t = setInterval(() => advance.current?.(), search.tour! * 1000);
+    return () => clearInterval(t);
+  }, [touring, search.tour]);
+  useEffect(() => () => clearTimeout(idle.current), []);
+  const interrupt = () => {
+    if (!search.tour) return;
+    if (!kiosk) return navigate({ to: '.', search: (old) => ({ ...old, tour: undefined }), replace: true });
+    setPaused(true);
+    clearTimeout(idle.current);
+    idle.current = setTimeout(() => setPaused(false), 60_000);
   };
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
   return (
     <>
-      <header className="topbar">
-        <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })} className="brand">
-          <span className="logo" />
-          <b>ArcFlow</b>
-        </Link>
-        <nav className="crumbs" aria-label="Where you are">
-          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })}>
-            All networks
+      {!kiosk && (
+        <header className="topbar">
+          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })} className="brand">
+            <span className="logo" />
+            <b>ArcFlow</b>
           </Link>
-          {(data?.path ?? []).map((p) => (
-            <Fragment key={p.node_id}>
-              <ChevronRight size={14} className="sep" />
-              <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined, select: undefined })}>
-                {p.name}
-                <span className="level">{p.type}</span>
-              </Link>
-            </Fragment>
-          ))}
-        </nav>
-        <div className="tools">
-          <div className="seg" role="group" aria-label="Lens">
-            {(['service', 'host'] as const).map((l) => (
-              <button
-                key={l}
-                className={lens === l ? 'on' : ''}
-                aria-pressed={lens === l}
-                onClick={() => set({ lens: l, parent: data?.path?.[0]?.node_id })}
-              >
-                {l === 'service' ? 'Services' : 'Hosts'}
-              </button>
+          <nav className="crumbs" aria-label="Where you are">
+            <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })}>
+              All networks
+            </Link>
+            {(data?.path ?? []).map((p) => (
+              <Fragment key={p.node_id}>
+                <ChevronRight size={14} className="sep" />
+                <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined, select: undefined })}>
+                  {p.name}
+                  <span className="level">{p.type}</span>
+                </Link>
+              </Fragment>
             ))}
+          </nav>
+          <div className="tools">
+            <div className="seg" role="group" aria-label="Lens">
+              {(['service', 'host'] as const).map((l) => (
+                <button
+                  key={l}
+                  className={lens === l ? 'on' : ''}
+                  aria-pressed={lens === l}
+                  onClick={() => set({ lens: l, parent: data?.path?.[0]?.node_id })}
+                >
+                  {l === 'service' ? 'Services' : 'Hosts'}
+                </button>
+              ))}
+            </div>
+            {alerts.length > 0 && (
+              <button
+                className="btn icon-btn alerts-chip"
+                title="Firing alerts in this view"
+                aria-pressed={sel?.kind === 'alerts'}
+                onClick={() => setSel(sel?.kind === 'alerts' ? null : { kind: 'alerts', id: '' })}
+              >
+                <BellRing size={15} />
+                {alerts.length}
+                <span className="hide-sm">firing</span>
+              </button>
+            )}
+            <ViewMenu
+              depth={depth}
+              direction={direction}
+              tour={search.tour}
+              set={set}
+              hideSystem={hideSystem}
+              hidden={system.size}
+              toggleSystem={toggleSystem}
+            />
+            <div className="seg" role="group" aria-label="Time">
+              <button className={`live ${replay ? '' : 'on'}`} aria-pressed={!replay} onClick={() => replay && setReplay(null)}>
+                <i className={`dot ${offline ? '' : 'healthy'}`} />
+                Live
+              </button>
+              <button
+                className={replay ? 'on' : ''}
+                aria-pressed={!!replay}
+                onClick={() => !replay && setReplay(15)}
+                title="Replay the last minutes"
+              >
+                <History size={15} />
+                <span className="hide-sm">Replay</span>
+              </button>
+            </div>
+            <UserMenu />
           </div>
-          {alerts.length > 0 && (
-            <button
-              className="btn icon-btn alerts-chip"
-              title="Firing alerts in this view"
-              aria-pressed={sel?.kind === 'alerts'}
-              onClick={() => setSel(sel?.kind === 'alerts' ? null : { kind: 'alerts', id: '' })}
-            >
-              <BellRing size={15} />
-              {alerts.length}
-              <span className="hide-sm">firing</span>
-            </button>
-          )}
-          <ViewMenu
-            depth={depth}
-            direction={direction}
-            set={set}
-            hideSystem={hideSystem}
-            hidden={system.size}
-            toggleSystem={toggleSystem}
-          />
-          <div className="seg" role="group" aria-label="Time">
-            <button className={`live ${replay ? '' : 'on'}`} aria-pressed={!replay} onClick={() => replay && setReplay(null)}>
-              <i className={`dot ${offline ? '' : 'healthy'}`} />
-              Live
-            </button>
-            <button
-              className={replay ? 'on' : ''}
-              aria-pressed={!!replay}
-              onClick={() => !replay && setReplay(15)}
-              title="Replay the last minutes"
-            >
-              <History size={15} />
-              <span className="hide-sm">Replay</span>
-            </button>
-          </div>
-          <UserMenu />
-        </div>
-      </header>
+        </header>
+      )}
       <div className="stage">
-        <div className={`map ${offline ? 'offline' : ''}`}>
+        <div
+          className={`map ${offline ? 'offline' : ''}`}
+          onPointerDownCapture={interrupt}
+          onWheelCapture={interrupt}
+          onKeyDownCapture={interrupt}
+        >
           <div className="notices">
+            {search.tour && !kiosk && (
+              <div className="banner">Touring the map every {search.tour} s; click or press a key on the map to stop.</div>
+            )}
             {offline && data && <div className="banner warn">Live updates paused: {errorText(live.error)}</div>}
             {fresh && fresh.depth.used < fresh.depth.requested && (
               <div className="banner">Showing depth {fresh.depth.used}: deeper levels are collapsed to stay readable.</div>
@@ -483,6 +544,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
 function ViewMenu(p: {
   depth: number;
   direction: Direction;
+  tour?: number;
   set: (s: Partial<MapSearch>) => void;
   hideSystem: boolean;
   hidden: number;
@@ -500,8 +562,19 @@ function ViewMenu(p: {
         </>
       }
     >
-      {() => (
+      {(close) => (
         <>
+          <button
+            className="btn"
+            aria-pressed={!!p.tour}
+            title="Move the focus through alerts and the busiest links every 10 s"
+            onClick={() => {
+              p.set({ tour: p.tour ? undefined : 10 });
+              close();
+            }}
+          >
+            <Play size={15} /> {p.tour ? 'Stop the tour' : 'Tour the map'}
+          </button>
           <label>
             Levels shown
             <select value={p.depth} onChange={(e) => p.set({ depth: Number(e.target.value) as 1 | 2 | 3 })}>
@@ -604,6 +677,14 @@ function validEdges(nodes: Node[], edges: Edge[]) {
 // with the frames and parents it assumed. It stays on screen until the
 // next one lands, so cards and frames never mix generations.
 type Gen = Layout & { shape: string; scope: string; frames: Set<string>; parents: Map<string, string | null> };
+
+// around is the box holding points.
+function around(pts: XY[]): Box {
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.y);
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
 
 // absolute returns a box's position on the canvas: ELK's are relative to
 // the parent frame.
@@ -968,11 +1049,14 @@ function Canvas(props: {
   // out to read, else by the least pan.
   useEffect(() => {
     const id = reveal.current;
-    if (!id || !gen?.boxes.has(id)) return;
+    const pts = id ? gen?.routes.get(id)?.points : undefined;
+    if (!id || !gen || (!gen.boxes.has(id) && !pts)) return;
     reveal.current = undefined;
     const fitting = refit.current;
     refit.current = false;
-    showBox(absolute(gen, id)!, fitting || flow.getZoom() < 0.5);
+    // A link, picked by the tour, shows by the box around its route.
+    const box = gen.boxes.has(id) ? absolute(gen, id)! : around(pts!);
+    showBox(box, fitting || flow.getZoom() < 0.5);
   }, [gen, sel]);
 
   // Keyboard focus that comes into the map from outside it starts at the

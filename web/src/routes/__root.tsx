@@ -19,6 +19,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     replay: pick(Number(s.replay), [15, 60, 360] as const),
     to: typeof s.to === 'string' && !isNaN(Date.parse(s.to)) ? s.to : undefined,
     at: typeof s.at === 'string' && s.at ? s.at : undefined,
+    tour: Number.isInteger(Number(s.tour)) && Number(s.tour) >= 3 && Number(s.tour) <= 600 ? Number(s.tour) : undefined,
+    // ?kiosk with no value reads as an empty string.
+    kiosk: s.kiosk === '' || s.kiosk === true || s.kiosk === 'true' ? true : undefined,
   }),
   beforeLoad: async ({ context }) => ({ me: await context.queryClient.ensureQueryData(whoAmIOptions()) }),
   component: Shell,
