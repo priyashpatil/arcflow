@@ -1,0 +1,204 @@
+// Package promql queries a Prometheus-compatible HTTP API: Prometheus,
+// VictoriaMetrics, or anything serving /api/v1/query and query_range.
+package promql
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is how to reach one datasource. Secret values arrive decrypted.
+type Config struct {
+	URL              string
+	Username         string // basic auth when set
+	Password         string
+	BearerToken      string
+	Headers          map[string]string
+	TLSCAPEM         string
+	TLSClientCertPEM string
+	TLSClientKeyPEM  string
+	TLSSkipVerify    bool
+	Timeout          time.Duration // per query; default 30 s
+}
+
+// Client runs queries against one datasource.
+type Client struct {
+	cfg  Config
+	base *url.URL
+	http *http.Client
+}
+
+// Sample is one series of an instant vector.
+type Sample struct {
+	Labels map[string]string
+	Value  float64
+}
+
+// Series is one series of a range matrix.
+type Series struct {
+	Labels map[string]string
+	Points []Point
+}
+
+// Point is one value at one time.
+type Point struct {
+	T time.Time
+	V float64
+}
+
+// New builds a client; it fails on a bad URL or TLS material.
+func New(cfg Config) (*Client, error) {
+	base, err := url.Parse(strings.TrimRight(cfg.URL, "/"))
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
+		return nil, fmt.Errorf("invalid datasource URL %q", cfg.URL)
+	}
+	tc := &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify} //nolint:gosec // an explicit admin choice
+	if cfg.TLSCAPEM != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(cfg.TLSCAPEM)) {
+			return nil, errors.New("invalid TLS CA certificate")
+		}
+		tc.RootCAs = pool
+	}
+	if cfg.TLSClientCertPEM != "" {
+		cert, err := tls.X509KeyPair([]byte(cfg.TLSClientCertPEM), []byte(cfg.TLSClientKeyPEM))
+		if err != nil {
+			return nil, fmt.Errorf("invalid TLS client certificate: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 30 * time.Second
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tc
+	return &Client{cfg: cfg, base: base, http: &http.Client{Transport: tr, Timeout: cfg.Timeout}}, nil
+}
+
+// Query runs an instant query at t.
+func (c *Client) Query(ctx context.Context, expr string, t time.Time) ([]Sample, error) {
+	form := url.Values{"query": {expr}, "time": {formatTime(t)}}
+	var data struct {
+		ResultType string `json:"resultType"`
+		Result     []struct {
+			Metric map[string]string `json:"metric"`
+			Value  [2]any            `json:"value"`
+		} `json:"result"`
+	}
+	if err := c.post(ctx, "/api/v1/query", form, &data); err != nil {
+		return nil, err
+	}
+	if data.ResultType != "vector" {
+		return nil, fmt.Errorf("query returned %s, want vector", data.ResultType)
+	}
+	out := make([]Sample, 0, len(data.Result))
+	for _, r := range data.Result {
+		_, v, err := point(r.Value)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Sample{Labels: r.Metric, Value: v})
+	}
+	return out, nil
+}
+
+// QueryRange runs a range query over [start, end] every step.
+func (c *Client) QueryRange(ctx context.Context, expr string, start, end time.Time, step time.Duration) ([]Series, error) {
+	form := url.Values{
+		"query": {expr}, "start": {formatTime(start)}, "end": {formatTime(end)},
+		"step": {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)},
+	}
+	var data struct {
+		ResultType string `json:"resultType"`
+		Result     []struct {
+			Metric map[string]string `json:"metric"`
+			Values [][2]any          `json:"values"`
+		} `json:"result"`
+	}
+	if err := c.post(ctx, "/api/v1/query_range", form, &data); err != nil {
+		return nil, err
+	}
+	if data.ResultType != "matrix" {
+		return nil, fmt.Errorf("range query returned %s, want matrix", data.ResultType)
+	}
+	out := make([]Series, 0, len(data.Result))
+	for _, r := range data.Result {
+		s := Series{Labels: r.Metric, Points: make([]Point, 0, len(r.Values))}
+		for _, raw := range r.Values {
+			t, v, err := point(raw)
+			if err != nil {
+				return nil, err
+			}
+			s.Points = append(s.Points, Point{t, v})
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (c *Client) post(ctx context.Context, path string, form url.Values, data any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base.String()+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	for k, v := range c.cfg.Headers {
+		req.Header.Set(k, v)
+	}
+	switch {
+	case c.cfg.BearerToken != "":
+		req.Header.Set("Authorization", "Bearer "+c.cfg.BearerToken)
+	case c.cfg.Username != "":
+		req.SetBasicAuth(c.cfg.Username, c.cfg.Password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Status    string          `json:"status"`
+		Data      json.RawMessage `json:"data"`
+		ErrorType string          `json:"errorType"`
+		Error     string          `json:"error"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return fmt.Errorf("datasource returned %s: %.200s", resp.Status, body)
+	}
+	if env.Status != "success" {
+		return fmt.Errorf("datasource error (%s): %s", env.ErrorType, env.Error)
+	}
+	return json.Unmarshal(env.Data, data)
+}
+
+func point(raw [2]any) (time.Time, float64, error) {
+	ts, ok := raw[0].(float64)
+	s, ok2 := raw[1].(string)
+	if !ok || !ok2 {
+		return time.Time{}, 0, fmt.Errorf("malformed sample %v", raw)
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return time.Time{}, 0, fmt.Errorf("malformed sample value %q", s)
+	}
+	return time.UnixMilli(int64(ts * 1000)), v, nil
+}
+
+func formatTime(t time.Time) string {
+	return strconv.FormatFloat(float64(t.UnixMilli())/1000, 'f', 3, 64)
+}

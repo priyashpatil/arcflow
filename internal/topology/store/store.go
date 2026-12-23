@@ -1,0 +1,379 @@
+// Package store writes a decoded structure poll as node, edge, placement,
+// and edge-host rows, linking connections in SQL. See
+// docs/spec/database.md.
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/topology"
+	"github.com/priyashpatil/arcflow/pkg/contract"
+)
+
+// Windows are the time-based archive and retention settings.
+type Windows struct {
+	ArchiveAfter time.Duration // unseen nodes and edges leave the map; 24 h
+	Retention    time.Duration // archived rows are deleted; 90 days
+}
+
+// Store serializes topology writes from every datasource.
+type Store struct {
+	pool *pgxpool.Pool
+	win  Windows
+	mu   sync.Mutex // one topology write at a time, so shared keys never deadlock
+}
+
+// New returns a store.
+func New(pool *pgxpool.Pool, win Windows) *Store { return &Store{pool: pool, win: win} }
+
+// Link ties one connection series to the stored edge it became, for the live
+// poller to attribute traffic.
+type Link struct {
+	Conn             topology.Conn
+	EdgeID           uuid.UUID
+	FromHost, ToHost uuid.UUID // ToHost is uuid.Nil when unknown
+}
+
+type nodeRow struct {
+	key, typ, parent, name string
+	attrs                  map[string]string
+	endpoints              []string
+}
+
+// Apply writes one structure poll in a single transaction and returns its
+// links.
+func (s *Store) Apply(ctx context.Context, st topology.Structure, now time.Time) ([]Link, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var links []Link
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		var err error
+		links, err = apply(ctx, q, st, now)
+		if err != nil {
+			return err
+		}
+		return s.cleanup(ctx, q, now)
+	})
+	return links, err
+}
+
+func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.Time) ([]Link, error) {
+	networks := map[string]nodeRow{}
+	level1 := map[string]nodeRow{} // groups, hosts
+	workloads := map[string]nodeRow{}
+
+	network := func(n string) string {
+		k := "network:" + n
+		networks[k] = nodeRow{key: k, typ: "network", name: n}
+		return k
+	}
+	for _, h := range st.Hosts {
+		nk := network(h.Network)
+		eps := make([]string, 0, len(h.Addrs))
+		for _, a := range h.Addrs {
+			eps = append(eps, h.Network+"/"+a)
+		}
+		k := hostKey(h.Network, h.Name)
+		level1[k] = nodeRow{key: k, typ: "host", parent: nk, name: h.Name, attrs: h.Attrs, endpoints: eps}
+	}
+	type placement struct{ workload, host string }
+	var placements []placement
+	for _, w := range st.Workloads {
+		nk := network(w.Network)
+		parent := nk
+		switch {
+		case w.Group != "":
+			gk := "group:" + w.Network + "/" + w.Group
+			level1[gk] = nodeRow{key: gk, typ: "group", parent: nk, name: w.Group}
+			parent = gk
+		case perHost(w.Kind):
+			parent = hostKey(w.Network, w.Host)
+		}
+		k := workloadKey(w.Network, w.Key)
+		row, seen := workloads[k]
+		if !seen {
+			name := w.Name
+			if name == "" {
+				name = w.Key
+			}
+			row = nodeRow{key: k, typ: "workload", parent: parent, name: name,
+				attrs: map[string]string{"kind": w.Kind, "role": w.Role, "image": w.Image, "group": w.Group, "workload": w.Key}}
+		}
+		row.endpoints = append(row.endpoints, w.Endpoints...)
+		workloads[k] = row
+		placements = append(placements, placement{k, hostKey(w.Network, w.Host)})
+	}
+
+	for _, level := range []map[string]nodeRow{networks, level1, workloads} {
+		if err := upsertNodes(ctx, q, level, now); err != nil {
+			return nil, err
+		}
+	}
+	if len(placements) > 0 {
+		p := db.UpsertPlacementsParams{Now: now}
+		for _, pl := range placements {
+			p.WorkloadKeys = append(p.WorkloadKeys, pl.workload)
+			p.HostKeys = append(p.HostKeys, pl.host)
+		}
+		if err := q.UpsertPlacements(ctx, p); err != nil {
+			return nil, fmt.Errorf("upsert placements: %w", err)
+		}
+	}
+
+	// Peers no node explains become devices (an `up` target has their
+	// address) or externals; public peers share one external per network.
+	var ipPeers db.UnresolvedPeerIPsParams
+	others := map[string]nodeRow{}
+	for _, c := range st.Conns {
+		switch topology.PeerForm(c.Peer) {
+		case topology.PeerIP:
+			ipPeers.Networks = append(ipPeers.Networks, c.Network)
+			ipPeers.Peers = append(ipPeers.Peers, c.Peer)
+			ipPeers.Protos = append(ipPeers.Protos, c.Proto)
+			ipPeers.Ports = append(ipPeers.Ports, int32(c.Port))
+		case topology.PeerPublic:
+			k := "external:" + c.Network + "/public"
+			others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: "Internet"}
+		}
+	}
+	if len(ipPeers.Peers) > 0 {
+		unresolved, err := q.UnresolvedPeerIPs(ctx, ipPeers)
+		if err != nil {
+			return nil, fmt.Errorf("find unresolved peers: %w", err)
+		}
+		targets := map[string]topology.Target{}
+		for _, t := range st.Targets {
+			targets[t.Address] = t
+		}
+		for _, u := range unresolved {
+			ep := []string{u.Network + "/" + u.Peer}
+			if t, ok := targets[u.Peer]; ok {
+				k := "device:" + u.Network + "/" + u.Peer
+				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + u.Network, name: u.Peer,
+					attrs: map[string]string{"job": t.Job, "instance": t.Instance}, endpoints: ep}
+			} else {
+				k := "external:" + u.Network + "/" + u.Peer
+				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + u.Network, name: u.Peer, endpoints: ep}
+			}
+		}
+	}
+	if err := upsertNodes(ctx, q, others, now); err != nil {
+		return nil, err
+	}
+	if err := q.ArchiveClaimedExternals(ctx, now); err != nil {
+		return nil, fmt.Errorf("archive claimed externals: %w", err)
+	}
+
+	return link(ctx, q, st.Conns, now)
+}
+
+// link resolves every connection to its edge and writes edges and edge
+// hosts. Outbound series point client to server; an inbound series adds an
+// edge only when its client has no exporter (an external or device).
+func link(ctx context.Context, q *db.Queries, conns []topology.Conn, now time.Time) ([]Link, error) {
+	if len(conns) == 0 {
+		return nil, nil
+	}
+	var p db.ResolveConnectionsParams
+	for i, c := range conns {
+		p.Networks = append(p.Networks, c.Network)
+		p.WorkloadKeys = append(p.WorkloadKeys, workloadKey(c.Network, c.Workload))
+		p.HostKeys = append(p.HostKeys, hostKey(c.Network, c.Host))
+		p.Peers = append(p.Peers, c.Peer)
+		p.PeerHosts = append(p.PeerHosts, c.PeerHost)
+		p.Protos = append(p.Protos, c.Proto)
+		p.Ports = append(p.Ports, int32(c.Port))
+		p.Ords = append(p.Ords, int32(i))
+	}
+	rows, err := q.ResolveConnections(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("resolve connections: %w", err)
+	}
+
+	type edge struct {
+		key      string
+		from, to uuid.UUID
+		proto    string
+		port     int32
+	}
+	edges := map[string]edge{}
+	var links []Link
+	var linkKeys []string // edge key of each link
+	for _, r := range rows {
+		c := conns[r.Ord]
+		if !r.ToID.Valid {
+			continue // the peer's workload was filtered on its own host
+		}
+		otherHost := r.ToHostID
+		if r.ToType == "external" || r.ToType == "device" {
+			otherHost = r.ToID.UUID // in the host lens an external stands for its own host
+		}
+		e := edge{proto: c.Proto, port: int32(c.Port)}
+		l := Link{Conn: c}
+		if c.Direction == contract.DirectionInbound {
+			if r.ToType != "external" && r.ToType != "device" {
+				continue
+			}
+			e.from, e.to = r.ToID.UUID, r.WorkloadID
+			e.key = edgeKey(r.ToKey, r.WorkloadKey, c.Proto, c.Port)
+			l.FromHost, l.ToHost = otherHost, r.HostID
+		} else {
+			e.from, e.to = r.WorkloadID, r.ToID.UUID
+			e.key = edgeKey(r.WorkloadKey, r.ToKey, c.Proto, c.Port)
+			l.FromHost, l.ToHost = r.HostID, otherHost
+		}
+		if e.from == e.to {
+			continue
+		}
+		edges[e.key] = e
+		links = append(links, l)
+		linkKeys = append(linkKeys, e.key)
+	}
+	if len(edges) == 0 {
+		return nil, nil
+	}
+
+	up := db.UpsertEdgesParams{Now: now}
+	for _, k := range slices.Sorted(maps.Keys(edges)) {
+		e := edges[k]
+		id, _ := uuid.NewV7()
+		up.Ids = append(up.Ids, id)
+		up.Keys = append(up.Keys, k)
+		up.FromIds = append(up.FromIds, e.from)
+		up.ToIds = append(up.ToIds, e.to)
+		up.Protos = append(up.Protos, e.proto)
+		up.Ports = append(up.Ports, e.port)
+	}
+	if err := q.UpsertEdges(ctx, up); err != nil {
+		return nil, fmt.Errorf("upsert edges: %w", err)
+	}
+	ids, err := q.EdgeIDsByKey(ctx, up.Keys)
+	if err != nil {
+		return nil, fmt.Errorf("read edge ids: %w", err)
+	}
+	idOf := map[string]uuid.UUID{}
+	for _, r := range ids {
+		idOf[r.Key] = r.ID
+	}
+
+	eh := db.UpsertEdgeHostsParams{Now: now}
+	seen := map[[3]uuid.UUID]bool{}
+	for i := range links {
+		l := &links[i]
+		l.EdgeID = idOf[linkKeys[i]]
+		sk := [3]uuid.UUID{l.EdgeID, l.FromHost, l.ToHost}
+		if seen[sk] {
+			continue
+		}
+		seen[sk] = true
+		to := ""
+		if l.ToHost != uuid.Nil {
+			to = l.ToHost.String()
+		}
+		eh.EdgeIds = append(eh.EdgeIds, l.EdgeID)
+		eh.FromHostIds = append(eh.FromHostIds, l.FromHost)
+		eh.ToHostIds = append(eh.ToHostIds, to)
+	}
+	if len(eh.EdgeIds) > 0 {
+		if err := q.UpsertEdgeHosts(ctx, eh); err != nil {
+			return nil, fmt.Errorf("upsert edge hosts: %w", err)
+		}
+	}
+	return links, nil
+}
+
+func (s *Store) cleanup(ctx context.Context, q *db.Queries, now time.Time) error {
+	before := now.Add(-s.win.ArchiveAfter)
+	if _, err := q.ArchiveUnseenNodes(ctx, db.ArchiveUnseenNodesParams{Now: now, Before: before}); err != nil {
+		return fmt.Errorf("archive nodes: %w", err)
+	}
+	if _, err := q.ArchiveUnseenEdges(ctx, db.ArchiveUnseenEdgesParams{Now: now, Before: before}); err != nil {
+		return fmt.Errorf("archive edges: %w", err)
+	}
+	if _, err := q.DeleteUnseenPlacements(ctx, before); err != nil {
+		return fmt.Errorf("delete placements: %w", err)
+	}
+	if _, err := q.DeleteUnseenEdgeHosts(ctx, before); err != nil {
+		return fmt.Errorf("delete edge hosts: %w", err)
+	}
+	expired := now.Add(-s.win.Retention)
+	if _, err := q.DeleteArchivedEdges(ctx, expired); err != nil {
+		return fmt.Errorf("delete archived edges: %w", err)
+	}
+	if _, err := q.DeleteArchivedNodes(ctx, expired); err != nil {
+		return fmt.Errorf("delete archived nodes: %w", err)
+	}
+	return nil
+}
+
+// upsertNodes writes one level of nodes, parents before children, and then
+// takes their endpoints away from every other node.
+func upsertNodes(ctx context.Context, q *db.Queries, rows map[string]nodeRow, now time.Time) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	p := db.UpsertNodesParams{Now: now}
+	var claimed []string
+	for _, k := range slices.Sorted(maps.Keys(rows)) {
+		r := rows[k]
+		id, _ := uuid.NewV7()
+		attrs := map[string]string{}
+		for ak, av := range r.attrs {
+			if av != "" {
+				attrs[ak] = av
+			}
+		}
+		aj, _ := json.Marshal(attrs)
+		eps := slices.Compact(slices.Sorted(slices.Values(r.endpoints)))
+		ej, _ := json.Marshal(append([]string{}, eps...))
+		p.Ids = append(p.Ids, id)
+		p.Keys = append(p.Keys, k)
+		p.Types = append(p.Types, r.typ)
+		p.ParentKeys = append(p.ParentKeys, r.parent)
+		p.Names = append(p.Names, r.name)
+		p.Attributes = append(p.Attributes, aj)
+		p.Endpoints = append(p.Endpoints, ej)
+		if len(eps) > 0 {
+			claimed = append(claimed, k)
+		}
+	}
+	if err := q.UpsertNodes(ctx, p); err != nil {
+		return fmt.Errorf("upsert nodes: %w", err)
+	}
+	if len(claimed) > 0 {
+		if err := q.ReleaseEndpoints(ctx, claimed); err != nil {
+			return fmt.Errorf("release endpoints: %w", err)
+		}
+	}
+	return nil
+}
+
+// perHost reports whether a workload kind's key is unique only per host, so
+// an ungrouped one sits under its host.
+func perHost(kind string) bool {
+	return kind == contract.KindSystemd || kind == contract.KindProcess || kind == contract.KindContainer
+}
+
+func hostKey(network, host string) string { return "host:" + network + "/" + host }
+
+func workloadKey(network, key string) string { return "workload:" + network + "/" + key }
+
+func edgeKey(from, to, proto string, port int) string {
+	if proto == "unix" {
+		return "edge:" + from + "|" + to + "|unix"
+	}
+	return "edge:" + from + "|" + to + "|" + proto + "/" + strconv.Itoa(port)
+}

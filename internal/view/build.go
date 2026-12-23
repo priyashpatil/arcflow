@@ -1,0 +1,528 @@
+package view
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/priyashpatil/arcflow/internal/live"
+)
+
+// MaxNodes bounds one response, stubs included.
+const MaxNodes = 500
+
+// Lenses.
+const (
+	LensService = "service"
+	LensHost    = "host"
+)
+
+// ErrNotFound means the requested parent is not on the map.
+var ErrNotFound = errors.New("parent node not found")
+
+// Request selects one view.
+type Request struct {
+	Lens             string
+	Parent           uuid.UUID // uuid.Nil: the root, whose children are the networks
+	Depth            int       // levels below Parent to expand, 1 to 3
+	DefaultDirection string    // layout direction without an override
+	IconBase         string    // CDN base for dashboard-icons names
+}
+
+// Topology is one /topology response.
+type Topology struct {
+	Parent    *Ref         `json:"parent"`
+	Path      []PathItem   `json:"path"`
+	Depth     DepthInfo    `json:"depth"`
+	Truncated bool         `json:"truncated"`
+	Layout    Layout       `json:"layout"`
+	Revision  int64        `json:"revision"`
+	Nodes     []Node       `json:"nodes"`
+	Edges     []Edge       `json:"edges"`
+	Alerts    []live.Alert `json:"alerts"`
+}
+
+// Ref names a stored node.
+type Ref struct {
+	NodeID uuid.UUID `json:"node_id"`
+	Key    string    `json:"key"`
+	Name   string    `json:"name"`
+}
+
+// PathItem is one breadcrumb from the network down to the parent.
+type PathItem struct {
+	NodeID uuid.UUID `json:"node_id"`
+	Name   string    `json:"name"`
+}
+
+// DepthInfo reports the depth asked for and the depth that fit.
+type DepthInfo struct {
+	Requested int `json:"requested"`
+	Used      int `json:"used"`
+}
+
+// Layout tells the client how to lay the view out.
+type Layout struct {
+	Direction string `json:"direction" enum:"right,down,left,up"`
+}
+
+// Node is one node of a view. ID and ParentID are view IDs.
+type Node struct {
+	ID         string            `json:"id"`
+	NodeID     uuid.UUID         `json:"node_id"`
+	Key        string            `json:"key"`
+	Type       string            `json:"type" enum:"network,group,host,workload,device,external,stub"`
+	ParentID   *string           `json:"parent_id"`
+	Name       string            `json:"name"`
+	IconURL    *string           `json:"icon_url"`
+	Status     string            `json:"status" enum:"healthy,degraded,down,stale"`
+	Collapsed  bool              `json:"collapsed"`
+	ChildCount int               `json:"child_count"`
+	Attributes map[string]string `json:"attributes,omitempty"`
+}
+
+// Edge is one link between two view nodes: the stored edges between them,
+// or beneath them when Aggregate.
+type Edge struct {
+	ID          string      `json:"id"`
+	Source      string      `json:"source"`
+	Target      string      `json:"target"`
+	EdgeIDs     []uuid.UUID `json:"edge_ids"`
+	Name        *string     `json:"name"`
+	Ports       []string    `json:"ports"`
+	RateBps     float64     `json:"rate_bps"`
+	Connections int         `json:"connections"`
+	Status      string      `json:"status" enum:"healthy,stale"`
+	Aggregate   bool        `json:"aggregate"`
+}
+
+type vnode struct {
+	g        *GNode
+	id       string
+	path     string
+	parent   *vnode
+	leafHost bool   // a host frame under a workload in the service lens
+	under    *GNode // host lens: the host a workload sits under
+	expanded bool
+	children []*vnode
+	stub     bool
+}
+
+type builder struct {
+	g    *Graph
+	h    *Health
+	req  Request
+	memo map[uuid.UUID]string
+	vis  map[uuid.UUID]*vnode
+	pair map[[2]uuid.UUID]*vnode // service: (workload, host); host lens: (host, workload)
+}
+
+// Build makes one view. It reads only g and h, so views for many
+// subscribers can share them.
+func Build(g *Graph, h *Health, req Request) (*Topology, error) {
+	if req.Lens == "" {
+		req.Lens = LensService
+	}
+	if req.Lens != LensService && req.Lens != LensHost {
+		return nil, fmt.Errorf("unknown lens %q", req.Lens)
+	}
+	req.Depth = min(max(req.Depth, 1), 3)
+	b := &builder{g: g, h: h, req: req, memo: map[uuid.UUID]string{},
+		vis: map[uuid.UUID]*vnode{}, pair: map[[2]uuid.UUID]*vnode{}}
+
+	t := &Topology{Depth: DepthInfo{Requested: req.Depth}, Layout: Layout{Direction: req.DefaultDirection},
+		Nodes: []Node{}, Edges: []Edge{}, Alerts: []live.Alert{}, Path: []PathItem{}}
+	root := &vnode{path: req.Lens}
+	var parentAnc []*GNode // the parent's lens ancestors, network first, parent last
+	if req.Parent != uuid.Nil {
+		p := g.Nodes[req.Parent]
+		if p == nil {
+			return nil, ErrNotFound
+		}
+		parentAnc = b.ancestors(p, uuid.Nil)
+		for _, a := range parentAnc {
+			t.Path = append(t.Path, PathItem{NodeID: a.ID, Name: b.name(a)})
+			root.path += "/" + a.Key
+		}
+		root.g = p
+		t.Parent = &Ref{NodeID: p.ID, Key: p.Key, Name: b.name(p)}
+		if d := g.Override("node", p.Key, "layout_direction"); d != "" {
+			t.Layout.Direction = d
+		}
+	}
+
+	// Expand level by level while the whole level fits.
+	level := b.childrenOf(root)
+	if len(level) > MaxNodes {
+		level, t.Truncated = level[:MaxNodes], true
+	}
+	root.children = level
+	total, used := len(level), 1
+	for d := 2; d <= req.Depth && !t.Truncated; d++ {
+		kids := make([][]*vnode, len(level))
+		n := 0
+		for i, v := range level {
+			kids[i] = b.childrenOf(v)
+			n += len(kids[i])
+		}
+		if n == 0 || total+n > MaxNodes {
+			break
+		}
+		var next []*vnode
+		for i, v := range level {
+			if len(kids[i]) > 0 {
+				v.expanded, v.children = true, kids[i]
+				next = append(next, kids[i]...)
+			}
+		}
+		level, total, used = next, total+n, d
+	}
+	t.Depth.Used = used
+
+	all := t.collect(root)
+	for _, v := range all {
+		b.index(v)
+	}
+	stubs := map[string]*vnode{}
+	t.Edges = b.edges(parentAnc, stubs, MaxNodes-total)
+
+	for _, v := range all {
+		t.Nodes = append(t.Nodes, b.node(v))
+	}
+	for _, k := range slices.Sorted(maps.Keys(stubs)) {
+		t.Nodes = append(t.Nodes, b.node(stubs[k]))
+	}
+
+	if req.Parent == uuid.Nil || root.g.Type == "network" {
+		for _, a := range h.Unplaced {
+			if req.Parent == uuid.Nil || a.Network == "" || "network:"+a.Network == root.g.Key {
+				t.Alerts = append(t.Alerts, a)
+			}
+		}
+	}
+	return t, nil
+}
+
+// collect lists a view's nodes depth first, in key order.
+func (t *Topology) collect(root *vnode) []*vnode {
+	var out []*vnode
+	var walk func(v *vnode)
+	walk = func(v *vnode) {
+		for _, c := range v.children {
+			out = append(out, c)
+			walk(c)
+		}
+	}
+	walk(root)
+	return out
+}
+
+// lensChildren returns a stored node's children in the lens tree.
+func (b *builder) lensChildren(v *vnode) []*GNode {
+	g := b.g
+	if v.g == nil {
+		return g.Networks
+	}
+	n := v.g
+	if b.req.Lens == LensHost {
+		switch n.Type {
+		case "network":
+			var out []*GNode
+			for _, c := range g.Children[n.ID] {
+				if c.Type == "host" || c.Type == "device" || c.Type == "external" {
+					out = append(out, c)
+				}
+			}
+			return out
+		case "host":
+			return g.OnHost[n.ID]
+		}
+		return nil
+	}
+	switch {
+	case v.leafHost:
+		return nil
+	case n.Type == "workload":
+		return g.HostsOf[n.ID]
+	}
+	return g.Children[n.ID]
+}
+
+func (b *builder) childrenOf(v *vnode) []*vnode {
+	var out []*vnode
+	for _, c := range b.lensChildren(v) {
+		cv := &vnode{g: c, parent: v, path: v.path + "/" + c.Key}
+		if b.req.Lens == LensService && v.g != nil && v.g.Type == "workload" {
+			cv.leafHost = true
+		}
+		if b.req.Lens == LensHost && c.Type == "workload" {
+			cv.under = v.g
+		}
+		cv.id = viewID(cv.path)
+		out = append(out, cv)
+	}
+	return out
+}
+
+func (b *builder) index(v *vnode) {
+	switch {
+	case v.leafHost:
+		b.pair[[2]uuid.UUID{v.parent.g.ID, v.g.ID}] = v
+	case v.under != nil:
+		b.pair[[2]uuid.UUID{v.under.ID, v.g.ID}] = v
+	default:
+		b.vis[v.g.ID] = v
+	}
+}
+
+// ancestors returns n's lens ancestry, network first and n last. In the host
+// lens a workload sits under host when known.
+func (b *builder) ancestors(n *GNode, host uuid.UUID) []*GNode {
+	var chain []*GNode
+	if b.req.Lens == LensHost && n.Type == "workload" {
+		chain = append(chain, n)
+		h := b.g.Nodes[host]
+		if h == nil && len(b.g.HostsOf[n.ID]) > 0 {
+			h = b.g.HostsOf[n.ID][0]
+		}
+		if h == nil {
+			return chain
+		}
+		n = h
+	}
+	for ; n != nil; n = b.g.Nodes[n.ParentID] {
+		if b.req.Lens == LensHost && n.Type == "group" {
+			continue
+		}
+		chain = append(chain, n)
+		if n.Type == "network" {
+			break
+		}
+	}
+	slices.Reverse(chain)
+	return chain
+}
+
+// rep returns the deepest view node that shows stored node n, given the host
+// the link runs through, or nil when n is outside the view.
+func (b *builder) rep(n *GNode, host uuid.UUID) *vnode {
+	if b.req.Lens == LensService {
+		if v := b.vis[n.ID]; v != nil {
+			if v.expanded && host != uuid.Nil {
+				if hv := b.pair[[2]uuid.UUID{n.ID, host}]; hv != nil {
+					return hv
+				}
+			}
+			return v
+		}
+	} else if n.Type == "workload" {
+		if host == uuid.Nil && len(b.g.HostsOf[n.ID]) > 0 {
+			host = b.g.HostsOf[n.ID][0].ID
+		}
+		if v := b.pair[[2]uuid.UUID{host, n.ID}]; v != nil {
+			return v
+		}
+	}
+	chain := b.ancestors(n, host)
+	for i := len(chain) - 1; i >= 0; i-- {
+		if v := b.vis[chain[i].ID]; v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+// stub returns the stand-in for an end outside the view: its ancestor just
+// below where its ancestry leaves the parent's.
+func (b *builder) stub(n *GNode, host uuid.UUID, parentAnc []*GNode, stubs map[string]*vnode, budget *int) *vnode {
+	chain := b.ancestors(n, host)
+	var s *GNode
+	for i, a := range chain {
+		if i >= len(parentAnc) || parentAnc[i].ID != a.ID {
+			s = a
+			break
+		}
+	}
+	if s == nil {
+		return nil
+	}
+	if v := stubs[s.Key]; v != nil {
+		return v
+	}
+	if *budget <= 0 {
+		return nil
+	}
+	*budget--
+	v := &vnode{g: s, stub: true, path: "stub/" + s.Key}
+	v.id = viewID(v.path)
+	stubs[s.Key] = v
+	return v
+}
+
+type edgeAgg struct {
+	src, dst  *vnode
+	ids       map[uuid.UUID]bool
+	ports     map[string]bool
+	traffic   live.Traffic
+	aggregate bool
+}
+
+func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int) []Edge {
+	aggs := map[[2]string]*edgeAgg{}
+	for _, e := range b.g.Edges {
+		pairs := b.g.Pairs[e.ID]
+		if len(pairs) == 0 {
+			pairs = []HostPair{{}}
+		}
+		from, to := b.g.Nodes[e.From], b.g.Nodes[e.To]
+		for _, p := range pairs {
+			src, dst := b.rep(from, p.From), b.rep(to, p.To)
+			if src == nil && dst == nil {
+				continue
+			}
+			if src == nil {
+				src = b.stub(from, p.From, parentAnc, stubs, &budget)
+			}
+			if dst == nil {
+				dst = b.stub(to, p.To, parentAnc, stubs, &budget)
+			}
+			if src == nil || dst == nil || src == dst {
+				continue
+			}
+			k := [2]string{src.id, dst.id}
+			a := aggs[k]
+			if a == nil {
+				a = &edgeAgg{src: src, dst: dst, ids: map[uuid.UUID]bool{}, ports: map[string]bool{}}
+				aggs[k] = a
+			}
+			a.ids[e.ID] = true
+			port := e.Proto
+			if e.Port != 0 {
+				port += "/" + strconv.Itoa(e.Port)
+			}
+			a.ports[port] = true
+			tr := b.h.Live.Pairs[live.Pair{Edge: e.ID, FromHost: p.From, ToHost: p.To}]
+			a.traffic.RateBps += tr.RateBps
+			a.traffic.Connections += tr.Connections
+			if src.stub || dst.stub || src.g.ID != e.From || dst.g.ID != e.To {
+				a.aggregate = true
+			}
+		}
+	}
+	out := []Edge{}
+	for _, k := range slices.SortedFunc(maps.Keys(aggs), func(x, y [2]string) int {
+		return strings.Compare(x[0]+x[1], y[0]+y[1])
+	}) {
+		a := aggs[k]
+		ids := slices.SortedFunc(maps.Keys(a.ids), func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+		e := Edge{
+			ID: viewID(a.src.id + ">" + a.dst.id), Source: a.src.id, Target: a.dst.id, EdgeIDs: ids,
+			Ports: slices.Sorted(maps.Keys(a.ports)), RateBps: a.traffic.RateBps, Connections: a.traffic.Connections,
+			Status: StatusHealthy, Aggregate: a.aggregate,
+		}
+		if b.status(a.src) == StatusStale || b.status(a.dst) == StatusStale {
+			e.Status = StatusStale
+		}
+		if len(ids) == 1 {
+			if name := b.g.Override("edge", b.g.EdgeByID[ids[0]].Key, "display_name"); name != "" {
+				e.Name = &name
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func (b *builder) node(v *vnode) Node {
+	n := Node{
+		ID: v.id, NodeID: v.g.ID, Key: v.g.Key, Type: v.g.Type, Name: b.name(v.g),
+		Status: b.status(v), ChildCount: len(b.lensChildren(v)), Attributes: v.g.Attrs,
+		IconURL: b.icon(v.g),
+	}
+	if v.stub {
+		n.Type, n.ChildCount = "stub", 0
+	}
+	if v.parent != nil && v.parent.id != "" {
+		pid := v.parent.id
+		n.ParentID = &pid
+	}
+	n.Collapsed = !v.expanded && n.ChildCount > 0
+	return n
+}
+
+func (b *builder) name(n *GNode) string {
+	if s := b.g.Override("node", n.Key, "display_name"); s != "" {
+		return s
+	}
+	return n.Name
+}
+
+// status is a view node's health: a container's is the worst of its own and
+// its members'; a host frame under a workload shows the host's own.
+func (b *builder) status(v *vnode) string {
+	if v.leafHost {
+		return b.h.Own[v.g.ID]
+	}
+	return b.agg(v.g)
+}
+
+func (b *builder) agg(n *GNode) string {
+	if s, ok := b.memo[n.ID]; ok {
+		return s
+	}
+	s := b.h.Own[n.ID]
+	if s == "" {
+		s = StatusHealthy
+	}
+	if n.Type == "network" || n.Type == "group" || n.Type == "host" {
+		for _, c := range b.lensChildren(&vnode{g: n}) {
+			s = worst(s, b.agg(c))
+		}
+		b.memo[n.ID] = s
+	}
+	return s
+}
+
+func (b *builder) icon(n *GNode) *string {
+	name := b.g.Override("node", n.Key, "icon")
+	if name == "" && n.Type == "workload" {
+		name = guessIcon(n.Attrs["image"], n.Name)
+	}
+	if name == "" {
+		return nil
+	}
+	if strings.HasPrefix(name, "https://") {
+		return &name
+	}
+	u := strings.TrimRight(b.req.IconBase, "/") + "/" + name + ".svg"
+	return &u
+}
+
+// guessIcon picks a dashboard-icons name from an image ("postgres:17" ->
+// postgres) or a unit name ("nginx.service" -> nginx).
+func guessIcon(image, name string) string {
+	s := image
+	if s == "" {
+		s = name
+	}
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		s = s[i+1:]
+	}
+	s, _, _ = strings.Cut(s, ":")
+	s, _, _ = strings.Cut(s, "@")
+	s = strings.TrimSuffix(s, ".service")
+	s = strings.ToLower(strings.ReplaceAll(s, "_", "-"))
+	return s
+}
+
+func viewID(path string) string {
+	sum := sha1.Sum([]byte(path))
+	return "v:" + hex.EncodeToString(sum[:6])
+}

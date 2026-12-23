@@ -1,0 +1,275 @@
+// Package topology decodes exporter series, per contract version, into the
+// hosts, workloads, and connections the store writes as node and edge rows.
+package topology
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/priyashpatil/arcflow/internal/promql"
+	"github.com/priyashpatil/arcflow/pkg/contract"
+)
+
+// Structure is everything one structure poll saw.
+type Structure struct {
+	Hosts     []Host
+	Workloads []Workload
+	Conns     []Conn
+	Targets   []Target // scrape targets that are not exporters: device candidates
+	Skipped   []string // hosts whose contract version this server cannot read
+}
+
+// Host is one exporter.
+type Host struct {
+	Network, Name, Instance string
+	Addrs                   []string // network-scope addresses
+	Attrs                   map[string]string
+}
+
+// Workload is one workload on one host.
+type Workload struct {
+	Network, Host, Key, Kind, Group, Role, Name, Image string
+	Endpoints                                          []string // <network>/<ip>/<proto>/<port>
+}
+
+// Conn is one aggregated connection series as the exporter reported it.
+type Conn struct {
+	Network, Host, Workload, Proto, Direction, Peer, PeerHost string
+	Port                                                      int
+}
+
+// Target is one `up` target.
+type Target struct {
+	Address, Job, Instance string
+}
+
+// Queries the structure poll runs, all at one evaluation time.
+var structureQueries = map[string]string{
+	"info":      contract.ExporterInfo,
+	"addresses": contract.HostAddress + `{scope="network"}`,
+	"workloads": contract.WorkloadInfo,
+	"listeners": contract.Listener + `{netns="host"}`,
+	"mappings":  contract.PortMapping,
+	"conns": `max by (network, host, workload, proto, direction, peer, peer_host, port) (max_over_time(` +
+		contract.Connections + `[5m])) > 0 or max by (network, host, workload, proto, direction, peer, peer_host, port) (increase(` +
+		contract.ConnectionBytes + `[5m])) > 0`,
+	"unix": `max by (network, host, workload, peer) (max_over_time(` + contract.UnixConnections + `[5m])) > 0`,
+	"up":   `up`,
+}
+
+// Querier runs instant queries; *promql.Client implements it.
+type Querier interface {
+	Query(ctx context.Context, expr string, t time.Time) ([]promql.Sample, error)
+}
+
+// Poll runs the structure queries at t and decodes them. Any failed query
+// fails the poll, so a partial poll writes nothing.
+func Poll(ctx context.Context, q Querier, t time.Time) (Structure, error) {
+	res := map[string][]promql.Sample{}
+	for name, expr := range structureQueries {
+		s, err := q.Query(ctx, expr, t)
+		if err != nil {
+			return Structure{}, fmt.Errorf("structure query %s: %w", name, err)
+		}
+		res[name] = s
+	}
+	return Decode(res), nil
+}
+
+// labelsOfHost are the exporter's own labels; every other label on its info
+// series came from the user's scrape config and becomes a host attribute.
+var labelsOfHost = map[string]bool{
+	"__name__": true, contract.LabelContract: true, contract.LabelVersion: true,
+	contract.LabelMode: true, contract.LabelHost: true, contract.LabelNetwork: true,
+}
+
+// Decode turns the structure query results into a Structure.
+func Decode(res map[string][]promql.Sample) Structure {
+	var s Structure
+	type hostID struct{ network, name string }
+	hosts := map[hostID]*Host{}
+	exporterInstances := map[string]bool{}
+	for _, r := range res["info"] {
+		l := r.Labels
+		id := hostID{l[contract.LabelNetwork], l[contract.LabelHost]}
+		if id.network == "" || id.name == "" {
+			continue
+		}
+		if l[contract.LabelContract] != contract.Version {
+			s.Skipped = append(s.Skipped, id.network+"/"+id.name+" ("+l[contract.LabelContract]+")")
+			continue
+		}
+		h := &Host{Network: id.network, Name: id.name, Instance: l["instance"], Attrs: map[string]string{}}
+		for k, v := range l {
+			if !labelsOfHost[k] && v != "" {
+				h.Attrs[k] = v
+			}
+		}
+		h.Attrs["contract"] = l[contract.LabelContract]
+		h.Attrs["exporter_version"] = l[contract.LabelVersion]
+		hosts[id] = h
+		exporterInstances[l["instance"]] = true
+	}
+	for _, r := range res["addresses"] {
+		l := r.Labels
+		if h := hosts[hostID{l[contract.LabelNetwork], l[contract.LabelHost]}]; h != nil {
+			if a, err := netip.ParseAddr(l[contract.LabelAddress]); err == nil && !a.IsLoopback() {
+				h.Addrs = append(h.Addrs, a.Unmap().String())
+			}
+		}
+	}
+	for _, h := range hosts {
+		slices.Sort(h.Addrs)
+		h.Addrs = slices.Compact(h.Addrs)
+	}
+
+	type wlID struct{ network, host, key string }
+	wls := map[wlID]*Workload{}
+	for _, r := range res["workloads"] {
+		l := r.Labels
+		id := wlID{l[contract.LabelNetwork], l[contract.LabelHost], l[contract.LabelWorkload]}
+		if hosts[hostID{id.network, id.host}] == nil || id.key == "" {
+			continue
+		}
+		wls[id] = &Workload{
+			Network: id.network, Host: id.host, Key: id.key,
+			Kind: l[contract.LabelKind], Group: l[contract.LabelGroup], Role: l[contract.LabelRole],
+			Name: l[contract.LabelName], Image: l[contract.LabelImage],
+		}
+	}
+	// endpoint adds a reachable address to a workload; a wildcard expands to
+	// each network-scope address of its host.
+	endpoint := func(network, host, workload, addr, proto, port string) {
+		w, h := wls[wlID{network, host, workload}], hosts[hostID{network, host}]
+		if w == nil || h == nil {
+			return
+		}
+		a, err := netip.ParseAddr(addr)
+		if err != nil {
+			return
+		}
+		a = a.Unmap()
+		for _, ha := range h.Addrs {
+			hip := netip.MustParseAddr(ha)
+			if (a.IsUnspecified() && (a.Is6() || hip.Is4())) || a == hip {
+				w.Endpoints = append(w.Endpoints, network+"/"+ha+"/"+proto+"/"+port)
+			}
+		}
+	}
+	for _, r := range res["listeners"] {
+		l := r.Labels
+		endpoint(l[contract.LabelNetwork], l[contract.LabelHost], l[contract.LabelWorkload],
+			l[contract.LabelAddress], l[contract.LabelProto], l[contract.LabelPort])
+	}
+	for _, r := range res["mappings"] {
+		l := r.Labels
+		endpoint(l[contract.LabelNetwork], l[contract.LabelHost], l[contract.LabelWorkload],
+			l[contract.LabelHostAddress], l[contract.LabelProto], l[contract.LabelHostPort])
+	}
+
+	// Every exporter host address, so a server's inbound series from a client
+	// that has its own exporter is left to that client's outbound series.
+	exporterAddrs := map[string]bool{}
+	for _, h := range hosts {
+		for _, a := range h.Addrs {
+			exporterAddrs[h.Network+"/"+a] = true
+		}
+	}
+	for _, r := range res["conns"] {
+		l := r.Labels
+		c := Conn{
+			Network: l[contract.LabelNetwork], Host: l[contract.LabelHost], Workload: l[contract.LabelWorkload],
+			Proto: l[contract.LabelProto], Direction: l[contract.LabelDirection],
+			Peer: l[contract.LabelPeer], PeerHost: l[contract.LabelPeerHost],
+		}
+		port, err := strconv.Atoi(l[contract.LabelPort])
+		if err != nil || wls[wlID{c.Network, c.Host, c.Workload}] == nil || c.Peer == "" {
+			continue
+		}
+		c.Port = port
+		if c.Direction == contract.DirectionInbound {
+			if PeerForm(c.Peer) == PeerWorkload || exporterAddrs[c.Network+"/"+c.Peer] {
+				continue
+			}
+		}
+		s.Conns = append(s.Conns, c)
+	}
+	for _, r := range res["unix"] {
+		if c := UnixConn(r.Labels); wls[wlID{c.Network, c.Host, c.Workload}] != nil && c.Peer != "" {
+			s.Conns = append(s.Conns, c)
+		}
+	}
+
+	for _, r := range res["up"] {
+		inst := r.Labels["instance"]
+		if exporterInstances[inst] {
+			continue
+		}
+		if addr := InstanceAddr(inst); addr != "" {
+			s.Targets = append(s.Targets, Target{Address: addr, Job: r.Labels["job"], Instance: inst})
+		}
+	}
+
+	for _, h := range hosts {
+		s.Hosts = append(s.Hosts, *h)
+	}
+	for _, w := range wls {
+		slices.Sort(w.Endpoints)
+		w.Endpoints = slices.Compact(w.Endpoints)
+		s.Workloads = append(s.Workloads, *w)
+	}
+	slices.SortFunc(s.Hosts, func(a, b Host) int { return strings.Compare(a.Network+"/"+a.Name, b.Network+"/"+b.Name) })
+	slices.SortFunc(s.Workloads, func(a, b Workload) int {
+		return strings.Compare(a.Network+"/"+a.Key+"/"+a.Host, b.Network+"/"+b.Key+"/"+b.Host)
+	})
+	return s
+}
+
+// UnixConn reads a Unix connection series as a connection from the client to
+// its peer workload on the same host; Unix links have no port.
+func UnixConn(l map[string]string) Conn {
+	return Conn{
+		Network: l[contract.LabelNetwork], Host: l[contract.LabelHost], Workload: l[contract.LabelWorkload],
+		Proto: "unix", Direction: contract.DirectionOutbound, Peer: l[contract.LabelPeer], PeerHost: l[contract.LabelHost],
+	}
+}
+
+// Peer forms of the contract's `peer` label.
+const (
+	PeerPublic   = "public"
+	PeerWorkload = "workload"
+	PeerIP       = "ip"
+)
+
+// PeerForm classifies a peer label value.
+func PeerForm(peer string) string {
+	switch {
+	case peer == contract.PeerPublic:
+		return PeerPublic
+	case strings.Contains(peer, "/"):
+		return PeerWorkload
+	default:
+		return PeerIP
+	}
+}
+
+// InstanceAddr returns the IP in an `instance` label ("10.0.0.5:9100",
+// "[fd00::1]:9100"), or "" when it is a name.
+func InstanceAddr(instance string) string {
+	host := instance
+	if ap, err := netip.ParseAddrPort(instance); err == nil {
+		return ap.Addr().Unmap().String()
+	}
+	if i := strings.LastIndexByte(instance, ':'); i > 0 && !strings.Contains(instance[:i], ":") {
+		host = instance[:i]
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().String()
+	}
+	return ""
+}
