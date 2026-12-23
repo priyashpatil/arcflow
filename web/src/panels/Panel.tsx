@@ -2,8 +2,9 @@ import { useForm } from '@tanstack/react-form';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { Edge, EdgeOverrides, Node, NodeDetail, NodeOverrides } from '../api';
+import type { Alert, Edge, EdgeOverrides, Node, NodeDetail, NodeOverrides } from '../api';
 import {
+  getAlertOptions,
   getEdgeOptions,
   getEdgeQueryKey,
   getNodeOptions,
@@ -11,13 +12,29 @@ import {
   patchEdgeOverridesMutation,
   patchNodeOverridesMutation,
 } from '../api/@tanstack/react-query.gen';
-import { Empty, ErrorBox, fmtRate, fmtTime, NodeIcon, Sparkline, Status } from '../components/ui';
+import {
+  Empty,
+  ErrorBox,
+  errorText,
+  fmtRate,
+  fmtSince,
+  fmtTime,
+  NodeIcon,
+  plural,
+  Sparkline,
+  Status,
+} from '../components/ui';
+import { isUnix } from '../map/layout';
+import { inside } from '../map/nodes';
+import type { Lens } from '../prefs';
 
 type Props = {
   node?: Node;
   edge?: Edge;
+  alert?: Alert;
   nodes: Node[];
   canEdit: boolean;
+  lens: Lens;
   onOpen: (n: Node) => void;
   onClose: () => void;
 };
@@ -28,8 +45,76 @@ export function DetailPanel(p: Props) {
       <button className="close" onClick={p.onClose} title="Close">
         <X size={18} />
       </button>
-      {p.node ? <NodePanel {...p} node={p.node} /> : p.edge ? <EdgePanel {...p} edge={p.edge} /> : null}
+      {p.node ? (
+        <NodePanel {...p} node={p.node} />
+      ) : p.edge ? (
+        <EdgePanel {...p} edge={p.edge} />
+      ) : p.alert ? (
+        <AlertPanel alert={p.alert} />
+      ) : null}
     </aside>
+  );
+}
+
+const severityClass = (s: string) => (s === 'critical' || s === 'error' ? 'down' : s === 'warning' ? 'degraded' : '');
+const isHttp = (u: string) => /^https?:\/\//i.test(u);
+
+// AlertPanel shows a firing alert from the live state at once, and its
+// annotations once the alerts API answers.
+function AlertPanel({ alert }: { alert: Alert }) {
+  const detail = useQuery(getAlertOptions({ path: { id: alert.id } }));
+  const d = detail.data;
+  const notes = d?.annotations ?? {};
+  const known = ['summary', 'description', 'runbook_url'];
+  return (
+    <>
+      <header className="panel-head">
+        <div>
+          <h2>{alert.name}</h2>
+          <div className="sub">
+            alert <span className={`pill ${severityClass(alert.severity)}`}>{alert.severity}</span>
+          </div>
+        </div>
+      </header>
+      {notes.summary && <p className="alert-summary">{notes.summary}</p>}
+      {notes.description && <p className="alert-text">{notes.description}</p>}
+      <Rows
+        rows={[
+          ['Severity', alert.severity],
+          [
+            'Active since',
+            alert.active_since ? <span title={fmtSince(alert.active_since)}>{fmtTime(alert.active_since)}</span> : '-',
+          ],
+          ['Datasource', alert.datasource],
+          ...(alert.network ? [['Network', alert.network] as [string, ReactNode]] : []),
+          ...(notes.runbook_url && isHttp(notes.runbook_url)
+            ? [
+                [
+                  'Runbook',
+                  <a href={notes.runbook_url} target="_blank" rel="noopener noreferrer">
+                    {notes.runbook_url}
+                  </a>,
+                ] as [string, ReactNode],
+              ]
+            : []),
+          ...Object.entries(notes)
+            .filter(([k]) => !known.includes(k))
+            .map(([k, v]): [string, ReactNode] => [k, v]),
+        ]}
+      />
+      {detail.isPending ? (
+        <p className="muted">Loading annotations...</p>
+      ) : detail.error ? (
+        <p className="muted">
+          {(detail.error as { status?: number }).status === 404 ? 'This alert is no longer firing.' : errorText(detail.error)}
+        </p>
+      ) : d?.annotations_error ? (
+        <p className="muted">No annotations: {d.annotations_error}.</p>
+      ) : null}
+      <Section title="Labels">
+        <Rows rows={Object.entries(alert.labels).map(([k, v]): [string, ReactNode] => [k, <code>{v}</code>])} />
+      </Section>
+    </>
   );
 }
 
@@ -55,10 +140,21 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-function NodePanel({ node, nodes, canEdit, onOpen }: Props & { node: Node }) {
+function NodePanel({ node, nodes, canEdit, lens, onOpen }: Props & { node: Node }) {
   const detail = useQuery(getNodeOptions({ path: { id: node.node_id } }));
   const d = detail.data;
+  const [alert, setAlert] = useState<Alert>();
   const name = (id: string) => nodes.find((n) => n.node_id === id)?.name ?? (id === node.node_id ? node.name : 'elsewhere');
+  if (alert) {
+    return (
+      <>
+        <button className="link back" onClick={() => setAlert(undefined)}>
+          Back to {node.name}
+        </button>
+        <AlertPanel alert={alert} />
+      </>
+    );
+  }
   return (
     <>
       <header className="panel-head">
@@ -74,7 +170,7 @@ function NodePanel({ node, nodes, canEdit, onOpen }: Props & { node: Node }) {
       </header>
       {node.child_count > 0 && node.type !== 'stub' && (
         <button className="btn primary wide" onClick={() => onOpen(node)}>
-          Open {node.name} ({node.child_count} inside) <ChevronRight size={15} />
+          Open {node.name} ({inside(node, lens)}) <ChevronRight size={15} />
         </button>
       )}
       {detail.error ? <ErrorBox error={detail.error} /> : !d ? <Empty>Loading...</Empty> : null}
@@ -87,9 +183,12 @@ function NodePanel({ node, nodes, canEdit, onOpen }: Props & { node: Node }) {
           {(d.alerts?.length ?? 0) > 0 && (
             <Section title="Firing alerts">
               <ul className="list">
-                {d.alerts!.map((a, i) => (
-                  <li key={i} className="alert">
-                    <b>{a.name}</b> <span className="pill down">{a.severity}</span>
+                {d.alerts!.map((a) => (
+                  <li key={a.id} className="alert">
+                    <button className="link" onClick={() => setAlert(a)}>
+                      <b>{a.name}</b>
+                    </button>{' '}
+                    <span className={`pill ${severityClass(a.severity)}`}>{a.severity}</span>
                   </li>
                 ))}
               </ul>
@@ -115,7 +214,8 @@ function NodePanel({ node, nodes, canEdit, onOpen }: Props & { node: Node }) {
                     </span>
                     <small>
                       {e.proto}
-                      {e.port != null && `/${e.port}`} · {fmtRate(e.rate_bps)}
+                      {e.port != null && `/${e.port}`} ·{' '}
+                      {e.proto === 'unix' ? plural(e.connections, 'connection') : fmtRate(e.rate_bps)}
                     </small>
                   </li>
                 ))}
@@ -177,17 +277,25 @@ function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
       >
         <form.Field name="display_name">
           {(f) => (
-            <label>
+            <label htmlFor="node-display-name">
               Display name
-              <input value={f.state.value} placeholder={detail.name} onChange={(e) => f.handleChange(e.target.value)} />
+              <input
+                id="node-display-name"
+                name={f.name}
+                value={f.state.value}
+                placeholder={detail.name}
+                onChange={(e) => f.handleChange(e.target.value)}
+              />
             </label>
           )}
         </form.Field>
         <form.Field name="icon">
           {(f) => (
-            <label>
+            <label htmlFor="node-icon">
               Icon
               <input
+                id="node-icon"
+                name={f.name}
                 value={f.state.value}
                 placeholder="dashboard-icons name, such as postgres, or https:// URL"
                 onChange={(e) => f.handleChange(e.target.value)}
@@ -198,9 +306,14 @@ function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
         {directional && (
           <form.Field name="layout_direction">
             {(f) => (
-              <label>
+              <label htmlFor="node-layout-direction">
                 Layout direction
-                <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value)}>
+                <select
+                  id="node-layout-direction"
+                  name={f.name}
+                  value={f.state.value}
+                  onChange={(e) => f.handleChange(e.target.value)}
+                >
                   <option value="">Server default</option>
                   <option value="right">Left to right</option>
                   <option value="down">Top to bottom</option>
@@ -226,13 +339,34 @@ function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
   );
 }
 
+// connCount is a connection count for a panel: none open while bytes flow
+// means connections too short-lived to catch at a sample.
+const connCount = (n: number, rate: number) => (n === 0 && rate > 0 ? 'short-lived connections' : n);
+const linkAmount = (l: { proto: string; rate_bps: number; connections: number }) =>
+  l.proto === 'unix' ? plural(l.connections, 'connection') : fmtRate(l.rate_bps);
+
+// EdgePanel shows a map link, which may combine several stored edges: the
+// totals and chart cover all of them; Discovered and Presentation the one
+// picked.
 function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
   const ids = edge.edge_ids ?? [];
   const [pick, setPick] = useState(0);
   const id = ids[Math.min(pick, ids.length - 1)];
-  const detail = useQuery({ ...getEdgeOptions({ path: { id: id ?? '' } }), enabled: !!id });
+  // The server sums at most 100 more edges; past that the map's own totals,
+  // already summed, stand.
+  const rest = ids.filter((x) => x !== id).slice(0, 100);
+  const partial = ids.length > rest.length + 1;
+  const detail = useQuery({
+    ...getEdgeOptions({ path: { id: id ?? '' }, ...(rest.length ? { query: { with: rest } } : {}) }),
+    enabled: !!id,
+  });
   const d = detail.data;
   const nameOf = (vid: string) => nodes.find((n) => n.id === vid)?.name ?? vid;
+  const unix = isUnix(edge);
+  const rate = partial ? edge.rate_bps : (d?.total_rate_bps ?? edge.rate_bps);
+  const conns = partial ? edge.connections : (d?.total_connections ?? edge.connections);
+  const links = d?.links ?? [];
+  const linkOf = new Map(links.map((l) => [l.id, l]));
   return (
     <>
       <header className="panel-head">
@@ -248,36 +382,58 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
       <Rows
         rows={[
           ['Ports', (edge.ports ?? []).join(', ') || '-'],
-          ['Traffic', fmtRate(edge.rate_bps)],
-          ['Connections', edge.connections],
+          ...(unix ? [] : [['Traffic', fmtRate(rate)] as [string, ReactNode]]),
+          ['Connections', unix ? conns : connCount(conns, rate)],
         ]}
       />
-      {ids.length > 1 && (
-        <label className="field-inline">
-          Link
-          <select value={pick} onChange={(e) => setPick(Number(e.target.value))}>
-            {ids.map((x, i) => (
-              <option key={x} value={i}>
-                {i + 1} of {ids.length}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
       {detail.error ? <ErrorBox error={detail.error} /> : id && !d ? <Empty>Loading...</Empty> : null}
       {d && (
         <>
-          <Section title="Traffic, last hour">
-            <Sparkline points={d.sparkline.rate_bps} />
-          </Section>
+          {!unix && (
+            <Section title="Traffic, last hour">
+              <Sparkline points={d.sparkline.rate_bps} />
+              {partial && <p className="muted">The chart and lists cover 101 of the {ids.length} links.</p>}
+            </Section>
+          )}
+          {links.length > 1 && (
+            <Section title="Links">
+              <ul className="list">
+                {links.map((l) => (
+                  <li key={l.id} className="link-row">
+                    <span>
+                      {l.from.name} <ArrowRight size={12} /> {l.to.name}
+                    </span>
+                    <small>
+                      {l.proto}
+                      {l.port != null && `/${l.port}`} · {linkAmount(l)}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+          {ids.length > 1 && (
+            <label className="field-inline">
+              Details for link
+              <select name="edge-link" value={pick} onChange={(e) => setPick(Number(e.target.value))}>
+                {ids.map((x, i) => (
+                  <option key={x} value={i}>
+                    {i + 1} of {ids.length}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {canEdit && <EdgeOverridesForm key={d.id + JSON.stringify(d.overrides)} id={d.id} overrides={d.overrides} />}
-          <Section title="Discovered">
+          <Section title={ids.length > 1 ? 'Discovered, this link' : 'Discovered'}>
             <Rows
               rows={[
                 ['From', d.from.name],
                 ['To', d.to.name],
                 ['Protocol', `${d.proto}${d.port != null ? `/${d.port}` : ''}`],
-                ['Traffic', fmtRate(d.rate_bps)],
+                d.proto === 'unix'
+                  ? ['Connections', d.connections]
+                  : ['Traffic', fmtRate(d.rate_bps)],
                 ['First seen', fmtTime(d.first_seen_at)],
                 ['Last seen', fmtTime(d.last_seen_at)],
               ]}
@@ -286,14 +442,20 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
           {(d.host_pairs?.length ?? 0) > 0 && (
             <Section title="Between hosts">
               <ul className="list">
-                {d.host_pairs!.map((h, i) => (
-                  <li key={i} className="link-row">
-                    <span>
-                      {h.from_host.name} <ArrowRight size={12} /> {h.to_host.name}
-                    </span>
-                    <small>{fmtRate(h.rate_bps)}</small>
-                  </li>
-                ))}
+                {d.host_pairs!.map((h, i) => {
+                  const l = linkOf.get(h.edge_id);
+                  return (
+                    <li key={i} className="link-row">
+                      <span>
+                        {h.from_host.name} <ArrowRight size={12} /> {h.to_host.name}
+                      </span>
+                      <small>
+                        {links.length > 1 && l && `${l.proto}${l.port != null ? `/${l.port}` : ''} · `}
+                        {linkAmount({ proto: l?.proto ?? d.proto, rate_bps: h.rate_bps, connections: h.connections })}
+                      </small>
+                    </li>
+                  );
+                })}
               </ul>
             </Section>
           )}
@@ -327,9 +489,15 @@ function EdgeOverridesForm({ id, overrides }: { id: string; overrides: EdgeOverr
       >
         <form.Field name="display_name">
           {(f) => (
-            <label>
+            <label htmlFor="edge-display-name">
               Display name
-              <input value={f.state.value} placeholder="Shown on the link" onChange={(e) => f.handleChange(e.target.value)} />
+              <input
+                id="edge-display-name"
+                name={f.name}
+                value={f.state.value}
+                placeholder="Shown on the link"
+                onChange={(e) => f.handleChange(e.target.value)}
+              />
             </label>
           )}
         </form.Field>

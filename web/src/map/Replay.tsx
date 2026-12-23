@@ -8,30 +8,45 @@ import type { TopologyQuery } from '../live';
 
 export type ReplayWindow = { minutes: number; from: string; to: string };
 
-export const replayWindow = (minutes: number): ReplayWindow => {
-  const to = new Date(Math.floor(Date.now() / 60_000) * 60_000);
-  return { minutes, from: new Date(to.getTime() - minutes * 60_000).toISOString(), to: to.toISOString() };
+// replayWindow is the window of minutes ending at to, by default the
+// current minute.
+export const replayWindow = (minutes: number, to?: string): ReplayWindow => {
+  const end = to ? new Date(to) : new Date(Math.floor(Date.now() / 60_000) * 60_000);
+  return { minutes, from: new Date(end.getTime() - minutes * 60_000).toISOString(), to: end.toISOString() };
 };
 
 // useReplay loads past frames once and returns the map at the chosen frame:
 // the window's structure with that frame's statuses and rates by view ID.
-export function useReplay(q: TopologyQuery, win: ReplayWindow | null) {
+// at, the chosen frame's time, lives in the URL; while playing, the frame
+// stays local and is written back on pause.
+export function useReplay(q: TopologyQuery, win: ReplayWindow | null, at: string | undefined, setAt: (at?: string) => void) {
   const frames = useQuery({
     ...getTopologyFramesOptions({ query: { ...q, from: win?.from ?? '', to: win?.to ?? '' } }),
     enabled: !!win,
   });
   const list = frames.data?.frames ?? [];
-  const [index, setIndex] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  useEffect(() => setIndex(Math.max(0, list.length - 1)), [list.length]);
+  const found = at ? list.findIndex((f) => f.at === at) : -1;
+  const [play, setPlay] = useState<number | null>(null);
+  const index = play ?? (found >= 0 ? found : Math.max(0, list.length - 1));
+  const playing = play != null;
+  const setIndex = (i: number) => (playing ? setPlay(i) : setAt(list[i]?.at));
+  const setPlaying = (on: boolean) => {
+    if (on) setPlay(index >= list.length - 1 ? 0 : index);
+    else {
+      setAt(list[index]?.at);
+      setPlay(null);
+    }
+  };
   useEffect(() => {
-    if (!playing) return;
-    const t = setInterval(() => setIndex((i) => Math.min(i + 1, list.length - 1)), 400);
-    return () => clearInterval(t);
-  }, [playing, list.length]);
-  useEffect(() => {
-    if (playing && index >= list.length - 1) setPlaying(false);
-  }, [playing, index, list.length]);
+    if (play == null) return;
+    if (play >= list.length - 1) {
+      setAt(list[list.length - 1]?.at);
+      setPlay(null);
+      return;
+    }
+    const t = setTimeout(() => setPlay(play + 1), 400);
+    return () => clearTimeout(t);
+  }, [play, list.length]);
 
   const topology = useMemo((): Topology | undefined => {
     const base = frames.data?.topology;
@@ -69,14 +84,16 @@ export function ReplayBar({
         className="btn icon-btn"
         title={rp.playing ? 'Pause' : 'Play'}
         disabled={rp.list.length < 2}
-        onClick={() => {
-          if (!rp.playing && rp.index >= rp.list.length - 1) rp.setIndex(0);
-          rp.setPlaying(!rp.playing);
-        }}
+        onClick={() => rp.setPlaying(!rp.playing)}
       >
         {rp.playing ? <Pause size={15} /> : <Play size={15} />}
       </button>
-      <select value={win.minutes} onChange={(e) => setWin(replayWindow(Number(e.target.value)))}>
+      <select
+        value={win.minutes}
+        onChange={(e) => setWin(replayWindow(Number(e.target.value)))}
+        aria-label="Replay range"
+        title="Replay range"
+      >
         <option value={15}>15 min</option>
         <option value={60}>1 hour</option>
         <option value={360}>6 hours</option>
@@ -88,6 +105,7 @@ export function ReplayBar({
         value={rp.index}
         onChange={(e) => rp.setIndex(Number(e.target.value))}
         aria-label="Replay time"
+        aria-valuetext={at ? new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' }) : 'No frames'}
       />
       <span className="when">
         {rp.frames.isPending

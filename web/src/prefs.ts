@@ -1,10 +1,11 @@
 // View preferences kept in the browser; the URL overrides them.
 export type Direction = 'right' | 'down' | 'left' | 'up';
 export type Lens = 'service' | 'host';
-export type Prefs = { direction: Direction | 'auto'; depth: 1 | 2 | 3; lens: Lens };
+// hideSystem hides systemd units linked only over Unix sockets.
+export type Prefs = { direction: Direction | 'auto'; depth: 1 | 2 | 3; lens: Lens; hideSystem: boolean };
 
 const key = 'arcflow.prefs';
-const defaults: Prefs = { direction: 'auto', depth: 1, lens: 'service' };
+const defaults: Prefs = { direction: 'auto', depth: 1, lens: 'service', hideSystem: true };
 
 export function loadPrefs(): Prefs {
   try {

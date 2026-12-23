@@ -121,11 +121,31 @@ export function NodeIcon({ url, type, size = 20 }: { url?: string | null; type: 
 
 export function fmtRate(bps: number | null | undefined): string {
   const v = bps ?? 0;
-  if (v < 1) return '0 B/s';
+  if (v <= 0) return '0 B/s';
+  if (v < 1) return '<1 B/s';
   const units = ['B/s', 'kB/s', 'MB/s', 'GB/s'];
   const i = Math.min(units.length - 1, Math.floor(Math.log10(v) / 3));
   const n = v / 1000 ** i;
   return `${n >= 100 ? n.toFixed(0) : n.toFixed(1).replace(/\.0$/, '')} ${units[i]}`;
+}
+
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// midTrim keeps a long name's start and end, which tell similar names apart.
+export function midTrim(s: string, max: number) {
+  if (s.length <= max) return s;
+  const head = Math.ceil((max - 1) / 2);
+  return `${s.slice(0, head)}…${s.slice(s.length - (max - 1 - head))}`;
+}
+
+// fmtSince says how long ago s was, such as "2 h 5 min".
+export function fmtSince(s: string, now = Date.now()): string {
+  const min = Math.max(0, Math.floor((now - new Date(s).getTime()) / 60_000));
+  if (min < 1) return 'less than a minute';
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} h${min % 60 ? ` ${min % 60} min` : ''}`;
+  return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ''}`;
 }
 
 export function fmtTime(s: string | null | undefined): string {

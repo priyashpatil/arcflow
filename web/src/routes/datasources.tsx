@@ -161,6 +161,8 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
       bearer_token: '',
       headers: headersText(ds?.headers),
       selector: ds?.selector ?? '',
+      alert_selector: ds?.alert_selector ?? '',
+      alerts_url: ds?.alerts_url ?? '',
       tls_ca_pem: ds?.tls_ca_pem ?? '',
       tls_client_cert_pem: ds?.tls_client_cert_pem ?? '',
       tls_client_key: '',
@@ -175,7 +177,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
         const body: DatasourcePatch = {};
         const b = body as Record<string, unknown>;
         const plain = { ...toForm(value), headers: parseHeaders(value.headers) } as Record<string, unknown>;
-        for (const k of ['name', 'kind', 'url', 'auth_type', 'basic_username', 'selector', 'tls_ca_pem', 'tls_client_cert_pem', 'tls_skip_verify', 'poll_interval_seconds', 'enabled'] as const) {
+        for (const k of ['name', 'kind', 'url', 'auth_type', 'basic_username', 'selector', 'alert_selector', 'alerts_url', 'tls_ca_pem', 'tls_client_cert_pem', 'tls_skip_verify', 'poll_interval_seconds', 'enabled'] as const) {
           if ((plain[k] ?? null) !== ((ds as Record<string, unknown>)[k] ?? null)) b[k] = plain[k] ?? null;
         }
         if (JSON.stringify(plain.headers) !== JSON.stringify(ds.headers ?? {})) b.headers = plain.headers;
@@ -198,6 +200,8 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
     basic_username: v.basic_username || null,
     headers: parseHeaders(v.headers),
     selector: v.selector.trim(),
+    alert_selector: v.alert_selector.trim() || null,
+    alerts_url: v.alerts_url.trim() || null,
     tls_ca_pem: v.tls_ca_pem || null,
     tls_client_cert_pem: v.tls_client_cert_pem || null,
     tls_skip_verify: v.tls_skip_verify,
@@ -352,6 +356,28 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
             <label>
               Series selector (optional; only matching series shape the map)
               <input value={f.state.value} placeholder='job="arcflow-exporter"' onChange={(e) => f.handleChange(e.target.value)} />
+            </label>
+          )}
+        </form.Field>
+        <form.Field name="alert_selector">
+          {(f) => (
+            <label>
+              Alert selector (optional; only matching alerts show on the map)
+              <input value={f.state.value} placeholder='alertname!="Watchdog"' onChange={(e) => f.handleChange(e.target.value)} />
+            </label>
+          )}
+        </form.Field>
+        <form.Field
+          name="alerts_url"
+          validators={{
+            onSubmit: ({ value }) => (value.trim() && !/^https?:\/\//.test(value.trim()) ? 'An http:// or https:// URL' : undefined),
+          }}
+        >
+          {(f) => (
+            <label>
+              Alerts API URL (optional; where alert annotations come from, such as vmalert; empty uses the URL above)
+              <input value={f.state.value} placeholder="http://vmalert:8880" onChange={(e) => f.handleChange(e.target.value)} />
+              {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
             </label>
           )}
         </form.Field>

@@ -1,6 +1,7 @@
 import ELK, { type ElkNode } from 'elkjs/lib/elk-api';
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
 import type { Edge, Node } from '../api';
+import { midTrim } from '../components/ui';
 import type { Direction } from '../prefs';
 
 const elk = new ELK({ workerFactory: () => new ElkWorker() });
@@ -12,10 +13,52 @@ export type Layout = { boxes: Map<string, Box>; routes: Map<string, Route> };
 
 const elkDirection = { right: 'RIGHT', down: 'DOWN', left: 'LEFT', up: 'UP' } as const;
 
+// A stub is as wide as its label, up to stubChars characters.
+const stubChars = 34;
+export const stubLabel = (n: Node) => midTrim(`to ${n.name}`, stubChars);
+
 export function nodeSize(n: Node, isFrame: boolean): { width: number; height: number } | undefined {
   if (isFrame) return undefined;
-  if (n.type === 'stub') return { width: 180, height: 40 };
+  if (n.type === 'stub') return { width: Math.max(96, Math.round(stubLabel(n).length * 6.8 + 30)), height: 40 };
   return { width: 240, height: 60 };
+}
+
+// isUnix: a link made only of Unix sockets, which have a connection count
+// but no byte counter.
+export const isUnix = (e: Edge) => (e.ports?.length ?? 0) > 0 && e.ports!.every((p) => p === 'unix');
+
+// placeStubs puts each stub in the innermost frame holding everything it
+// links to, so it sits next to them instead of outside the frame.
+export function placeStubs(nodes: Node[], edges: Edge[]): Node[] {
+  if (!nodes.some((n) => n.type === 'stub')) return nodes;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const chain = (id: string | null) => {
+    const out: string[] = [];
+    for (let p = id; p; p = byId.get(p)?.parent_id ?? null) out.unshift(p);
+    return out;
+  };
+  const shared = new Map<string, string[]>();
+  for (const e of edges) {
+    for (const [stub, other] of [
+      [e.source, e.target],
+      [e.target, e.source],
+    ]) {
+      if (byId.get(stub)?.type !== 'stub' || !byId.has(other)) continue;
+      const c = chain(byId.get(other)!.parent_id);
+      const cur = shared.get(stub);
+      if (!cur) shared.set(stub, c);
+      else {
+        let i = 0;
+        while (i < cur.length && cur[i] === c[i]) i++;
+        shared.set(stub, cur.slice(0, i));
+      }
+    }
+  }
+  return nodes.map((n) => {
+    const c = shared.get(n.id);
+    const parent = c?.length ? c[c.length - 1] : null;
+    return c && parent !== n.parent_id ? { ...n, parent_id: parent } : n;
+  });
 }
 
 // portChips turns "tcp/5432" into "TCP:5432", at most two and a count.
@@ -70,8 +113,10 @@ export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, 
       id: e.id,
       sources: [e.source],
       targets: [e.target],
-      // Room for "ports  rate" so labels never sit on cards.
-      labels: [{ id: `${e.id}:l`, text: edgeLabel(e), width: (edgeLabel(e).length + 9) * 6.4 + 20, height: 22 }],
+      // Room for "ports  rate" (or "N connections") so labels never sit on cards.
+      labels: [
+        { id: `${e.id}:l`, text: edgeLabel(e), width: (edgeLabel(e).length + (isUnix(e) ? 15 : 9)) * 6.4 + 20, height: 22 },
+      ],
     })),
   };
   for (const n of sorted) {

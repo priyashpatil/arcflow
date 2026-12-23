@@ -5,6 +5,51 @@ export type ClientOptions = {
 };
 
 export type Alert = {
+    /**
+     * When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it
+     */
+    active_since: string | null;
+    /**
+     * The datasource's name
+     */
+    datasource: string;
+    datasource_id: string;
+    /**
+     * Stable while the alert fires: a hash of its datasource and labels
+     */
+    id: string;
+    labels: {
+        [key: string]: string;
+    };
+    name: string;
+    network?: string;
+    severity: string;
+};
+
+export type AlertDetail = {
+    /**
+     * When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it
+     */
+    active_since: string | null;
+    /**
+     * From the datasource's alerts API; null when it could not say
+     */
+    annotations: {
+        [key: string]: string;
+    } | null;
+    /**
+     * Why annotations is null
+     */
+    annotations_error: string | null;
+    /**
+     * The datasource's name
+     */
+    datasource: string;
+    datasource_id: string;
+    /**
+     * Stable while the alert fires: a hash of its datasource and labels
+     */
+    id: string;
     labels: {
         [key: string]: string;
     };
@@ -45,6 +90,8 @@ export type ClientConfig = {
 };
 
 export type Datasource = {
+    alert_selector: string | null;
+    alerts_url: string | null;
     auth_type: 'none' | 'basic' | 'bearer';
     basic_username: string | null;
     bearer_token?: SecretState;
@@ -77,6 +124,14 @@ export type Datasource = {
 };
 
 export type DatasourceForm = {
+    /**
+     * Label matchers the ALERTS queries add, such as team="net"; unset or empty shows every alert but severity="none"
+     */
+    alert_selector?: string | null;
+    /**
+     * Base URL of a Prometheus-compatible alerts API (GET <alerts_url>/api/v1/alerts), such as vmalert's; unset or empty uses url
+     */
+    alerts_url?: string | null;
     auth_type?: 'none' | 'basic' | 'bearer';
     basic_username?: string | null;
     enabled?: boolean;
@@ -100,6 +155,8 @@ export type DatasourceForm = {
 };
 
 export type DatasourcePatch = {
+    alert_selector?: string | null;
+    alerts_url?: string | null;
     auth_type?: 'none' | 'basic' | 'bearer';
     basic_username?: string | null;
     enabled?: boolean;
@@ -144,11 +201,34 @@ export type EdgeDetail = {
     id: string;
     key: string;
     last_seen_at: string;
+    /**
+     * The requested edge first, then each edge in with that exists
+     */
+    links: Array<EdgeLink> | null;
     overrides: EdgeOverrides;
     port: number | null;
     proto: 'tcp' | 'udp' | 'unix';
     rate_bps: number;
     sparkline: Sparkline;
+    status: 'healthy' | 'stale';
+    to: NodeRef;
+    to_node_id: string;
+    total_connections: number;
+    total_rate_bps: number;
+};
+
+export type EdgeLink = {
+    archived_at: string | null;
+    connections: number;
+    first_seen_at: string;
+    from: NodeRef;
+    from_node_id: string;
+    id: string;
+    key: string;
+    last_seen_at: string;
+    port: number | null;
+    proto: 'tcp' | 'udp' | 'unix';
+    rate_bps: number;
     status: 'healthy' | 'stale';
     to: NodeRef;
     to_node_id: string;
@@ -248,6 +328,10 @@ export type Heartbeat = {
 
 export type HostPair = {
     connections: number;
+    /**
+     * The link it carries
+     */
+    edge_id: string;
     from_host: NodeRef;
     rate_bps: number;
     to_host: NodeRef;
@@ -437,6 +521,14 @@ export type WhoAmI = {
 };
 
 export type DatasourceFormWritable = {
+    /**
+     * Label matchers the ALERTS queries add, such as team="net"; unset or empty shows every alert but severity="none"
+     */
+    alert_selector?: string | null;
+    /**
+     * Base URL of a Prometheus-compatible alerts API (GET <alerts_url>/api/v1/alerts), such as vmalert's; unset or empty uses url
+     */
+    alerts_url?: string | null;
     auth_type?: 'none' | 'basic' | 'bearer';
     basic_username?: string | null;
     /**
@@ -472,6 +564,8 @@ export type DatasourceFormWritable = {
 };
 
 export type DatasourcePatchWritable = {
+    alert_selector?: string | null;
+    alerts_url?: string | null;
     auth_type?: 'none' | 'basic' | 'bearer';
     basic_username?: string | null;
     bearer_token?: string | null;
@@ -490,6 +584,53 @@ export type DatasourcePatchWritable = {
     tls_skip_verify?: boolean;
     url?: string;
 };
+
+export type GetAlertData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1alpha1/alerts/{id}';
+};
+
+export type GetAlertErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Forbidden
+     */
+    403: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Too Many Requests
+     */
+    429: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+};
+
+export type GetAlertError = GetAlertErrors[keyof GetAlertErrors];
+
+export type GetAlertResponses = {
+    /**
+     * OK
+     */
+    200: AlertDetail;
+};
+
+export type GetAlertResponse = GetAlertResponses[keyof GetAlertResponses];
 
 export type ListAuditEventsData = {
     body?: never;
@@ -882,6 +1023,10 @@ export type GetEdgeData = {
          * Sparkline range, a duration such as 1h or 30m, at most 7 days
          */
         range?: string;
+        /**
+         * More stored edges of the same map link, such as its edge_ids; unknown ones are ignored
+         */
+        with?: Array<string> | null;
     };
     url: '/api/v1alpha1/edges/{id}';
 };

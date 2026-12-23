@@ -1,21 +1,32 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouteContext } from '@tanstack/react-router';
-import { Background, Controls, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
+import {
+  Background,
+  ControlButton,
+  Controls,
+  MarkerType,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+} from '@xyflow/react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BellRing,
   ChevronRight,
   Database,
   History,
   LogOut,
+  Maximize,
   ScrollText,
   Settings,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAuth } from 'react-oidc-context';
 import type { Edge, Node, Topology } from '../api';
 import { whoAmIOptions } from '../api/@tanstack/react-query.gen';
@@ -23,17 +34,79 @@ import { signout } from '../auth';
 import { Empty, errorText, Menu } from '../components/ui';
 import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
-import { loadPrefs, type Direction, type Lens } from '../prefs';
-import { edgeLabel, layout, nodeSize, type Box, type Layout } from './layout';
+import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
+import { edgeLabel, isUnix, layout, nodeSize, placeStubs, type Box, type Layout } from './layout';
 import { canExpand, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { ReplayBar, replayWindow, useReplay, type ReplayWindow } from './Replay';
 
-// expand holds stored node IDs, comma-separated, opened in place.
-export type MapSearch = { lens?: Lens; depth?: 1 | 2 | 3; dir?: Direction; parent?: string; expand?: string };
-export type Selection = { kind: 'node' | 'edge'; id: string } | null;
+// expand holds stored node IDs, comma-separated, opened in place. replay is
+// the replay window in minutes, ending at to; at is the replayed frame.
+export type MapSearch = {
+  lens?: Lens;
+  depth?: 1 | 2 | 3;
+  dir?: Direction;
+  parent?: string;
+  expand?: string;
+  replay?: 15 | 60 | 360;
+  to?: string;
+  at?: string;
+};
+export type Selection = { kind: 'node' | 'edge' | 'alert'; id: string } | null;
 
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
+const minimap = { width: 160, height: 110 };
+
+// The map is read-only: keyboard hints say how to select, not delete.
+const ariaLabels = {
+  'node.a11yDescription.default': 'Press enter or space to select it and show its details.',
+  'node.a11yDescription.keyboardDisabled': 'Press enter or space to select it and show its details.',
+  'edge.a11yDescription.default': 'Press enter or space to select the link and show its details.',
+};
+
+// same compares plain data deeply; functions compare by identity.
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+// useKeep keeps the object of the last render for every item that did not
+// change, and the last array when none did, so React Flow redraws only
+// what an update changed.
+function useKeep<T extends { id: string }>(next: T[]): T[] {
+  const last = useRef<T[]>([]);
+  return useMemo(() => {
+    const prev = new Map(last.current.map((x) => [x.id, x]));
+    const out = next.map((x) => {
+      const p = prev.get(x.id);
+      return p && same(p, x) ? p : x;
+    });
+    if (out.length !== last.current.length || out.some((x, i) => x !== last.current[i])) last.current = out;
+    return last.current;
+  }, [next]);
+}
+
+// systemServices returns the healthy systemd units whose every link is a
+// Unix socket: OS plumbing rather than the services the map is about. A unit
+// with a problem always stays on the map.
+function systemServices(nodes: Node[], edges: Edge[]) {
+  const unixOnly = new Map<string, boolean>();
+  for (const e of edges) for (const end of [e.source, e.target]) unixOnly.set(end, (unixOnly.get(end) ?? true) && isUnix(e));
+  return new Set(
+    nodes
+      .filter(
+        (n) =>
+          (n.type === 'workload' || n.type === 'stub') &&
+          n.attributes?.kind === 'systemd' &&
+          n.status === 'healthy' &&
+          unixOnly.get(n.id),
+      )
+      .map((n) => n.id),
+  );
+}
 
 // MapView is the app's frame: the top bar, the live map, and children (a
 // page's sheet) over it.
@@ -45,18 +118,40 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const expand = useMemo(() => (search.expand ? search.expand.split(',').filter(Boolean).sort() : []), [search.expand]);
   const q: TopologyQuery = { lens, depth, parent: search.parent, ...(expand.length ? { expand } : {}) };
   const scope = `${lens}|${search.parent ?? ''}`;
-  const [replay, setReplay] = useState<ReplayWindow | null>(null);
+  const [hideSystem, setHideSystem] = useState(prefs.hideSystem);
+  const replay = useMemo(() => (search.replay ? replayWindow(search.replay, search.to) : null), [search.replay, search.to]);
+  const setReplay = (w: ReplayWindow | null) =>
+    set({ replay: w?.minutes as MapSearch['replay'], to: w?.to, at: undefined });
+  const setAt = (at?: string) => navigate({ to: '.', search: (old) => ({ ...old, at }), replace: true });
   const live = useLiveTopology(q, true);
-  const rp = useReplay(q, replay);
+  const rp = useReplay(q, replay, search.at, setAt);
   const fresh = replay ? rp.topology : live.data;
 
   // Until a new view's first snapshot lands, the last map stays on screen,
-  // unless the new view failed.
+  // unless the new view failed. The map refits when the view, its depth, or
+  // the filter changes.
+  const view = `${scope}|${depth}|${hideSystem}`;
   const last = useRef<{ data: Topology; scope: string }>(undefined);
-  if (fresh) last.current = { data: fresh, scope };
+  if (fresh) last.current = { data: fresh, scope: view };
   const shown = fresh || replay || live.error == null ? last.current : undefined;
   const data = shown?.data;
   const offline = live.error != null && !replay;
+  const system = useMemo(() => systemServices(data?.nodes ?? [], data?.edges ?? []), [data]);
+  const drawn = useMemo(
+    () =>
+      data && hideSystem && system.size
+        ? {
+            ...data,
+            nodes: (data.nodes ?? []).filter((n) => !system.has(n.id)),
+            edges: (data.edges ?? []).filter((e) => !system.has(e.source) && !system.has(e.target)),
+          }
+        : data,
+    [data, hideSystem, system],
+  );
+  const toggleSystem = () => {
+    setHideSystem(!hideSystem);
+    savePrefs({ ...loadPrefs(), hideSystem: !hideSystem });
+  };
 
   const direction: Direction =
     search.dir ?? (prefs.direction !== 'auto' ? prefs.direction : undefined) ?? data?.layout.direction ?? 'right';
@@ -67,15 +162,21 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
 
   const set = (s: Partial<MapSearch>) => navigate({ to: '.', search: (old) => ({ ...old, ...s }) });
   const open = (n: Node) => set({ parent: n.node_id });
-  const toggle = (n: Node) => {
-    const next = expand.includes(n.node_id) ? expand.filter((id) => id !== n.node_id) : [...expand, n.node_id];
-    anchor.current = n.id;
-    set({ expand: next.length ? next.sort().join(',') : undefined });
-  };
+  // Stable between expand changes, so cards are not redrawn on every update.
+  const toggle = useCallback(
+    (n: Node) => {
+      const next = expand.includes(n.node_id) ? expand.filter((id) => id !== n.node_id) : [...expand, n.node_id];
+      anchor.current = n.id;
+      navigate({ to: '.', search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined }) });
+    },
+    [expand, navigate],
+  );
   useEffect(() => setSel(null), [scope]);
 
+  const alerts = data?.alerts ?? [];
   const selNode = sel?.kind === 'node' ? data?.nodes?.find((n) => n.id === sel.id) : undefined;
   const selEdge = sel?.kind === 'edge' ? data?.edges?.find((e) => e.id === sel.id) : undefined;
+  const selAlert = sel?.kind === 'alert' ? alerts.find((a) => a.id === sel.id) : undefined;
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
   return (
@@ -107,13 +208,48 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               </button>
             ))}
           </div>
-          <ViewMenu depth={depth} direction={direction} set={set} />
+          {alerts.length > 0 && (
+            <Menu
+              title="Firing alerts not on a node"
+              buttonClass="btn icon-btn alerts-chip"
+              button={
+                <>
+                  <BellRing size={15} />
+                  {alerts.length}
+                  <span className="hide-sm">firing</span>
+                </>
+              }
+            >
+              {(close) =>
+                alerts.map((a) => (
+                  <button
+                    key={a.id}
+                    onClick={() => {
+                      setSel({ kind: 'alert', id: a.id });
+                      close();
+                    }}
+                  >
+                    <span className="pill down">{a.severity}</span>
+                    {a.name}
+                  </button>
+                ))
+              }
+            </Menu>
+          )}
+          <ViewMenu
+            depth={depth}
+            direction={direction}
+            set={set}
+            hideSystem={hideSystem}
+            hidden={system.size}
+            toggleSystem={toggleSystem}
+          />
           <div className="seg" role="group" aria-label="Time">
-            <button className={`live ${replay ? '' : 'on'}`} onClick={() => setReplay(null)}>
+            <button className={`live ${replay ? '' : 'on'}`} onClick={() => replay && setReplay(null)}>
               <i className={`dot ${offline ? '' : 'healthy'}`} />
               Live
             </button>
-            <button className={replay ? 'on' : ''} onClick={() => setReplay((r) => r ?? replayWindow(15))} title="Replay the last minutes">
+            <button className={replay ? 'on' : ''} onClick={() => !replay && setReplay(replayWindow(15))} title="Replay the last minutes">
               <History size={15} />
               <span className="hide-sm">Replay</span>
             </button>
@@ -134,25 +270,28 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               </div>
             )}
             {fresh?.truncated && <div className="banner">Showing the first 500 nodes; see New nodes for the rest.</div>}
-            {(data?.alerts?.length ?? 0) > 0 && (
-              <div className="banner danger">
-                Firing: {data!.alerts!.slice(0, 3).map((a) => a.name).join(', ')}
-                {data!.alerts!.length > 3 && ` +${data!.alerts!.length - 3}`}
-              </div>
-            )}
           </div>
           <ReactFlowProvider>
-            {!data ? (
+            {!data || !drawn ? (
               <Empty>{live.error != null ? errorText(live.error) : 'Loading the map...'}</Empty>
             ) : !data.nodes?.length ? (
               <Empty>
                 Nothing discovered here yet. <Link to="/datasources" search={(s) => s}>Check the datasources</Link>.
               </Empty>
+            ) : !drawn.nodes?.length ? (
+              <Empty>
+                Only system services here.{' '}
+                <button className="link" onClick={toggleSystem}>
+                  Show them
+                </button>
+                .
+              </Empty>
             ) : (
               <Canvas
-                data={data}
+                data={drawn}
                 scope={shown!.scope}
                 direction={direction}
+                lens={lens}
                 expand={expand}
                 sel={sel}
                 setSel={setSel}
@@ -162,12 +301,14 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             )}
           </ReactFlowProvider>
           {replay && <ReplayBar rp={rp} win={replay} setWin={setReplay} />}
-          {(selNode || selEdge) && data && (
+          {(selNode || selEdge || selAlert) && data && (
             <DetailPanel
               node={selNode}
               edge={selEdge}
+              alert={selAlert}
               nodes={data.nodes ?? []}
               canEdit={canEdit && !replay}
+              lens={lens}
               onOpen={open}
               onClose={() => setSel(null)}
             />
@@ -179,7 +320,14 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   );
 }
 
-function ViewMenu(p: { depth: number; direction: Direction; set: (s: Partial<MapSearch>) => void }) {
+function ViewMenu(p: {
+  depth: number;
+  direction: Direction;
+  set: (s: Partial<MapSearch>) => void;
+  hideSystem: boolean;
+  hidden: number;
+  toggleSystem: () => void;
+}) {
   return (
     <Menu
       title="View settings"
@@ -215,6 +363,11 @@ function ViewMenu(p: { depth: number; direction: Direction; set: (s: Partial<Map
               })}
             </div>
           </div>
+          <label className="check">
+            <input type="checkbox" name="hide-system" checked={p.hideSystem} onChange={p.toggleSystem} />
+            Hide system services
+            {p.hidden > 0 && <small>{p.hidden} here</small>}
+          </label>
         </>
       )}
     </Menu>
@@ -225,7 +378,7 @@ function UserMenu() {
   const { me } = useRouteContext({ from: '__root__' });
   // Some providers' access tokens carry no name; the ID token's profile does.
   const profile = useAuth().user?.profile;
-  const name = profile?.name ?? profile?.preferred_username ?? me.name;
+  const name = profile?.name ?? profile?.preferred_username ?? profile?.email ?? me.name;
   const admin = me.role === 'admin';
   return (
     <Menu title={`${name} (${me.role})`} buttonClass="avatar" button={name.slice(0, 1).toUpperCase()}>
@@ -299,17 +452,18 @@ function Canvas(props: {
   data: Topology;
   scope: string;
   direction: Direction;
+  lens: Lens;
   expand: string[];
   sel: Selection;
   setSel: (s: Selection) => void;
   onToggle: (n: Node) => void;
   anchor: RefObject<string | undefined>;
 }) {
-  const { data, scope, direction, expand, sel, setSel, onToggle, anchor } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor } = props;
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
-  const nodes = data.nodes ?? [];
-  const edges = useMemo(() => validEdges(nodes, data.edges ?? []), [nodes, data.edges]);
+  const nodes = useKeep(useMemo(() => placeStubs(data.nodes ?? [], data.edges ?? []), [data.nodes, data.edges]));
+  const edges = useKeep(useMemo(() => validEdges(nodes, data.edges ?? []), [nodes, data.edges]));
   const frames = useMemo(() => new Set(nodes.flatMap((n) => (n.parent_id ? [n.parent_id] : []))), [nodes]);
 
   // Re-layout only when the structure changes, not on every traffic patch.
@@ -360,7 +514,7 @@ function Canvas(props: {
         const fits = x + b.x * vp.zoom >= 0 && y + b.y * vp.zoom >= 0 && x + (b.x + b.width) * vp.zoom <= W && y + (b.y + b.height) * vp.zoom <= H;
         // An opened frame that would run off screen is brought fully into view.
         if (fits) flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
-        else frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom);
+        else frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom, Math.min(0.45, vp.zoom));
       }
     }
     anchor.current = undefined;
@@ -370,24 +524,54 @@ function Canvas(props: {
     return () => clearTimeout(t);
   }, [gen]);
 
-  const fit = (g: Gen) => {
+  const bounds = (g: Gen) => {
     const xs: number[] = [];
     const ys: number[] = [];
     for (const [id, b] of g.boxes) if (!g.parents.get(id)) xs.push(b.x, b.x + b.width), ys.push(b.y, b.y + b.height);
     for (const r of g.routes.values()) for (const p of r.points) xs.push(p.x), ys.push(p.y);
-    if (xs.length) frame(xs, ys, 1.1);
+    return { xs, ys };
+  };
+  const fit = (g: Gen) => {
+    const { xs, ys } = bounds(g);
+    if (xs.length) frame(xs, ys, 1.1, 0);
   };
 
-  // frame centers the area the points span, no closer than maxZoom and
-  // never shrinking cards past readable; a bigger area opens at its center.
-  const frame = (xs: number[], ys: number[], maxZoom: number) => {
-    const [x, y] = [Math.min(...xs), Math.min(...ys)];
-    const [w, h] = [Math.max(...xs) - x, Math.max(...ys) - y];
+  // area is the canvas left uncovered by the minimap and the controls:
+  // above them or beside them, whichever shows the box larger.
+  const area = (w: number, h: number) => {
     const W = wrap.current?.clientWidth ?? 800;
     const H = wrap.current?.clientHeight ?? 600;
-    const zoom = Math.max(0.45, Math.min(maxZoom, (W - 96) / w, (H - 120) / h));
-    flow.setViewport({ x: (W - w * zoom) / 2 - x * zoom, y: (H - h * zoom) / 2 - y * zoom, zoom }, { duration: 320 });
+    const pad = 32;
+    if (matchMedia('(max-width: 760px)').matches) return { x0: pad / 2, y0: pad, x1: W - pad / 2, y1: H - 70 };
+    const above = { x0: pad, y0: pad, x1: W - pad, y1: H - minimap.height - 30 };
+    const beside = { x0: minimap.width + 30, y0: pad, x1: W - 70, y1: H - pad };
+    const scale = (a: typeof above) => Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
+    return scale(above) >= scale(beside) ? above : beside;
   };
+
+  // frame centers the area the points span in the uncovered canvas, no
+  // closer than maxZoom and no farther than minZoom.
+  const frame = (xs: number[], ys: number[], maxZoom: number, minZoom: number) => {
+    const [x, y] = [Math.min(...xs), Math.min(...ys)];
+    const [w, h] = [Math.max(...xs) - x || 1, Math.max(...ys) - y || 1];
+    const a = area(w, h);
+    const zoom = Math.max(minZoom, Math.min(maxZoom, (a.x1 - a.x0) / w, (a.y1 - a.y0) / h));
+    flow.setViewport(
+      { x: (a.x0 + a.x1 - w * zoom) / 2 - x * zoom, y: (a.y0 + a.y1 - h * zoom) / 2 - y * zoom, zoom },
+      { duration: 320 },
+    );
+  };
+
+  // Zooming out stops a little past where the whole map fits.
+  const minZoom = useMemo(() => {
+    if (!gen) return 0.1;
+    const { xs, ys } = bounds(gen);
+    if (!xs.length) return 0.1;
+    const W = wrap.current?.clientWidth ?? 800;
+    const H = wrap.current?.clientHeight ?? 600;
+    const fitZoom = Math.min(W / (Math.max(...xs) - Math.min(...xs) || 1), H / (Math.max(...ys) - Math.min(...ys) || 1));
+    return Math.min(0.1, fitZoom * 0.5);
+  }, [gen]);
 
   // A selection dims everything not linked to it.
   const lit = useMemo(() => {
@@ -433,14 +617,17 @@ function Canvas(props: {
           position: { x: b.x, y: b.y },
           ...size,
           parentId: n.parent_id ?? undefined,
-          data: { node: n, dir: direction, open: expand.includes(n.node_id), onToggle },
+          data: { node: n, dir: direction, lens, open: expand.includes(n.node_id), onToggle },
+          ariaLabel: n.type === 'stub' ? `${n.name}, outside this view` : `${n.name}, ${n.type}, ${n.status}`,
           draggable: false,
+          deletable: false,
           selected: sel?.kind === 'node' && sel.id === n.id,
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
       });
-  }, [gen, nodes, direction, expand, sel, lit, onToggle]);
+  }, [gen, nodes, direction, lens, expand, sel, lit, onToggle]);
 
+  const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
   const flowEdges: MapEdge[] = useMemo(
     () =>
       edges
@@ -450,6 +637,8 @@ function Canvas(props: {
           source: e.source,
           target: e.target,
           type: 'traffic',
+          ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}`,
+          deletable: false,
           data: { edge: e, route: gen!.routes.get(e.id) },
           zIndex: sel?.id === e.id ? 2 : 1,
           selected: sel?.kind === 'edge' && sel.id === e.id,
@@ -462,22 +651,26 @@ function Canvas(props: {
           },
           className: litEdge(e) ? undefined : 'dim',
         })),
-    [edges, sel, lit, gen],
+    [edges, sel, lit, gen, names],
   );
+  const keptNodes = useKeep(flowNodes);
+  const keptEdges = useKeep(flowEdges);
 
   return (
     <div ref={wrap} className={`canvas ${settling ? 'settling' : ''}`}>
       <ReactFlow
         forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
-        nodes={flowNodes}
-        edges={flowEdges}
+        nodes={keptNodes}
+        edges={keptEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         nodesDraggable={false}
         nodesConnectable={false}
         edgesFocusable
-        minZoom={0.1}
+        deleteKeyCode={null}
+        ariaLabelConfig={ariaLabels}
+        minZoom={minZoom}
         maxZoom={2}
         onNodeClick={(_, n) => setSel({ kind: 'node', id: n.id })}
         onNodeDoubleClick={(_, n) => canExpand(n.data.node) && onToggle(n.data.node)}
@@ -487,14 +680,25 @@ function Canvas(props: {
         <Background gap={22} size={1.2} color="#2a2c31" />
         <MiniMap
           position="bottom-left"
+          width={minimap.width}
+          height={minimap.height}
           pannable
           zoomable
+          onClick={(_, p) => flow.setCenter(p.x, p.y, { zoom: flow.getZoom(), duration: 320 })}
+          onNodeClick={(_, n) => {
+            const b = gen && absolute(gen, n.id);
+            if (b) flow.setCenter(b.x + b.width / 2, b.y + b.height / 2, { zoom: flow.getZoom(), duration: 320 });
+          }}
           nodeBorderRadius={4}
           nodeColor={(n) => (n.type === 'frame' ? 'transparent' : '#33363d')}
           nodeStrokeColor={(n) => (n.type === 'frame' ? '#44474f' : 'transparent')}
           nodeStrokeWidth={2}
         />
-        <Controls showInteractive={false} position="bottom-right" />
+        <Controls showInteractive={false} showFitView={false} position="bottom-right">
+          <ControlButton onClick={() => gen && fit(gen)} title="Fit view" aria-label="Fit view">
+            <Maximize />
+          </ControlButton>
+        </Controls>
       </ReactFlow>
     </div>
   );

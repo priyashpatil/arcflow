@@ -11,13 +11,13 @@ import {
 } from '@xyflow/react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { Edge, Node } from '../api';
-import { fmtRate, NodeIcon } from '../components/ui';
-import type { Direction } from '../prefs';
-import { portChips, type Route, type XY } from './layout';
+import { fmtRate, midTrim, NodeIcon, plural } from '../components/ui';
+import type { Direction, Lens } from '../prefs';
+import { isUnix, portChips, stubLabel, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
-export type NodeData = { node: Node; dir: Direction; open?: boolean; onToggle?: (n: Node) => void };
+export type NodeData = { node: Node; dir: Direction; lens: Lens; open?: boolean; onToggle?: (n: Node) => void };
 export type EdgeData = { edge: Edge; route?: Route };
 export type MapNode = FlowNode<NodeData>;
 export type MapEdge = FlowEdge<EdgeData>;
@@ -57,8 +57,12 @@ function ToggleButton({ data, close }: { data: NodeData; close?: boolean }) {
   );
 }
 
-const kind = (n: Node) =>
-  n.collapsed && n.child_count > 0 ? `${n.type} · ${n.child_count} inside` : n.type;
+// inside counts what a node holds: a host holds every workload on it in the
+// host lens, but only its ungrouped workloads in the service lens.
+export const inside = (n: Node, lens: Lens) =>
+  n.type !== 'host' ? `${n.child_count} inside` : lens === 'host' ? plural(n.child_count, 'workload') : `${n.child_count} ungrouped`;
+
+const kind = (n: Node, lens: Lens) => (n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : n.type);
 
 export function CardNode({ data, selected }: NodeProps<MapNode>) {
   const n = data.node;
@@ -70,8 +74,8 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <NodeIcon url={n.icon_url} type={n.type} />
       </span>
       <span className="text">
-        <b title={n.name}>{n.name}</b>
-        <small>{kind(n)}</small>
+        <b title={n.name}>{midTrim(n.name, canExpand(n) && data.onToggle ? 15 : 18)}</b>
+        <small>{kind(n, data.lens)}</small>
       </span>
       <i className="dot" title={n.status} />
       <ToggleButton data={data} />
@@ -97,9 +101,9 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
 
 export function StubNode({ data, selected }: NodeProps<MapNode>) {
   return (
-    <div className={`stub ${selected ? 'selected' : ''}`} title="Outside this view">
+    <div className={`stub ${selected ? 'selected' : ''}`} title={`${data.node.name}, outside this view`}>
       <Handles dir={data.dir} />
-      <span>to {data.node.name}</span>
+      <span>{stubLabel(data.node)}</span>
     </div>
   );
 }
@@ -124,7 +128,8 @@ function roundedPath(pts: XY[], r = 36) {
 
 // TrafficEdge: blue while traffic flows, grey dotted when stale; every link
 // has the same width, and its motion speeds up with the rate. An idle link
-// stays still.
+// stays still. A Unix socket link has no rate: it shows its connection
+// count and stays still.
 export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps<MapEdge>) {
   const route = data!.route;
   const [bezier, bx, by] = getBezierPath(pos);
@@ -132,10 +137,12 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
   const lx = route?.label?.x ?? bx;
   const ly = route?.label?.y ?? by;
   const e = data!.edge;
+  const unix = isUnix(e);
   const rate = e.rate_bps ?? 0;
   const level = Math.min(4, Math.max(0, Math.log10(1 + rate) - 1.5));
-  const moving = e.status !== 'stale' && rate >= 1;
+  const moving = !unix && e.status !== 'stale' && rate >= 1;
   const ports = e.ports ?? [];
+  const amount = unix ? plural(e.connections, 'connection') : fmtRate(rate);
   return (
     <>
       <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status}`} />
@@ -150,7 +157,7 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
         <div
           className={`edge-label nopan ${selected ? 'selected' : ''}`}
           style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
-          title={`${ports.join(', ')}\n${fmtRate(rate)}, ${e.connections} connections`}
+          title={`${ports.join(', ')}\n${unix || (e.connections === 0 && rate > 0) ? amount : `${amount}, ${plural(e.connections, 'connection')}`}`}
         >
           {e.name && <span className="name">{e.name}</span>}
           {portChips(e).map((p) => (
@@ -158,7 +165,7 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
               {p}
             </span>
           ))}
-          <span className="rate">{fmtRate(rate)}</span>
+          <span className="rate">{amount}</span>
         </div>
       </EdgeLabelRenderer>
     </>

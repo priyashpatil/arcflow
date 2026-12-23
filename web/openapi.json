@@ -4,6 +4,25 @@
       "Alert": {
         "additionalProperties": false,
         "properties": {
+          "active_since": {
+            "description": "When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "datasource": {
+            "description": "The datasource's name",
+            "type": "string"
+          },
+          "datasource_id": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable while the alert fires: a hash of its datasource and labels",
+            "type": "string"
+          },
           "labels": {
             "additionalProperties": {
               "type": "string"
@@ -21,9 +40,81 @@
           }
         },
         "required": [
+          "id",
           "name",
           "severity",
-          "labels"
+          "labels",
+          "datasource_id",
+          "datasource",
+          "active_since"
+        ],
+        "type": "object"
+      },
+      "AlertDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "active_since": {
+            "description": "When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "From the datasource's alerts API; null when it could not say",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "annotations_error": {
+            "description": "Why annotations is null",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "datasource": {
+            "description": "The datasource's name",
+            "type": "string"
+          },
+          "datasource_id": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable while the alert fires: a hash of its datasource and labels",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotations",
+          "annotations_error",
+          "id",
+          "name",
+          "severity",
+          "labels",
+          "datasource_id",
+          "datasource",
+          "active_since"
         ],
         "type": "object"
       },
@@ -172,6 +263,18 @@
       "Datasource": {
         "additionalProperties": false,
         "properties": {
+          "alert_selector": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alerts_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "auth_type": {
             "enum": [
               "none",
@@ -274,6 +377,8 @@
           "basic_username",
           "headers",
           "selector",
+          "alert_selector",
+          "alerts_url",
           "tls_ca_pem",
           "tls_client_cert_pem",
           "tls_skip_verify",
@@ -289,6 +394,23 @@
       "DatasourceForm": {
         "additionalProperties": false,
         "properties": {
+          "alert_selector": {
+            "description": "Label matchers the ALERTS queries add, such as team=\"net\"; unset or empty shows every alert but severity=\"none\"",
+            "maxLength": 1000,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alerts_url": {
+            "description": "Base URL of a Prometheus-compatible alerts API (GET \u003calerts_url\u003e/api/v1/alerts), such as vmalert's; unset or empty uses url",
+            "maxLength": 2048,
+            "pattern": "^(https?://[^\\s]+)?$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "auth_type": {
             "default": "none",
             "enum": [
@@ -395,6 +517,21 @@
       "DatasourcePatch": {
         "additionalProperties": false,
         "properties": {
+          "alert_selector": {
+            "maxLength": 1000,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alerts_url": {
+            "maxLength": 2048,
+            "pattern": "^(https?://[^\\s]+)?$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "auth_type": {
             "enum": [
               "none",
@@ -615,6 +752,16 @@
             "format": "date-time",
             "type": "string"
           },
+          "links": {
+            "description": "The requested edge first, then each edge in with that exists",
+            "items": {
+              "$ref": "#/components/schemas/EdgeLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "overrides": {
             "$ref": "#/components/schemas/EdgeOverrides"
           },
@@ -652,6 +799,14 @@
           },
           "to_node_id": {
             "type": "string"
+          },
+          "total_connections": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_rate_bps": {
+            "format": "double",
+            "type": "number"
           }
         },
         "required": [
@@ -659,8 +814,96 @@
           "from",
           "to",
           "status",
+          "links",
+          "total_rate_bps",
+          "total_connections",
           "host_pairs",
           "sparkline",
+          "id",
+          "key",
+          "from_node_id",
+          "to_node_id",
+          "proto",
+          "port",
+          "first_seen_at",
+          "last_seen_at",
+          "archived_at",
+          "rate_bps",
+          "connections"
+        ],
+        "type": "object"
+      },
+      "EdgeLink": {
+        "additionalProperties": false,
+        "properties": {
+          "archived_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "connections": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "first_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "$ref": "#/components/schemas/NodeRef"
+          },
+          "from_node_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "port": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "proto": {
+            "enum": [
+              "tcp",
+              "udp",
+              "unix"
+            ],
+            "type": "string"
+          },
+          "rate_bps": {
+            "format": "double",
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "healthy",
+              "stale"
+            ],
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/NodeRef"
+          },
+          "to_node_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "status",
           "id",
           "key",
           "from_node_id",
@@ -983,6 +1226,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "edge_id": {
+            "description": "The link it carries",
+            "type": "string"
+          },
           "from_host": {
             "$ref": "#/components/schemas/NodeRef"
           },
@@ -995,6 +1242,7 @@
           }
         },
         "required": [
+          "edge_id",
           "from_host",
           "to_host",
           "rate_bps",
@@ -1798,6 +2046,100 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1alpha1/alerts/{id}": {
+      "get": {
+        "operationId": "getAlert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "A firing alert with its annotations"
+      }
+    },
     "/api/v1alpha1/audit": {
       "get": {
         "operationId": "listAuditEvents",
@@ -2589,6 +2931,23 @@
               "default": "1h",
               "description": "Sparkline range, a duration such as 1h or 30m, at most 7 days",
               "type": "string"
+            }
+          },
+          {
+            "description": "More stored edges of the same map link, such as its edge_ids; unknown ones are ignored",
+            "explode": false,
+            "in": "query",
+            "name": "with",
+            "schema": {
+              "description": "More stored edges of the same map link, such as its edge_ids; unknown ones are ignored",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           }
         ],

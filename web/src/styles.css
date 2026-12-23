@@ -253,6 +253,9 @@ textarea:focus {
 .icon-btn {
   padding: 6px 9px;
 }
+button.link.back {
+  margin-bottom: 10px;
+}
 button.link {
   border: 0;
   background: none;
@@ -548,6 +551,23 @@ button.link {
 .banner.danger {
   color: var(--down);
   border-color: rgba(242, 106, 106, 0.4);
+}
+.alerts-chip {
+  color: var(--down);
+  border-color: rgba(242, 106, 106, 0.4);
+}
+label.check small {
+  margin-left: auto;
+  color: var(--muted);
+}
+.alert-summary {
+  margin: 0 0 8px;
+  color: var(--text);
+}
+.alert-text {
+  margin: 0 0 12px;
+  color: var(--muted);
+  white-space: pre-wrap;
 }
 .map.offline .dot {
   background: var(--stale) !important;
