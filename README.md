@@ -55,16 +55,18 @@ exporter, and Zitadel for sign-in. It needs Docker.
 ArcFlow needs PostgreSQL, an OpenID Connect provider, a Prometheus or
 VictoriaMetrics server, and `arcflow-exporter` on each host it maps.
 
-1. Build the image:
+1. Pull the image:
 
    ```sh
-   docker build -t arcflow .
+   docker pull ghcr.io/priyashpatil/arcflow
    ```
 
 2. Configure it with the `ARCFLOW_` environment variables read in
    `cmd/arcflow/main.go`; sign-in and secrets are covered in
    [security.md](docs/architecture/security.md).
-3. Run the exporter on each host and have your metrics server scrape it; see
+3. Run the exporter on each host, from `ghcr.io/priyashpatil/arcflow-exporter`
+   or a binary on the [releases page](https://github.com/priyashpatil/arcflow/releases),
+   and have your metrics server scrape it; see
    [exporter.md](docs/architecture/exporter.md).
 4. Sign in as an admin and add your metrics server under Datasources.
 
@@ -77,3 +79,7 @@ VictoriaMetrics server, and `arcflow-exporter` on each host it maps.
 
 ArcFlow is in alpha: the API and the metric contract are `v1alpha1` and may
 change.
+
+## License
+
+[MIT](LICENSE)
