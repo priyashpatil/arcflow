@@ -469,21 +469,30 @@ func nodeSelectors(n NodeRow, s *Server) []string {
 
 // sparkline sums the byte rate of the selected series over rng, taking the
 // larger value where several datasources report the same point. It is best
-// effort: a datasource that fails leaves its points out.
+// effort: a datasource that fails leaves its points out, and with every
+// query slot taken it is empty.
 func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Duration) Sparkline {
 	step := max(rng/60, 15*time.Second).Truncate(time.Second)
 	out := Sparkline{StepSeconds: int(step.Seconds()), RateBps: []SparkPoint{}}
 	if len(selectors) == 0 {
 		return out
 	}
-	parts := make([]string, len(selectors))
-	for i, sel := range selectors {
-		parts[i] = "rate(" + contract.ConnectionBytes + "{" + sel + "}[2m])"
+	release, err := s.querySlot()
+	if err != nil {
+		return out
 	}
-	expr := "sum(" + strings.Join(parts, " or ") + ")"
+	defer release()
 	end := time.Now().Truncate(step)
 	byT := map[time.Time]float64{}
 	for _, c := range s.polls.Clients() {
+		parts := make([]string, len(selectors))
+		for i, sel := range selectors {
+			if ds := c.Selector(); ds != "" {
+				sel += "," + ds
+			}
+			parts[i] = "rate(" + contract.ConnectionBytes + "{" + sel + "}[2m])"
+		}
+		expr := "sum(" + strings.Join(parts, " or ") + ")"
 		series, err := c.QueryRange(ctx, expr, end.Add(-rng), end, step)
 		if err != nil {
 			s.log.Warn("sparkline query", "err", err)

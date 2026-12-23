@@ -63,6 +63,7 @@ export type Datasource = {
      * Set from ARCFLOW_DATASOURCES_FILE; the API cannot change or delete it
      */
     provisioned: boolean;
+    selector: string;
     /**
      * Live poll status; detail only
      */
@@ -88,6 +89,10 @@ export type DatasourceForm = {
     kind: 'prometheus' | 'victoriametrics';
     name: string;
     poll_interval_seconds?: number;
+    /**
+     * Label matchers every query for ArcFlow's metrics adds, such as job="arcflow-exporter"; empty matches all
+     */
+    selector?: string;
     tls_ca_pem?: string | null;
     tls_client_cert_pem?: string | null;
     tls_skip_verify?: boolean;
@@ -104,6 +109,7 @@ export type DatasourcePatch = {
     kind?: 'prometheus' | 'victoriametrics';
     name?: string;
     poll_interval_seconds?: number;
+    selector?: string;
     tls_ca_pem?: string | null;
     tls_client_cert_pem?: string | null;
     tls_skip_verify?: boolean;
@@ -451,6 +457,10 @@ export type DatasourceFormWritable = {
      */
     password?: string | null;
     poll_interval_seconds?: number;
+    /**
+     * Label matchers every query for ArcFlow's metrics adds, such as job="arcflow-exporter"; empty matches all
+     */
+    selector?: string;
     tls_ca_pem?: string | null;
     tls_client_cert_pem?: string | null;
     /**
@@ -473,6 +483,7 @@ export type DatasourcePatchWritable = {
     name?: string;
     password?: string | null;
     poll_interval_seconds?: number;
+    selector?: string;
     tls_ca_pem?: string | null;
     tls_client_cert_pem?: string | null;
     tls_client_key?: string | null;
@@ -1166,6 +1177,10 @@ export type GetTopologyErrors = {
      */
     422: ErrorModel;
     /**
+     * Too Many Requests
+     */
+    429: ErrorModel;
+    /**
      * Internal Server Error
      */
     500: ErrorModel;
@@ -1335,6 +1350,10 @@ export type GetTopologyFramesErrors = {
      * Unprocessable Entity
      */
     422: ErrorModel;
+    /**
+     * Too Many Requests
+     */
+    429: ErrorModel;
     /**
      * Internal Server Error
      */

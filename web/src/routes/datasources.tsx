@@ -160,6 +160,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
       password: '',
       bearer_token: '',
       headers: headersText(ds?.headers),
+      selector: ds?.selector ?? '',
       tls_ca_pem: ds?.tls_ca_pem ?? '',
       tls_client_cert_pem: ds?.tls_client_cert_pem ?? '',
       tls_client_key: '',
@@ -174,7 +175,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
         const body: DatasourcePatch = {};
         const b = body as Record<string, unknown>;
         const plain = { ...toForm(value), headers: parseHeaders(value.headers) } as Record<string, unknown>;
-        for (const k of ['name', 'kind', 'url', 'auth_type', 'basic_username', 'tls_ca_pem', 'tls_client_cert_pem', 'tls_skip_verify', 'poll_interval_seconds', 'enabled'] as const) {
+        for (const k of ['name', 'kind', 'url', 'auth_type', 'basic_username', 'selector', 'tls_ca_pem', 'tls_client_cert_pem', 'tls_skip_verify', 'poll_interval_seconds', 'enabled'] as const) {
           if ((plain[k] ?? null) !== ((ds as Record<string, unknown>)[k] ?? null)) b[k] = plain[k] ?? null;
         }
         if (JSON.stringify(plain.headers) !== JSON.stringify(ds.headers ?? {})) b.headers = plain.headers;
@@ -196,6 +197,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
     auth_type: v.auth_type,
     basic_username: v.basic_username || null,
     headers: parseHeaders(v.headers),
+    selector: v.selector.trim(),
     tls_ca_pem: v.tls_ca_pem || null,
     tls_client_cert_pem: v.tls_client_cert_pem || null,
     tls_skip_verify: v.tls_skip_verify,
@@ -342,6 +344,14 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
             <label>
               Extra headers (one "Name: value" per line, not secret)
               <textarea rows={2} value={f.state.value} placeholder="X-Scope-OrgID: tenant-1" onChange={(e) => f.handleChange(e.target.value)} />
+            </label>
+          )}
+        </form.Field>
+        <form.Field name="selector">
+          {(f) => (
+            <label>
+              Series selector (optional; only matching series shape the map)
+              <input value={f.state.value} placeholder='job="arcflow-exporter"' onChange={(e) => f.handleChange(e.target.value)} />
             </label>
           )}
         </form.Field>

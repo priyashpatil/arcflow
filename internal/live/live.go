@@ -51,32 +51,33 @@ type Snapshot struct {
 
 // The live queries: small, outbound traffic only plus inbound from clients
 // without exporters, flows summed, idle links dropped, and duplicates from
-// paired scrapers taken once (max) before summing.
-const (
-	connLabels   = "network, host, workload, proto, direction, peer, peer_host, port"
-	trafficQuery = `sum by (` + connLabels + `) (max by (` + connLabels + `, flow) (rate(` +
-		contract.ConnectionBytes + `[2m]))) > 0`
-	connsQuery  = `max by (` + connLabels + `) (` + contract.Connections + `) > 0`
-	unixQuery   = `max by (network, host, workload, peer) (` + contract.UnixConnections + `) > 0`
-	hostsQuery  = `count by (network, host, instance) (` + contract.ExporterInfo + `)`
-	upQuery     = `max by (instance) (up)`
-	alertsQuery = `ALERTS{alertstate="firing"}`
-)
+// paired scrapers taken once (max) before summing. up and ALERTS come from
+// the scraper and the ruler, not from targets, so sel does not apply to them.
+const connLabels = "network, host, workload, proto, direction, peer, peer_host, port"
 
-var liveQueries = map[string]string{
-	"traffic": trafficQuery, "conns": connsQuery, "unix": unixQuery, "hosts": hostsQuery, "up": upQuery, "alerts": alertsQuery,
+func liveQueries(sel string) map[string]string {
+	return map[string]string{
+		"traffic": `sum by (` + connLabels + `) (max by (` + connLabels + `, flow) (rate(` +
+			topology.Series(contract.ConnectionBytes, sel) + `[2m]))) > 0`,
+		"conns":  `max by (` + connLabels + `) (` + topology.Series(contract.Connections, sel) + `) > 0`,
+		"unix":   `max by (network, host, workload, peer) (` + topology.Series(contract.UnixConnections, sel) + `) > 0`,
+		"hosts":  `count by (network, host, instance) (` + topology.Series(contract.ExporterInfo, sel) + `)`,
+		"up":     `max by (instance) (up)`,
+		"alerts": `ALERTS{alertstate="firing"}`,
+	}
 }
 
 // Querier runs instant and range queries; *promql.Client implements it.
 type Querier interface {
 	Query(ctx context.Context, expr string, t time.Time) ([]promql.Sample, error)
 	QueryRange(ctx context.Context, expr string, start, end time.Time, step time.Duration) ([]promql.Series, error)
+	Selector() string
 }
 
 // Poll runs the live queries at t. links maps connection series to edges.
 func Poll(ctx context.Context, q Querier, links []store.Link, t time.Time) (Snapshot, error) {
 	res := map[string][]promql.Sample{}
-	for name, expr := range liveQueries {
+	for name, expr := range liveQueries(q.Selector()) {
 		s, err := q.Query(ctx, expr, t)
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("live query %s: %w", name, err)
@@ -90,7 +91,7 @@ func Poll(ctx context.Context, q Querier, links []store.Link, t time.Time) (Snap
 // step, for replay.
 func PollRange(ctx context.Context, q Querier, links []store.Link, start, end time.Time, step time.Duration) ([]Snapshot, error) {
 	series := map[string][]promql.Series{}
-	for name, expr := range liveQueries {
+	for name, expr := range liveQueries(q.Selector()) {
 		s, err := q.QueryRange(ctx, expr, start, end, step)
 		if err != nil {
 			return nil, fmt.Errorf("live range query %s: %w", name, err)

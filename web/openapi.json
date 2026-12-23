@@ -232,6 +232,9 @@
             "description": "Set from ARCFLOW_DATASOURCES_FILE; the API cannot change or delete it",
             "type": "boolean"
           },
+          "selector": {
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/Status",
             "description": "Live poll status; detail only"
@@ -270,6 +273,7 @@
           "auth_type",
           "basic_username",
           "headers",
+          "selector",
           "tls_ca_pem",
           "tls_client_cert_pem",
           "tls_skip_verify",
@@ -346,6 +350,11 @@
             "maximum": 3600,
             "minimum": 5,
             "type": "integer"
+          },
+          "selector": {
+            "description": "Label matchers every query for ArcFlow's metrics adds, such as job=\"arcflow-exporter\"; empty matches all",
+            "maxLength": 1000,
+            "type": "string"
           },
           "tls_ca_pem": {
             "type": [
@@ -441,6 +450,10 @@
             "maximum": 3600,
             "minimum": 5,
             "type": "integer"
+          },
+          "selector": {
+            "maxLength": 1000,
+            "type": "string"
           },
           "tls_ca_pem": {
             "type": [
@@ -3284,6 +3297,16 @@
             },
             "description": "Unprocessable Entity"
           },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -3717,6 +3740,16 @@
               }
             },
             "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Too Many Requests"
           },
           "500": {
             "content": {

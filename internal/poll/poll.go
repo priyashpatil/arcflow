@@ -157,7 +157,7 @@ func (m *Manager) Sync(ctx context.Context) error {
 // ClientConfig builds a datasource's client settings, decrypting its
 // secrets in memory.
 func (m *Manager) ClientConfig(ctx context.Context, ds db.Datasource) (promql.Config, error) {
-	cfg := promql.Config{URL: ds.Url, TLSSkipVerify: ds.TlsSkipVerify}
+	cfg := promql.Config{URL: ds.Url, TLSSkipVerify: ds.TlsSkipVerify, Selector: ds.Selector}
 	if err := json.Unmarshal(ds.Headers, &cfg.Headers); err != nil && len(ds.Headers) > 0 {
 		return cfg, fmt.Errorf("headers: %w", err)
 	}

@@ -73,6 +73,7 @@ remove the setting.
        auth: { type: bearer, token_file: vm-token }
        tls: { ca_file: ca.pem }           # also cert_file, key_file, skip_verify
        headers: { X-Scope-OrgID: prod }
+       selector: 'job="arcflow-exporter"' # optional: only these series shape the map
        poll_interval: 30s
    ```
 

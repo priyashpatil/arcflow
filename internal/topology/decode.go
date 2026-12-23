@@ -48,37 +48,67 @@ type Target struct {
 	Address, Job, Instance string
 }
 
-// Queries the structure poll runs, all at one evaluation time.
-var structureQueries = map[string]string{
-	"info":      contract.ExporterInfo,
-	"addresses": contract.HostAddress + `{scope="network"}`,
-	"workloads": contract.WorkloadInfo,
-	"listeners": contract.Listener + `{netns="host"}`,
-	"mappings":  contract.PortMapping,
-	"conns": `max by (network, host, workload, proto, direction, peer, peer_host, port) (max_over_time(` +
-		contract.Connections + `[5m])) > 0 or max by (network, host, workload, proto, direction, peer, peer_host, port) (increase(` +
-		contract.ConnectionBytes + `[5m])) > 0`,
-	"unix": `max by (network, host, workload, peer) (max_over_time(` + contract.UnixConnections + `[5m])) > 0`,
-	"up":   `up`,
+// Caps on one structure poll; a poll over either fails and writes nothing.
+const (
+	MaxHosts     = 5_000
+	MaxWorkloads = 50_000
+)
+
+// Series selects metric with matchers and the datasource's selector sel,
+// the inside of braces such as job="arcflow-exporter"; empty adds nothing.
+func Series(metric, sel string, matchers ...string) string {
+	if sel != "" {
+		matchers = append(matchers, sel)
+	}
+	if len(matchers) == 0 {
+		return metric
+	}
+	return metric + "{" + strings.Join(matchers, ",") + "}"
+}
+
+// structureQueries are the queries the structure poll runs, all at one
+// evaluation time. up comes from the scraper, not from targets, so sel does
+// not apply to it.
+func structureQueries(sel string) map[string]string {
+	return map[string]string{
+		"info":      Series(contract.ExporterInfo, sel),
+		"addresses": Series(contract.HostAddress, sel, `scope="network"`),
+		"workloads": Series(contract.WorkloadInfo, sel),
+		"listeners": Series(contract.Listener, sel, `netns="host"`),
+		"mappings":  Series(contract.PortMapping, sel),
+		"conns": `max by (network, host, workload, proto, direction, peer, peer_host, port) (max_over_time(` +
+			Series(contract.Connections, sel) + `[5m])) > 0 or max by (network, host, workload, proto, direction, peer, peer_host, port) (increase(` +
+			Series(contract.ConnectionBytes, sel) + `[5m])) > 0`,
+		"unix": `max by (network, host, workload, peer) (max_over_time(` + Series(contract.UnixConnections, sel) + `[5m])) > 0`,
+		"up":   `up`,
+	}
 }
 
 // Querier runs instant queries; *promql.Client implements it.
 type Querier interface {
 	Query(ctx context.Context, expr string, t time.Time) ([]promql.Sample, error)
+	Selector() string
 }
 
 // Poll runs the structure queries at t and decodes them. Any failed query
 // fails the poll, so a partial poll writes nothing.
 func Poll(ctx context.Context, q Querier, t time.Time) (Structure, error) {
 	res := map[string][]promql.Sample{}
-	for name, expr := range structureQueries {
+	for name, expr := range structureQueries(q.Selector()) {
 		s, err := q.Query(ctx, expr, t)
 		if err != nil {
 			return Structure{}, fmt.Errorf("structure query %s: %w", name, err)
 		}
 		res[name] = s
 	}
-	return Decode(res), nil
+	s := Decode(res)
+	if len(s.Hosts) > MaxHosts {
+		return Structure{}, fmt.Errorf("%d hosts, more than the %d one datasource may report; narrow its series selector", len(s.Hosts), MaxHosts)
+	}
+	if len(s.Workloads) > MaxWorkloads {
+		return Structure{}, fmt.Errorf("%d workloads, more than the %d one datasource may report; narrow its series selector", len(s.Workloads), MaxWorkloads)
+	}
+	return s, nil
 }
 
 // labelsOfHost are the exporter's own labels; every other label on its info

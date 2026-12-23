@@ -335,6 +335,36 @@ func TestDatasourceSecrets(t *testing.T) {
 	}
 }
 
+// A series selector must be label matchers, and headers follow the same
+// rules as in the datasources file.
+func TestDatasourceSelectorAndHeaders(t *testing.T) {
+	e := setup(t)
+	admin := e.is.token(t, "arcflow", "af-admin")
+	const path = "/api/v1alpha1/datasources"
+	for _, sel := range []string{`job`, `job=arcflow`, `job="a"} or vector(1) or up{x="y"`, `{job="a"}`, `job="a",`} {
+		body, _ := json.Marshal(map[string]any{"name": "vm", "kind": "victoriametrics", "url": "http://127.0.0.1:1", "selector": sel})
+		e.want(t, 422, "POST", path, admin, "application/json", string(body))
+	}
+	b := e.want(t, 422, "POST", path, admin, "application/json",
+		`{"name":"vm","kind":"victoriametrics","url":"http://127.0.0.1:1","headers":{"authorization":"Bearer s3cr3t"}}`)
+	if !strings.Contains(string(b), "Authorization header") {
+		t.Errorf("authorization header: %s", b)
+	}
+	b = e.want(t, 201, "POST", path, admin, "application/json",
+		`{"name":"vm","kind":"victoriametrics","url":"http://127.0.0.1:1","selector":"job=\"arcflow-exporter\", env!~\"dev|test\"","enabled":false}`)
+	var ds struct{ ID, Selector string }
+	_ = json.Unmarshal(b, &ds)
+	if ds.Selector != `job="arcflow-exporter", env!~"dev|test"` {
+		t.Fatalf("create: %s", b)
+	}
+	e.want(t, 422, "PATCH", path+"/"+ds.ID, admin, mergePatch, `{"selector":"job!"}`)
+	e.want(t, 422, "PATCH", path+"/"+ds.ID, admin, mergePatch, `{"headers":{"Authorization":"Basic x"}}`)
+	b = e.want(t, 200, "PATCH", path+"/"+ds.ID, admin, mergePatch, `{"selector":null}`)
+	if !strings.Contains(string(b), `"selector":""`) {
+		t.Errorf("clear selector: %s", b)
+	}
+}
+
 // An icon URL must come from an allowed origin, which the page's policy
 // also lets images load from.
 func TestIconOrigins(t *testing.T) {

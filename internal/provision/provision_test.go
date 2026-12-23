@@ -42,6 +42,9 @@ func TestLoadRefusesABadFile(t *testing.T) {
 		"duplicate":      {"datasources: [{name: m, kind: prometheus, url: 'http://x'}, {name: m, kind: prometheus, url: 'http://y'}]", "used twice"},
 		"short poll":     {"datasources: [{name: m, kind: prometheus, url: 'http://x', poll_interval: 1s}]", "poll_interval"},
 		"half tls":       {"datasources: [{name: m, kind: prometheus, url: 'https://x', tls: {cert_file: c.pem}}]", "together"},
+		"bare selector":  {"datasources: [{name: m, kind: prometheus, url: 'http://x', selector: job}]", "selector"},
+		"braced":         {`datasources: [{name: m, kind: prometheus, url: 'http://x', selector: '{job="a"}'}]`, "selector"},
+		"injection":      {`datasources: [{name: m, kind: prometheus, url: 'http://x', selector: 'job="a"} or vector(1) or up{a="b"'}]`, "selector"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := write(t, map[string]string{"ds.yaml": tc.yaml})
@@ -61,6 +64,7 @@ func TestLoadReadsSecretFilesBesideIt(t *testing.T) {
     url: http://vm:8428
     auth: {type: basic, username: arcflow, password_file: password}
     headers: {X-Scope-OrgID: prod}
+    selector: 'job="arcflow-exporter",env=~"prod.*"'
     poll_interval: 1m
     enabled: false
 `,
@@ -71,7 +75,8 @@ func TestLoadReadsSecretFilesBesideIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := got[0]
-	if d.Secret != "s3cr3t" || *d.Username != "arcflow" || d.PollSeconds != 60 || d.Enabled || d.Headers["X-Scope-OrgID"] != "prod" {
+	if d.Secret != "s3cr3t" || *d.Username != "arcflow" || d.PollSeconds != 60 || d.Enabled || d.Headers["X-Scope-OrgID"] != "prod" ||
+		d.Selector != `job="arcflow-exporter",env=~"prod.*"` {
 		t.Errorf("loaded %+v", d)
 	}
 }
@@ -169,6 +174,12 @@ func TestApplyMatchesTheFile(t *testing.T) {
 		t.Error("a changed token was not resealed in place")
 	}
 
+	vm.Selector = `job="arcflow-exporter"`
+	apply(Result{Updated: 1, Unchanged: 1}, vm, prom)
+	if byName()["vm"].Selector != vm.Selector {
+		t.Error("a changed selector was not written")
+	}
+
 	// Dropping prom from the file deletes it; the API's datasource stays.
 	apply(Result{Deleted: 1, Unchanged: 1}, vm)
 	if m := byName(); len(m) != 2 || m["ui"].Provisioned {
@@ -192,7 +203,7 @@ func TestApplyMatchesTheFile(t *testing.T) {
 	}
 	var n int
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE actor_type = 'system' AND action LIKE 'datasource.%'`).Scan(&n)
-	if n != 9 {
-		t.Errorf("audit events: %d, want 9", n)
+	if n != 10 {
+		t.Errorf("audit events: %d, want 10", n)
 	}
 }

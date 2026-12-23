@@ -15,7 +15,7 @@ import (
 )
 
 const allDatasources = `-- name: AllDatasources :many
-SELECT id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned FROM datasources ORDER BY name
+SELECT id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned, selector FROM datasources ORDER BY name
 `
 
 func (q *Queries) AllDatasources(ctx context.Context) ([]Datasource, error) {
@@ -46,6 +46,7 @@ func (q *Queries) AllDatasources(ctx context.Context) ([]Datasource, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Provisioned,
+			&i.Selector,
 		); err != nil {
 			return nil, err
 		}
@@ -189,7 +190,7 @@ func (q *Queries) EdgesOfNode(ctx context.Context, id uuid.UUID) ([]Edge, error)
 }
 
 const getDatasource = `-- name: GetDatasource :one
-SELECT id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned FROM datasources WHERE id = $1
+SELECT id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned, selector FROM datasources WHERE id = $1
 `
 
 func (q *Queries) GetDatasource(ctx context.Context, id uuid.UUID) (Datasource, error) {
@@ -214,6 +215,7 @@ func (q *Queries) GetDatasource(ctx context.Context, id uuid.UUID) (Datasource, 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Provisioned,
+		&i.Selector,
 	)
 	return i, err
 }
@@ -362,12 +364,12 @@ const insertDatasource = `-- name: InsertDatasource :one
 INSERT INTO datasources (
     id, name, kind, url, auth_type, basic_username, auth_secret_id, headers,
     tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify,
-    poll_interval_seconds, enabled, created_by, provisioned
+    poll_interval_seconds, enabled, created_by, provisioned, selector
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8,
     $9, $10, $11, $12,
-    $13, $14, $15, $16
-) RETURNING id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned
+    $13, $14, $15, $16, $17
+) RETURNING id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned, selector
 `
 
 type InsertDatasourceParams struct {
@@ -387,6 +389,7 @@ type InsertDatasourceParams struct {
 	Enabled              bool
 	CreatedBy            *string
 	Provisioned          bool
+	Selector             string
 }
 
 func (q *Queries) InsertDatasource(ctx context.Context, arg InsertDatasourceParams) (Datasource, error) {
@@ -407,6 +410,7 @@ func (q *Queries) InsertDatasource(ctx context.Context, arg InsertDatasourcePara
 		arg.Enabled,
 		arg.CreatedBy,
 		arg.Provisioned,
+		arg.Selector,
 	)
 	var i Datasource
 	err := row.Scan(
@@ -428,6 +432,7 @@ func (q *Queries) InsertDatasource(ctx context.Context, arg InsertDatasourcePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Provisioned,
+		&i.Selector,
 	)
 	return i, err
 }
@@ -522,7 +527,7 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 }
 
 const listDatasources = `-- name: ListDatasources :many
-SELECT id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned FROM datasources WHERE name > $1::text ORDER BY name LIMIT $2
+SELECT id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned, selector FROM datasources WHERE name > $1::text ORDER BY name LIMIT $2
 `
 
 type ListDatasourcesParams struct {
@@ -558,6 +563,7 @@ func (q *Queries) ListDatasources(ctx context.Context, arg ListDatasourcesParams
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Provisioned,
+			&i.Selector,
 		); err != nil {
 			return nil, err
 		}
@@ -835,9 +841,9 @@ UPDATE datasources SET
     tls_ca_pem = $8, tls_client_cert_pem = $9,
     tls_client_key_secret_id = $10, tls_skip_verify = $11,
     poll_interval_seconds = $12, enabled = $13,
-    provisioned = $14, updated_at = now()
-WHERE id = $15
-RETURNING id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned
+    provisioned = $14, selector = $15, updated_at = now()
+WHERE id = $16
+RETURNING id, name, kind, url, auth_type, basic_username, auth_secret_id, headers, tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify, poll_interval_seconds, enabled, created_by, created_at, updated_at, provisioned, selector
 `
 
 type UpdateDatasourceParams struct {
@@ -855,6 +861,7 @@ type UpdateDatasourceParams struct {
 	PollIntervalSeconds  int32
 	Enabled              bool
 	Provisioned          bool
+	Selector             string
 	ID                   uuid.UUID
 }
 
@@ -874,6 +881,7 @@ func (q *Queries) UpdateDatasource(ctx context.Context, arg UpdateDatasourcePara
 		arg.PollIntervalSeconds,
 		arg.Enabled,
 		arg.Provisioned,
+		arg.Selector,
 		arg.ID,
 	)
 	var i Datasource
@@ -896,6 +904,7 @@ func (q *Queries) UpdateDatasource(ctx context.Context, arg UpdateDatasourcePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Provisioned,
+		&i.Selector,
 	)
 	return i, err
 }

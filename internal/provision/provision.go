@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -41,6 +42,7 @@ type source struct {
 	Auth         authFiles         `yaml:"auth"`
 	TLS          tlsFiles          `yaml:"tls"`
 	Headers      map[string]string `yaml:"headers"`
+	Selector     string            `yaml:"selector"`
 	PollInterval time.Duration     `yaml:"poll_interval"`
 	Enabled      *bool             `yaml:"enabled"`
 }
@@ -68,6 +70,7 @@ type Datasource struct {
 	Username    *string
 	Secret      string // password or bearer token; empty without auth
 	Headers     map[string]string
+	Selector    string
 	CAPEM       *string
 	CertPEM     *string
 	Key         string // TLS client key; empty without a client certificate
@@ -115,7 +118,7 @@ func Load(path string) ([]Datasource, error) {
 }
 
 func check(s source, dir string) (Datasource, error) {
-	d := Datasource{Name: s.Name, Kind: s.Kind, URL: s.URL, AuthType: s.Auth.Type, Headers: s.Headers,
+	d := Datasource{Name: s.Name, Kind: s.Kind, URL: s.URL, AuthType: s.Auth.Type, Headers: s.Headers, Selector: s.Selector,
 		SkipVerify: s.TLS.SkipVerify, Enabled: s.Enabled == nil || *s.Enabled}
 	if d.Name == "" || len(d.Name) > 100 || strings.TrimSpace(d.Name) != d.Name {
 		return d, errors.New("name must be 1 to 100 characters, without spaces around it")
@@ -132,14 +135,11 @@ func check(s source, dir string) (Datasource, error) {
 	if u.User != nil {
 		return d, errors.New("url must not carry credentials; use auth")
 	}
-	for k, v := range d.Headers {
-		if k == "" || strings.ContainsFunc(k, func(r rune) bool { return r <= ' ' || r == ':' || r > '~' }) ||
-			strings.ContainsAny(v, "\r\n") {
-			return d, fmt.Errorf("header %q: want a name without spaces or colons and a one-line value", k)
-		}
-		if strings.EqualFold(k, "Authorization") {
-			return d, errors.New("an Authorization header would be stored unencrypted; use auth with a token_file")
-		}
+	if err := CheckHeaders(d.Headers); err != nil {
+		return d, err
+	}
+	if err := CheckSelector(d.Selector); err != nil {
+		return d, err
 	}
 	read := func(field, p string, trim bool) (string, error) {
 		if !filepath.IsAbs(p) {
@@ -223,6 +223,40 @@ func check(s source, dir string) (Datasource, error) {
 		return d, err
 	}
 	return d, nil
+}
+
+// CheckHeaders checks a datasource's extra headers, which are stored
+// unencrypted. The API checks them the same way.
+func CheckHeaders(h map[string]string) error {
+	for k, v := range h {
+		if k == "" || strings.ContainsFunc(k, func(r rune) bool { return r <= ' ' || r == ':' || r > '~' }) ||
+			strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("header %q: want a name without spaces or colons and a one-line value", k)
+		}
+		if strings.EqualFold(k, "Authorization") {
+			return errors.New("an Authorization header would be stored unencrypted; use bearer auth (auth_type in the API, auth with a token_file in the datasources file)")
+		}
+	}
+	return nil
+}
+
+// selectorRE is one or more PromQL label matchers, comma-separated, with
+// double-quoted values.
+var selectorRE = func() *regexp.Regexp {
+	m := `\s*[a-zA-Z_][a-zA-Z0-9_]*\s*(?:=~|!~|!=|=)\s*"(?:[^"\\\x00-\x1f]|\\["\\])*"\s*`
+	return regexp.MustCompile(`^` + m + `(?:,` + m + `)*$`)
+}()
+
+// MaxSelector is the longest series selector.
+const MaxSelector = 1000
+
+// CheckSelector checks a datasource's series selector: empty, or label
+// matchers such as job="arcflow-exporter". The API checks it the same way.
+func CheckSelector(sel string) error {
+	if sel != "" && (len(sel) > MaxSelector || !selectorRE.MatchString(sel)) {
+		return fmt.Errorf(`selector %q: want label matchers such as job="arcflow-exporter", comma-separated, with double-quoted values, at most %d characters`, sel, MaxSelector)
+	}
+	return nil
 }
 
 // Result counts what Apply did.
@@ -369,14 +403,14 @@ func put(ctx context.Context, q *db.Queries, sec *secrets.Store, old *db.Datasou
 		saved, err = q.InsertDatasource(ctx, db.InsertDatasourceParams{ID: id, Name: d.Name, Kind: d.Kind, Url: d.URL, AuthType: d.AuthType,
 			BasicUsername: d.Username, AuthSecretID: authID, Headers: hb, TlsCaPem: d.CAPEM, TlsClientCertPem: d.CertPEM,
 			TlsClientKeySecretID: keyID, TlsSkipVerify: d.SkipVerify, PollIntervalSeconds: d.PollSeconds, Enabled: d.Enabled,
-			Provisioned: true})
+			Provisioned: true, Selector: d.Selector})
 	case !authChanged && !keyChanged && same(*old, d, headers):
 		return "", old.ID, nil
 	default:
 		saved, err = q.UpdateDatasource(ctx, db.UpdateDatasourceParams{ID: old.ID, Name: d.Name, Kind: d.Kind, Url: d.URL, AuthType: d.AuthType,
 			BasicUsername: d.Username, AuthSecretID: authID, Headers: hb, TlsCaPem: d.CAPEM, TlsClientCertPem: d.CertPEM,
 			TlsClientKeySecretID: keyID, TlsSkipVerify: d.SkipVerify, PollIntervalSeconds: d.PollSeconds, Enabled: d.Enabled,
-			Provisioned: true})
+			Provisioned: true, Selector: d.Selector})
 	}
 	if err != nil {
 		return "", uuid.Nil, err
@@ -400,5 +434,5 @@ func same(row db.Datasource, d Datasource, headers map[string]string) bool {
 	return row.Provisioned && row.Kind == d.Kind && row.Url == d.URL && row.AuthType == d.AuthType &&
 		eq(row.BasicUsername, d.Username) && maps.Equal(stored, headers) && eq(row.TlsCaPem, d.CAPEM) &&
 		eq(row.TlsClientCertPem, d.CertPEM) && row.TlsSkipVerify == d.SkipVerify &&
-		row.PollIntervalSeconds == d.PollSeconds && row.Enabled == d.Enabled
+		row.PollIntervalSeconds == d.PollSeconds && row.Enabled == d.Enabled && row.Selector == d.Selector
 }

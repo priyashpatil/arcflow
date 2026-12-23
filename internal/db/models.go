@@ -44,6 +44,7 @@ type Datasource struct {
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	Provisioned          bool
+	Selector             string
 }
 
 type Edge struct {

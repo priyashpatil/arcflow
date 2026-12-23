@@ -20,6 +20,8 @@ import (
 	"github.com/priyashpatil/arcflow/internal/db"
 	"github.com/priyashpatil/arcflow/internal/poll"
 	"github.com/priyashpatil/arcflow/internal/promql"
+	"github.com/priyashpatil/arcflow/internal/provision"
+	"github.com/priyashpatil/arcflow/internal/topology"
 	"github.com/priyashpatil/arcflow/pkg/contract"
 )
 
@@ -33,6 +35,7 @@ type DatasourceForm struct {
 	Password            *string           `json:"password,omitempty" nullable:"true" writeOnly:"true" doc:"basic auth; write-only"`
 	BearerToken         *string           `json:"bearer_token,omitempty" nullable:"true" writeOnly:"true" doc:"write-only"`
 	Headers             map[string]string `json:"headers,omitempty" doc:"Non-secret headers, such as X-Scope-OrgID"`
+	Selector            string            `json:"selector,omitempty" maxLength:"1000" doc:"Label matchers every query for ArcFlow's metrics adds, such as job=\"arcflow-exporter\"; empty matches all"`
 	TLSCAPEM            *string           `json:"tls_ca_pem,omitempty" nullable:"true"`
 	TLSClientCertPEM    *string           `json:"tls_client_cert_pem,omitempty" nullable:"true"`
 	TLSClientKey        *string           `json:"tls_client_key,omitempty" nullable:"true" writeOnly:"true" doc:"PEM; write-only"`
@@ -52,6 +55,7 @@ type DatasourcePatch struct {
 	Password            *string            `json:"password,omitempty" nullable:"true" writeOnly:"true"`
 	BearerToken         *string            `json:"bearer_token,omitempty" nullable:"true" writeOnly:"true"`
 	Headers             *map[string]string `json:"headers,omitempty"`
+	Selector            *string            `json:"selector,omitempty" maxLength:"1000"`
 	TLSCAPEM            *string            `json:"tls_ca_pem,omitempty" nullable:"true"`
 	TLSClientCertPEM    *string            `json:"tls_client_cert_pem,omitempty" nullable:"true"`
 	TLSClientKey        *string            `json:"tls_client_key,omitempty" nullable:"true" writeOnly:"true"`
@@ -77,6 +81,7 @@ type Datasource struct {
 	Password            *SecretState      `json:"password,omitempty"`
 	BearerToken         *SecretState      `json:"bearer_token,omitempty"`
 	Headers             map[string]string `json:"headers"`
+	Selector            string            `json:"selector"`
 	TLSCAPEM            *string           `json:"tls_ca_pem"`
 	TLSClientCertPEM    *string           `json:"tls_client_cert_pem"`
 	TLSClientKey        *SecretState      `json:"tls_client_key,omitempty"`
@@ -116,7 +121,7 @@ type secretChange struct {
 
 func (s *Server) datasource(ctx context.Context, q *db.Queries, ds db.Datasource) (Datasource, error) {
 	d := Datasource{ID: ds.ID, Name: ds.Name, Kind: ds.Kind, URL: ds.Url, AuthType: ds.AuthType, BasicUsername: ds.BasicUsername,
-		Headers: map[string]string{}, TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
+		Headers: map[string]string{}, Selector: ds.Selector, TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
 		PollIntervalSeconds: int(ds.PollIntervalSeconds), Enabled: ds.Enabled, Provisioned: ds.Provisioned, CreatedBy: ds.CreatedBy, CreatedAt: ds.CreatedAt, UpdatedAt: ds.UpdatedAt}
 	_ = json.Unmarshal(ds.Headers, &d.Headers)
 	state := func(id uuid.NullUUID) (*SecretState, error) {
@@ -145,7 +150,7 @@ func (s *Server) datasource(ctx context.Context, q *db.Queries, ds db.Datasource
 
 // form turns a stored datasource back into its form, without secrets.
 func form(ds db.Datasource) DatasourceForm {
-	f := DatasourceForm{Name: ds.Name, Kind: ds.Kind, URL: ds.Url, AuthType: ds.AuthType, BasicUsername: ds.BasicUsername,
+	f := DatasourceForm{Name: ds.Name, Kind: ds.Kind, URL: ds.Url, AuthType: ds.AuthType, BasicUsername: ds.BasicUsername, Selector: ds.Selector,
 		TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
 		PollIntervalSeconds: int(ds.PollIntervalSeconds), Enabled: &ds.Enabled}
 	_ = json.Unmarshal(ds.Headers, &f.Headers)
@@ -154,7 +159,7 @@ func form(ds db.Datasource) DatasourceForm {
 
 // clientConfig is the client a form describes, with the secrets it carries.
 func clientConfig(f DatasourceForm) promql.Config {
-	c := promql.Config{URL: f.URL, Headers: f.Headers, TLSSkipVerify: f.TLSSkipVerify}
+	c := promql.Config{URL: f.URL, Headers: f.Headers, TLSSkipVerify: f.TLSSkipVerify, Selector: f.Selector}
 	str := func(p *string) string {
 		if p == nil {
 			return ""
@@ -191,6 +196,12 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 	}
 	if f.AuthType == "basic" && (f.BasicUsername == nil || *f.BasicUsername == "") {
 		return db.Datasource{}, huma.Error422UnprocessableEntity("basic auth needs basic_username")
+	}
+	if err := provision.CheckHeaders(f.Headers); err != nil {
+		return db.Datasource{}, huma.Error422UnprocessableEntity(err.Error())
+	}
+	if err := provision.CheckSelector(f.Selector); err != nil {
+		return db.Datasource{}, huma.Error422UnprocessableEntity(err.Error())
 	}
 	if _, err := promql.New(clientConfig(f)); err != nil {
 		return db.Datasource{}, huma.Error422UnprocessableEntity(err.Error())
@@ -273,11 +284,11 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 			saved, err = q.InsertDatasource(ctx, db.InsertDatasourceParams{ID: id, Name: f.Name, Kind: f.Kind, Url: f.URL, AuthType: f.AuthType,
 				BasicUsername: f.BasicUsername, AuthSecretID: authID, Headers: headers, TlsCaPem: f.TLSCAPEM, TlsClientCertPem: f.TLSClientCertPEM,
 				TlsClientKeySecretID: keyID, TlsSkipVerify: f.TLSSkipVerify, PollIntervalSeconds: int32(f.PollIntervalSeconds), Enabled: enabled,
-				CreatedBy: &principal(ctx).Subject})
+				CreatedBy: &principal(ctx).Subject, Selector: f.Selector})
 		} else {
 			saved, err = q.UpdateDatasource(ctx, db.UpdateDatasourceParams{ID: existing.ID, Name: f.Name, Kind: f.Kind, Url: f.URL, AuthType: f.AuthType,
 				BasicUsername: f.BasicUsername, AuthSecretID: authID, Headers: headers, TlsCaPem: f.TLSCAPEM, TlsClientCertPem: f.TLSClientCertPEM,
-				TlsClientKeySecretID: keyID, TlsSkipVerify: f.TLSSkipVerify, PollIntervalSeconds: int32(f.PollIntervalSeconds), Enabled: enabled})
+				TlsClientKeySecretID: keyID, TlsSkipVerify: f.TLSSkipVerify, PollIntervalSeconds: int32(f.PollIntervalSeconds), Enabled: enabled, Selector: f.Selector})
 		}
 		if err != nil {
 			return err
@@ -332,6 +343,9 @@ func (s *Server) test(ctx context.Context, cfg promql.Config) TestResult {
 		r.Error = &msg
 		return r
 	}
+	if err := provision.CheckSelector(cfg.Selector); err != nil {
+		return fail(err)
+	}
 	c, err := promql.New(cfg)
 	if err != nil {
 		return fail(err)
@@ -339,7 +353,7 @@ func (s *Server) test(ctx context.Context, cfg promql.Config) TestResult {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	now := time.Now()
-	info, err := c.Query(ctx, "count by ("+contract.LabelContract+") ("+contract.ExporterInfo+")", now)
+	info, err := c.Query(ctx, "count by ("+contract.LabelContract+") ("+topology.Series(contract.ExporterInfo, c.Selector())+")", now)
 	if err != nil {
 		return fail(err)
 	}
