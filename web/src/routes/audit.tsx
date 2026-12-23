@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { AuditEvent } from '../api';
 import { listAuditEventsOptions } from '../api/@tanstack/react-query.gen';
 import { columnHelper, DataTable } from '../components/table';
-import { Empty, ErrorBox, fmtTime, Pager, usePager } from '../components/ui';
+import { Empty, ErrorBox, fmtTime, Pager, Sheet, usePager } from '../components/ui';
 
 export const Route = createFileRoute('/audit')({
   beforeLoad: ({ context }) => {
@@ -30,6 +30,14 @@ const columns = col.columns([
 ]);
 
 function AuditPage() {
+  return (
+    <Sheet>
+      <AuditPageBody />
+    </Sheet>
+  );
+}
+
+function AuditPageBody() {
   const [action, setAction] = useState('');
   const pager = usePager();
   const list = useQuery({

@@ -15,12 +15,18 @@ const elkDirection = { right: 'RIGHT', down: 'DOWN', left: 'LEFT', up: 'UP' } as
 export function nodeSize(n: Node, isFrame: boolean): { width: number; height: number } | undefined {
   if (isFrame) return undefined;
   if (n.type === 'stub') return { width: 180, height: 40 };
-  return { width: 220, height: 60 };
+  return { width: 240, height: 60 };
 }
 
+// portChips turns "tcp/5432" into "TCP:5432", at most two and a count.
+export function portChips(e: Edge) {
+  const ports = (e.ports ?? []).map((p) => p.replace('/', ':').toUpperCase());
+  return ports.length > 2 ? [...ports.slice(0, 2), `+${ports.length - 2}`] : ports;
+}
+
+// edgeLabel is the label's text; it also sizes ELK's label box.
 export function edgeLabel(e: Edge) {
-  const ports = e.ports ?? [];
-  return e.name || (ports.length > 2 ? `${ports.slice(0, 2).join(', ')} +${ports.length - 2}` : ports.join(', '));
+  return [e.name, ...portChips(e)].filter(Boolean).join(' ');
 }
 
 // layout places a view's nodes and routes its links with ELK in a worker.
@@ -65,7 +71,7 @@ export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, 
       sources: [e.source],
       targets: [e.target],
       // Room for "ports  rate" so labels never sit on cards.
-      labels: [{ id: `${e.id}:l`, text: edgeLabel(e), width: (edgeLabel(e).length + 9) * 5.6 + 16, height: 18 }],
+      labels: [{ id: `${e.id}:l`, text: edgeLabel(e), width: (edgeLabel(e).length + 9) * 6.4 + 20, height: 22 }],
     })),
   };
   for (const n of sorted) {

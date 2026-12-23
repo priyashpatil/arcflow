@@ -6,7 +6,8 @@ import { getTopologyQueryKey } from './api/@tanstack/react-query.gen';
 import type { Patch, Topology } from './api';
 import { signinAgain } from './auth';
 
-export type TopologyQuery = { lens: 'service' | 'host'; parent?: string; depth: number };
+// expand is sorted, so the same set is the same cache entry.
+export type TopologyQuery = { lens: 'service' | 'host'; parent?: string; depth: number; expand?: string[] };
 
 // The server sends a heartbeat every 15 s; this much silence means the
 // stream stalled.
@@ -26,15 +27,22 @@ function upsert<T extends { id: string }>(list: T[] | null, changes: { upsert: T
 export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
   const qc = useQueryClient();
   const token = useAuth().user?.access_token;
-  const [error, setError] = useState<unknown>();
+  // An error belongs to the view it happened in, so a new view starts clean.
+  const [failure, setFailure] = useState<{ view: string; error: unknown }>();
   const [epoch, setEpoch] = useState(0);
   const key = getTopologyQueryKey({ query: q });
   const keyText = JSON.stringify(key);
 
   useEffect(() => {
     if (!enabled || !token) return;
+    const setError = (e: unknown) =>
+      setFailure((cur) => {
+        const error = typeof e === 'function' ? e(cur?.view === keyText ? cur.error : undefined) : e;
+        return error === undefined ? undefined : { view: keyText, error };
+      });
     const params = new URLSearchParams({ lens: q.lens, depth: String(q.depth) });
     if (q.parent) params.set('parent', q.parent);
+    if (q.expand?.length) params.set('expand', q.expand.join(','));
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const alive = () => {
       clearTimeout(watchdog);
@@ -103,5 +111,5 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
   }, [keyText, enabled, token, epoch]); // keyText stands for q and key
 
   const query = useQuery({ queryKey: key, queryFn: skipToken, staleTime: Infinity });
-  return { data: query.data as Topology | undefined, error };
+  return { data: query.data as Topology | undefined, error: failure?.view === keyText ? failure.error : undefined };
 }

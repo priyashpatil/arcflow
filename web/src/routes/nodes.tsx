@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import type { ListNodesData, NodeRow } from '../api';
 import { listNodesOptions } from '../api/@tanstack/react-query.gen';
 import { columnHelper, DataTable } from '../components/table';
-import { Empty, ErrorBox, fmtTime, Pager, TypeIcon, usePager } from '../components/ui';
+import { Empty, ErrorBox, fmtTime, Pager, Sheet, TypeIcon, usePager } from '../components/ui';
 
 export const Route = createFileRoute('/nodes')({ component: NodesPage });
 
@@ -15,7 +15,7 @@ const columns = col.columns([
     cell: (c) => (
       <span className="name-cell">
         <TypeIcon type={c.row.original.type} size={16} />
-        <Link to="/" search={{ parent: c.row.original.parent_id ?? undefined }}>
+        <Link to="/" search={(s) => ({ ...s, parent: c.row.original.parent_id ?? undefined, expand: undefined })}>
           {c.getValue()}
         </Link>
       </span>
@@ -32,6 +32,14 @@ const windows = { any: 0, hour: 3600e3, day: 86400e3, week: 7 * 86400e3 };
 const types = ['network', 'group', 'host', 'workload', 'device', 'external'] as const;
 
 function NodesPage() {
+  return (
+    <Sheet>
+      <NodesPageBody />
+    </Sheet>
+  );
+}
+
+function NodesPageBody() {
   const [type, setType] = useState<string>('');
   const [since, setSince] = useState<keyof typeof windows>('day');
   const [archived, setArchived] = useState(false);

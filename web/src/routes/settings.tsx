@@ -4,12 +4,20 @@ import { useState } from 'react';
 import { useAuth } from 'react-oidc-context';
 import { getConfigOptions } from '../api/@tanstack/react-query.gen';
 import { signout } from '../auth';
-import { fmtTime } from '../components/ui';
+import { fmtTime, Sheet } from '../components/ui';
 import { loadPrefs, savePrefs, type Prefs } from '../prefs';
 
 export const Route = createFileRoute('/settings')({ component: SettingsPage });
 
 function SettingsPage() {
+  return (
+    <Sheet narrow>
+      <SettingsPageBody />
+    </Sheet>
+  );
+}
+
+function SettingsPageBody() {
   const { me } = Route.useRouteContext();
   const cfg = useQuery(getConfigOptions());
   const auth = useAuth();

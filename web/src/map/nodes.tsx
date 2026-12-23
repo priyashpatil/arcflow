@@ -9,13 +9,15 @@ import {
   type Node as FlowNode,
   type NodeProps,
 } from '@xyflow/react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, NodeIcon } from '../components/ui';
 import type { Direction } from '../prefs';
-import { edgeLabel, type Route, type XY } from './layout';
+import { portChips, type Route, type XY } from './layout';
 
-export type NodeData = { node: Node; dir: Direction; onOpen?: (n: Node) => void };
+// onToggle opens a node in place or closes it; open says it was opened
+// that way, so it can be closed.
+export type NodeData = { node: Node; dir: Direction; open?: boolean; onToggle?: (n: Node) => void };
 export type EdgeData = { edge: Edge; route?: Route };
 export type MapNode = FlowNode<NodeData>;
 export type MapEdge = FlowEdge<EdgeData>;
@@ -37,20 +39,20 @@ function Handles({ dir }: { dir: Direction }) {
   );
 }
 
-const canOpen = (n: Node) => n.collapsed && n.child_count > 0 && n.type !== 'stub';
+export const canExpand = (n: Node) => n.collapsed && n.child_count > 0 && n.type !== 'stub';
 
-function OpenButton({ data }: { data: NodeData }) {
-  if (!canOpen(data.node) || !data.onOpen) return null;
+function ToggleButton({ data, close }: { data: NodeData; close?: boolean }) {
+  if (!data.onToggle || (close ? !data.open : !canExpand(data.node))) return null;
   return (
     <button
-      className="open nodrag"
-      title={`Open ${data.node.name}`}
+      className="expand nodrag"
+      title={close ? `Close ${data.node.name}` : `Show what is inside ${data.node.name}`}
       onClick={(e) => {
         e.stopPropagation();
-        data.onOpen!(data.node);
+        data.onToggle!(data.node);
       }}
     >
-      <ChevronRight size={16} />
+      {close ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
     </button>
   );
 }
@@ -72,7 +74,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <small>{kind(n)}</small>
       </span>
       <i className="dot" title={n.status} />
-      <OpenButton data={data} />
+      <ToggleButton data={data} />
     </div>
   );
 }
@@ -87,6 +89,7 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
         <b>{n.name}</b>
         <small>{n.type}</small>
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
+        <ToggleButton data={data} close />
       </div>
     </div>
   );
@@ -101,8 +104,9 @@ export function StubNode({ data, selected }: NodeProps<MapNode>) {
   );
 }
 
-// roundedPath draws ELK's orthogonal route with softened corners.
-function roundedPath(pts: XY[], r = 10) {
+// roundedPath draws ELK's orthogonal route with corners rounded as far as
+// the segments allow, so links read as curves.
+function roundedPath(pts: XY[], r = 36) {
   const towards = (a: XY, b: XY, d: number) => {
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     return { x: a.x + ((b.x - a.x) * d) / len, y: a.y + ((b.y - a.y) * d) / len };
@@ -118,8 +122,8 @@ function roundedPath(pts: XY[], r = 10) {
   return `${d} L${last.x},${last.y}`;
 }
 
-// TrafficEdge: color is health, thickness and motion follow traffic; an
-// idle link stays still.
+// TrafficEdge: blue while traffic flows, grey dotted when stale; thickness
+// and motion follow the rate.  An idle link stays still.
 export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps<MapEdge>) {
   const route = data!.route;
   const [bezier, bx, by] = getBezierPath(pos);
@@ -132,7 +136,6 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
   const width = 1.25 + level * 0.9;
   const moving = e.status !== 'stale' && rate >= 1;
   const ports = e.ports ?? [];
-  const label = edgeLabel(e);
   return (
     <>
       <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status}`} style={{ strokeWidth: width }} />
@@ -149,7 +152,12 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
           style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
           title={`${ports.join(', ')}\n${fmtRate(rate)}, ${e.connections} connections`}
         >
-          {label && <span>{label}</span>}
+          {e.name && <span className="name">{e.name}</span>}
+          {portChips(e).map((p) => (
+            <span key={p} className="chip">
+              {p}
+            </span>
+          ))}
           <span className="rate">{fmtRate(rate)}</span>
         </div>
       </EdgeLabelRenderer>

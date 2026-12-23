@@ -13,7 +13,7 @@ import {
   testDatasourceFormMutation,
   testDatasourceMutation,
 } from '../api/@tanstack/react-query.gen';
-import { Empty, ErrorBox, errorText, fmtTime } from '../components/ui';
+import { Empty, ErrorBox, errorText, fmtTime, Sheet } from '../components/ui';
 
 export const Route = createFileRoute('/datasources')({
   beforeLoad: ({ context }) => {
@@ -29,6 +29,14 @@ const invalidateAll = (qc: ReturnType<typeof useQueryClient>) =>
   qc.invalidateQueries({ predicate: (q) => /atasource/.test((q.queryKey[0] as { _id?: string })._id ?? '') });
 
 function DatasourcesPage() {
+  return (
+    <Sheet>
+      <DatasourcesPageBody />
+    </Sheet>
+  );
+}
+
+function DatasourcesPageBody() {
   const { edit } = Route.useSearch();
   const navigate = useNavigate({ from: '/datasources' });
   const list = useQuery({ ...listDatasourcesOptions({ query: { limit: 100 } }), staleTime: 0 });
@@ -41,7 +49,7 @@ function DatasourcesPage() {
           <h1>Datasources</h1>
           <p>The Prometheus or VictoriaMetrics servers ArcFlow reads the topology from.</p>
         </div>
-        <button className="btn primary" onClick={() => navigate({ search: { edit: 'new' } })}>
+        <button className="btn primary" onClick={() => navigate({ search: (s) => ({ ...s, edit: 'new' }) })}>
           <Plus size={15} /> Add datasource
         </button>
       </header>
@@ -52,18 +60,18 @@ function DatasourcesPage() {
       ) : (
         <div className="cards">
           {items.map((d) => (
-            <DatasourceCard key={d.id} ds={d} onEdit={() => navigate({ search: { edit: d.id } })} />
+            <DatasourceCard key={d.id} ds={d} onEdit={() => navigate({ search: (s) => ({ ...s, edit: d.id }) })} />
           ))}
         </div>
       )}
       {(edit === 'new' || editing) && (
-        <div className="drawer-backdrop" onClick={() => navigate({ search: {} })}>
+        <div className="drawer-backdrop" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })}>
           <aside className="drawer" onClick={(e) => e.stopPropagation()}>
-            <button className="close" onClick={() => navigate({ search: {} })} title="Close">
+            <button className="close" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} title="Close">
               <X size={18} />
             </button>
             <h2>{editing ? `Edit ${editing.name}` : 'Add datasource'}</h2>
-            <DatasourceEditor key={edit} ds={editing} onDone={() => navigate({ search: {} })} />
+            <DatasourceEditor key={edit} ds={editing} onDone={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} />
           </aside>
         </div>
       )}

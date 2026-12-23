@@ -11,6 +11,8 @@ export const accessToken = () => token;
 export const signinAgain = () => reauth();
 export const signout = () => logout();
 
+// The server reads list parameters as one comma-separated value.
+client.setConfig({ querySerializer: { array: { explode: false, style: 'form' } } });
 client.interceptors.request.use((req) => {
   if (token) req.headers.set('Authorization', `Bearer ${token}`);
   return req;

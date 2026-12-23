@@ -1,5 +1,6 @@
-import { Box, Cloud, Database, Globe, Layers, Network, Router, Server, Share2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useNavigate } from '@tanstack/react-router';
+import { Box, Cloud, Database, Globe, Layers, Network, Router, Server, Share2, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { SparkPoint } from '../api';
 
 export type Health = 'healthy' | 'degraded' | 'down' | 'stale';
@@ -17,6 +18,59 @@ export function errorText(err: unknown): string {
 
 export function ErrorBox({ error }: { error: unknown }) {
   return <div className="error">{errorText(error)}</div>;
+}
+
+// Sheet shows a page over the live map; closing it returns to the map as it
+// was, since the map's settings live in the root's search.
+export function Sheet({ children, narrow }: { children: ReactNode; narrow?: boolean }) {
+  const navigate = useNavigate();
+  const close = () => navigate({ to: '/', search: (s) => s });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('.drawer') && close();
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  });
+  return (
+    <div className="sheet-backdrop" onClick={close}>
+      <aside className={`sheet ${narrow ? 'narrow' : ''}`} onClick={(e) => e.stopPropagation()}>
+        <button className="close" onClick={close} title="Back to the map">
+          <X size={18} />
+        </button>
+        {children}
+      </aside>
+    </div>
+  );
+}
+
+// Menu is a button with a dropdown that closes on an outside click or Escape.
+export function Menu(props: {
+  title: string;
+  button: ReactNode;
+  buttonClass: string;
+  menuClass?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => !ref.current?.contains(e.target as Element) && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    addEventListener('pointerdown', down);
+    addEventListener('keydown', key);
+    return () => {
+      removeEventListener('pointerdown', down);
+      removeEventListener('keydown', key);
+    };
+  }, [open]);
+  return (
+    <div className="menu-anchor" ref={ref}>
+      <button className={props.buttonClass} title={props.title} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {props.button}
+      </button>
+      {open && <div className={`menu ${props.menuClass ?? ''}`}>{props.children(() => setOpen(false))}</div>}
+    </div>
+  );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
