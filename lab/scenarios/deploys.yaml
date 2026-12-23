@@ -1,6 +1,7 @@
 # Hosts named with a long shared prefix, containers named by a deploy tool
 # as <service>-<role>-<git sha>, many systemd units with similar names, and
-# an app host that starts reporting a few minutes after the rest.
+# an app host that starts reporting a few minutes after the rest. A metrics
+# host scrapes exporters on every host, so many links cross between hosts.
 network: deploys
 
 hosts:
@@ -39,21 +40,29 @@ hosts:
     workloads:
       - { key: systemd/northwind-metrics-1/victoriametrics.service, kind: systemd, name: victoriametrics.service, listen: [tcp/8428] }
       - { key: systemd/northwind-metrics-1/vmalert.service, kind: systemd, name: vmalert.service, listen: [tcp/8880] }
+      - { key: systemd/northwind-metrics-1/node_exporter.service, kind: systemd, name: node_exporter.service, listen: [tcp/9100] }
+      - { key: systemd/northwind-metrics-1/arcflow-exporter.service, kind: systemd, name: arcflow-exporter.service, listen: [tcp/9101] }
 
   - name: northwind-gateway-1
     address: 10.20.0.41
     workloads:
       - { key: systemd/northwind-gateway-1/haproxy.service, kind: systemd, name: haproxy.service, listen: [tcp/443] }
+      - { key: systemd/northwind-gateway-1/node_exporter.service, kind: systemd, name: node_exporter.service, listen: [tcp/9100] }
+      - { key: systemd/northwind-gateway-1/arcflow-exporter.service, kind: systemd, name: arcflow-exporter.service, listen: [tcp/9101] }
 
   - name: northwind-arcflow-1
     address: 10.20.0.51
     workloads:
       - { key: systemd/northwind-arcflow-1/arcflow.service, kind: systemd, name: arcflow.service, listen: [tcp/8000] }
+      - { key: systemd/northwind-arcflow-1/node_exporter.service, kind: systemd, name: node_exporter.service, listen: [tcp/9100] }
+      - { key: systemd/northwind-arcflow-1/arcflow-exporter.service, kind: systemd, name: arcflow-exporter.service, listen: [tcp/9101] }
 
   - name: northwind-sites-1
     address: 10.20.0.61
     workloads:
       - { key: systemd/northwind-sites-1/nginx.service, kind: systemd, name: nginx.service, listen: [tcp/80] }
+      - { key: systemd/northwind-sites-1/node_exporter.service, kind: systemd, name: node_exporter.service, listen: [tcp/9100] }
+      - { key: systemd/northwind-sites-1/arcflow-exporter.service, kind: systemd, name: arcflow-exporter.service, listen: [tcp/9101] }
 
 connections:
   - { from: public, to: "northwind-gateway-1:443", connections: 30, sent_bps: 40000, received_bps: 300000 }
@@ -73,3 +82,16 @@ connections:
   - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-postgres-2:9100", connections: 1, sent_bps: 200, received_bps: 6000 }
   - { from: northwind-app-1/systemd/northwind-app-1/systemd-journal-upload.service, to: "northwind-metrics-1:8428", connections: 1, sent_bps: 3000, received_bps: 100 }
   - { from: northwind-postgres-2/systemd/northwind-postgres-2/systemd-journal-upload.service, to: "northwind-metrics-1:8428", connections: 1, sent_bps: 3000, received_bps: 100 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-gateway-1:9100", connections: 1, sent_bps: 200, received_bps: 6000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-arcflow-1:9100", connections: 1, sent_bps: 200, received_bps: 6000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-sites-1:9100", connections: 1, sent_bps: 200, received_bps: 6000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-metrics-1:9100", connections: 1, sent_bps: 200, received_bps: 6000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-app-1:9101", connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-postgres-2:9101", connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-gateway-1:9101", connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-arcflow-1:9101", connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-sites-1:9101", connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/victoriametrics.service, to: "northwind-metrics-1:9101", connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: northwind-metrics-1/systemd/northwind-metrics-1/vmalert.service, to: "northwind-metrics-1:8428", connections: 1, sent_bps: 500, received_bps: 4000 }
+  - { from: northwind-arcflow-1/systemd/northwind-arcflow-1/arcflow.service, to: "northwind-metrics-1:8428", connections: 2, sent_bps: 1000, received_bps: 20000 }
+  - { from: northwind-app-1/container/northwind-app-1/shop-worker-0a1b2c3d4e5f60718293a4b5c6d7e8f901234567, to: "northwind-sites-1:80", connections: 1, sent_bps: 300, received_bps: 900 }
