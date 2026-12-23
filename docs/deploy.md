@@ -149,7 +149,8 @@ curl -fsS https://auth.example.com/.well-known/openid-configuration | head -c 20
 
 5. Point your reverse proxy at `127.0.0.1:8080`. On nginx, add
    `proxy_buffering off;` so the live map's event stream is not held back;
-   Caddy and Traefik need nothing extra.
+   Caddy and Traefik need nothing extra. Set `ARCFLOW_TRUSTED_PROXIES` to
+   the proxy's address so the audit log records clients, not the proxy.
 
 Check: the container is healthy and answers.
 
@@ -201,6 +202,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_OPENBAO_MOUNT`        | `transit`            | Transit mount           |
 | `ARCFLOW_OPENBAO_KEY`          | none                 | Transit key name        |
 | `ARCFLOW_LISTEN`               | `:8080`              | listen address          |
+| `ARCFLOW_TRUSTED_PROXIES`      | none                 | proxies, IPs or CIDRs   |
 | `ARCFLOW_STRUCTURE_INTERVAL`   | `2m`                 | discovery poll, min 10s |
 | `ARCFLOW_ARCHIVE_AFTER`        | `24h`                | hide what went unseen   |
 | `ARCFLOW_RETENTION`            | `2160h`              | delete archived rows    |

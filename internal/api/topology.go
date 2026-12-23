@@ -126,7 +126,7 @@ func (s *Server) datasourceErr(err error) error {
 
 func (s *Server) registerTopology() {
 	huma.Register(s.api, op(http.MethodGet, "/topology", "getTopology", auth.Viewer,
-		"The map under a node", 400, 404, 502, 503),
+		"The map under a node", 400, 404, 429, 502, 503),
 		func(ctx context.Context, in *topologyInput) (*topologyOutput, error) {
 			req, err := s.request(in.TopologyQuery)
 			if err != nil {
@@ -137,6 +137,11 @@ func (s *Server) registerTopology() {
 				return nil, huma.Error400BadRequest("at must not be in the future")
 			}
 			if !in.At.IsZero() {
+				release, err := s.querySlot()
+				if err != nil {
+					return nil, err
+				}
+				defer release()
 				if st, err = s.polls.At(ctx, in.At); err != nil {
 					return nil, s.datasourceErr(err)
 				}
@@ -232,7 +237,7 @@ func (s *Server) registerTopology() {
 		})
 
 	huma.Register(s.api, op(http.MethodGet, "/topology/frames", "getTopologyFrames", auth.Viewer,
-		"Past snapshots over a window", 400, 404, 422, 502, 503),
+		"Past snapshots over a window", 400, 404, 422, 429, 502, 503),
 		func(ctx context.Context, in *framesInput) (*struct{ Body Frames }, error) {
 			req, err := s.request(in.TopologyQuery)
 			if err != nil {
@@ -249,6 +254,11 @@ func (s *Server) registerTopology() {
 			if int(to.Sub(from)/step)+1 > MaxFrames {
 				return nil, huma.Error422UnprocessableEntity("more than 300 frames; ask for a smaller window or a larger step")
 			}
+			release, err := s.querySlot()
+			if err != nil {
+				return nil, err
+			}
+			defer release()
 			g, healths, err := s.polls.Frames(ctx, from, to, step)
 			if errors.Is(err, poll.ErrTooLarge) {
 				return nil, huma.Error422UnprocessableEntity("too many series for this window; ask for a smaller window or a deeper parent")

@@ -13,7 +13,19 @@ func TestIconOrigins(t *testing.T) {
 	if got, _ := origins("/icons", nil); len(got) != 0 {
 		t.Errorf("a same-server icon base added %v", got)
 	}
-	if _, err := origins("", []string{"https://icons.example.com/svg"}); err == nil {
-		t.Error("an origin with a path was accepted")
+	for _, bad := range []string{"https://icons.example.com/svg", "https://*.example.com"} {
+		if _, err := origins("", []string{bad}); err == nil {
+			t.Errorf("origin %q was accepted", bad)
+		}
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	got, err := prefixes([]string{"10.0.0.5", "172.16.0.0/12", "fd00::1"})
+	if err != nil || len(got) != 3 || got[0].String() != "10.0.0.5/32" || got[2].String() != "fd00::1/128" {
+		t.Errorf("prefixes = %v, %v", got, err)
+	}
+	if _, err := prefixes([]string{"proxy.internal"}); err == nil {
+		t.Error("a host name was accepted")
 	}
 }

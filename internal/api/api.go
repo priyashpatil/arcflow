@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -38,6 +39,7 @@ type Config struct {
 	IconBase         string
 	IconOrigins      []string // where an icon override may point: origins, or "https:" for any
 	DefaultDirection string
+	TrustedProxies   []netip.Prefix // whose X-Forwarded-For names the client
 }
 
 // Server holds the API's dependencies.
@@ -50,6 +52,22 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	api     huma.API
+	// queries holds a slot per running replay or sparkline, which query the
+	// metrics databases on a request's behalf.
+	queries chan struct{}
+}
+
+// maxQueries is how many replays and sparklines run at once.
+const maxQueries = 4
+
+// querySlot takes a query slot, or answers 429 when all are taken.
+func (s *Server) querySlot() (release func(), err error) {
+	select {
+	case s.queries <- struct{}{}:
+		return func() { <-s.queries }, nil
+	default:
+		return nil, huma.Error429TooManyRequests("too many past views loading; try again shortly")
+	}
 }
 
 // New registers every route on mux and returns the handler to serve, which
@@ -84,7 +102,8 @@ func newServer(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec 
 	hc.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearer": {Type: "http", Scheme: "bearer", BearerFormat: "JWT"},
 	}
-	s := &Server{pool: pool, q: db.New(pool), polls: polls, secrets: sec, auth: v, cfg: cfg, log: log}
+	s := &Server{pool: pool, q: db.New(pool), polls: polls, secrets: sec, auth: v, cfg: cfg, log: log,
+		queries: make(chan struct{}, maxQueries)}
 	s.api = humago.New(mux, hc)
 	s.api.UseMiddleware(s.authenticate)
 
@@ -178,16 +197,35 @@ func (s *Server) authenticate(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	ctx = huma.WithValue(ctx, principalKey{}, p)
-	ctx = huma.WithValue(ctx, remoteKey{}, remoteIP(ctx))
+	ctx = huma.WithValue(ctx, remoteKey{}, s.remoteIP(ctx.RemoteAddr(), ctx.Header("X-Forwarded-For")))
 	next(ctx)
 }
 
 type remoteKey struct{}
 
-func remoteIP(ctx huma.Context) string {
-	host, _, err := net.SplitHostPort(ctx.RemoteAddr())
+// remoteIP is the client's address: the peer's, or, when the peer is a
+// trusted proxy, the rightmost X-Forwarded-For hop that is not one.
+func (s *Server) remoteIP(remoteAddr, forwarded string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		return ""
+	}
+	trusted := func(v string) bool {
+		a, err := netip.ParseAddr(strings.TrimSpace(v))
+		return err == nil && slices.ContainsFunc(s.cfg.TrustedProxies, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
+	}
+	if !trusted(host) || forwarded == "" {
+		return host
+	}
+	hops := strings.Split(forwarded, ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := strings.TrimSpace(hops[i])
+		if !trusted(hop) {
+			if _, err := netip.ParseAddr(hop); err != nil {
+				return host
+			}
+			return hop
+		}
 	}
 	return host
 }

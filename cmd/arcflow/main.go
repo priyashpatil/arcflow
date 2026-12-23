@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -134,7 +135,8 @@ func origins(iconBase string, extra []string) ([]string, error) {
 		u, err := url.Parse(o)
 		switch {
 		case o == "https:":
-		case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "":
+		case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Contains(u.Host, "*") ||
+			strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "":
 			return nil, fmt.Errorf("ARCFLOW_ICON_ORIGINS %q: want an origin such as https://icons.example.com, or https:", o)
 		default:
 			o = strings.ToLower(u.Scheme + "://" + u.Host)
@@ -142,6 +144,22 @@ func origins(iconBase string, extra []string) ([]string, error) {
 		if !slices.Contains(out, o) {
 			out = append(out, o)
 		}
+	}
+	return out, nil
+}
+
+// prefixes parses ARCFLOW_TRUSTED_PROXIES: addresses or CIDR prefixes.
+func prefixes(v []string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, s := range v {
+		p, err := netip.ParsePrefix(s)
+		if a, aerr := netip.ParseAddr(s); aerr == nil {
+			p, err = a.Prefix(a.BitLen())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ARCFLOW_TRUSTED_PROXIES %q: want an address or a CIDR prefix", s)
+		}
+		out = append(out, p.Masked())
 	}
 	return out, nil
 }
@@ -233,6 +251,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	proxies, err := prefixes(list(os.Getenv("ARCFLOW_TRUSTED_PROXIES")))
+	if err != nil {
+		return err
+	}
 	dsFile := os.Getenv("ARCFLOW_DATASOURCES_FILE")
 	var provisioned []provision.Datasource
 	if dsFile != "" {
@@ -304,6 +326,7 @@ func run(log *slog.Logger) error {
 		IconBase:         iconBase,
 		IconOrigins:      iconOrigins,
 		DefaultDirection: direction,
+		TrustedProxies:   proxies,
 	}, log)
 	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER"), iconOrigins))
 
