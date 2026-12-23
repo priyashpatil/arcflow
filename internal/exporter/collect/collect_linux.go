@@ -26,6 +26,10 @@ func Sample(procRoot string, c Collectors, errs func(collector string, err error
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read host network namespace: %w", err)
 	}
+	ownIno, err := nsInode("/proc/self/ns/net")
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("read own network namespace: %w", err)
+	}
 	pids, err := pidDirs(procRoot)
 	if err != nil {
 		return Snapshot{}, err
@@ -36,11 +40,11 @@ func Sample(procRoot string, c Collectors, errs func(collector string, err error
 	for _, pid := range pids {
 		path := filepath.Join(procRoot, strconv.Itoa(pid), "ns/net")
 		ino, err := nsInode(path)
-		if err != nil || seen[ino] {
-			continue // the process exited, or the namespace is done
+		if err != nil || seen[ino] || (c.OwnNamespaceOnly && ino != ownIno) {
+			continue // the process exited, the namespace is done, or it is out of reach
 		}
 		seen[ino] = true
-		ns, err := readNamespace(path, c, errs)
+		ns, err := readNamespace(path, ino == ownIno, c, errs)
 		if err != nil {
 			errs(TCP, fmt.Errorf("namespace %d of pid %d: %w", ino, pid, err))
 			continue
@@ -54,13 +58,18 @@ func Sample(procRoot string, c Collectors, errs func(collector string, err error
 	return snap, nil
 }
 
-func readNamespace(path string, c Collectors, errs func(string, error)) (Namespace, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return Namespace{}, err
+// readNamespace reads the namespace at path. Its own namespace is read
+// without entering it, which needs no capability.
+func readNamespace(path string, own bool, c Collectors, errs func(string, error)) (Namespace, error) {
+	nsh := netns.None()
+	if !own {
+		f, err := os.Open(path)
+		if err != nil {
+			return Namespace{}, err
+		}
+		defer f.Close()
+		nsh = netns.NsHandle(f.Fd())
 	}
-	defer f.Close()
-	nsh := netns.NsHandle(f.Fd())
 	h, err := netlink.NewHandleAt(nsh, unix.NETLINK_ROUTE, unix.NETLINK_INET_DIAG)
 	if err != nil {
 		return Namespace{}, err

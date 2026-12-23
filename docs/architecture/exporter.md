@@ -73,7 +73,8 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
   contract change.
 - Needs only `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`, and
   `CAP_NET_ADMIN`, never root, plus optional read access to the container
-  runtime. A collector needing more updates `missingCaps` and
-  `docs/exporter.md`.
+  runtime; its own namespace is read without entering it, so it works
+  without `CAP_SYS_ADMIN`. A collector needing more updates `missingCaps`
+  and `docs/exporter.md`.
 - On Kubernetes, the pod and Service watch is the exporter's only API-server
   load; it uses shared informers, and the lab measures it at fleet size.

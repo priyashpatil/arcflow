@@ -18,6 +18,10 @@ const (
 type Collectors struct {
 	TCP, UDP, Unix bool
 	Conntrack      bool // UDP flows; needs UDP
+	// OwnNamespaceOnly skips every network namespace but the exporter's
+	// own, which it reads without entering; entering others needs
+	// CAP_SYS_ADMIN.
+	OwnNamespaceOnly bool
 }
 
 // Collector names for errors and health counters.

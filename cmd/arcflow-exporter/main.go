@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/priyashpatil/arcflow/internal/exporter/filter"
 	"github.com/priyashpatil/arcflow/internal/exporter/registry"
 	"github.com/priyashpatil/arcflow/internal/exporter/workload"
+	"github.com/prometheus/exporter-toolkit/web"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,6 +29,7 @@ func main() {
 	hostname, _ := os.Hostname()
 	var (
 		listen      = flag.String("web.listen-address", ":9810", "address to serve /metrics on")
+		webConfig   = flag.String("web.config.file", "", "TLS and basic auth configuration file, in the Prometheus exporter web config format")
 		host        = flag.String("host", hostname, "the host label")
 		network     = flag.String("network", "default", "the network label")
 		procRoot    = flag.String("path.procfs", "/proc", "procfs mount point")
@@ -65,8 +68,11 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	if missing := missingCaps(); len(missing) > 0 {
-		slog.Warn("Missing capabilities; other namespaces and socket owners are missed", "missing", strings.Join(missing, ","))
+	missing := missingCaps()
+	collectors.OwnNamespaceOnly = slices.Contains(missing, "CAP_SYS_ADMIN")
+	if len(missing) > 0 {
+		slog.Warn("Missing capabilities; some namespaces, socket owners, or UDP flows are missed",
+			"missing", strings.Join(missing, ","), "own_namespace_only", collectors.OwnNamespaceOnly)
 	}
 	if _, err := os.Stat(*docker); *docker != "" && err != nil {
 		slog.Warn("Docker socket unavailable; containers are named as processes until it appears", "socket", *docker, "err", err)
@@ -104,8 +110,9 @@ func main() {
 		reg.WriteTo(w)
 	})
 	slog.Info("Serving metrics", "address", *listen, "host", *host, "network", *network, "version", version)
-	srv := &http.Server{Addr: *listen, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second}
-	if err := srv.ListenAndServe(); err != nil {
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second}
+	addrs := []string{*listen}
+	if err := web.ListenAndServe(srv, &web.FlagConfig{WebListenAddresses: &addrs, WebConfigFile: webConfig}, slog.Default()); err != nil {
 		slog.Error("Server stopped", "err", err)
 		os.Exit(1)
 	}

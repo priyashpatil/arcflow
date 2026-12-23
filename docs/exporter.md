@@ -11,7 +11,9 @@ works is in [architecture/exporter.md](architecture/exporter.md).
 - Four capabilities, which root has: `CAP_SYS_ADMIN` to enter network
   namespaces, `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` to find which
   process owns each socket, and `CAP_NET_ADMIN` for conntrack's UDP flows.
-  Both setups below give it only these, not root.
+  Both setups below give it only these, not root. Without `CAP_SYS_ADMIN`
+  it reads only its own namespace, the host's when it runs as the unit or
+  with `--network host`, and skips containers that have their own.
 - A private address on the host that your metrics server can reach on port
   `9810`. The metrics are plain, unauthenticated HTTP and describe the
   host's network, so bind them there, not to every interface.
@@ -20,7 +22,14 @@ works is in [architecture/exporter.md](architecture/exporter.md).
 
 ## Run it with Docker
 
-1. Start the container on the host, with the host's private address in
+1. Optionally, check that the image was built by ArcFlow's release
+   workflow, with the GitHub CLI:
+
+   ```sh
+   gh attestation verify oci://ghcr.io/priyashpatil/arcflow-exporter:0.1 --repo priyashpatil/arcflow
+   ```
+
+2. Start the container on the host, with the host's private address in
    place of `10.0.0.5`:
 
    ```sh
@@ -50,15 +59,18 @@ docker logs arcflow-exporter 2>&1 | grep -c 'Missing capabilities'
 
 1. Download a release's binary for the host and check it against the
    release's checksums; pick the version from the
-   [releases](https://github.com/priyashpatil/arcflow/releases):
+   [releases](https://github.com/priyashpatil/arcflow/releases). The
+   `gh attestation verify` line, which needs the GitHub CLI, also proves
+   ArcFlow's release workflow built it:
 
    ```sh
-   VERSION=v0.1.1
+   VERSION=v0.1.2
    case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
    URL=https://github.com/priyashpatil/arcflow/releases/download/$VERSION
    curl -fsSLO "$URL/arcflow-exporter-linux-$ARCH"
    curl -fsSLO "$URL/SHA256SUMS"
    sha256sum --check --ignore-missing SHA256SUMS
+   gh attestation verify "arcflow-exporter-linux-$ARCH" --repo priyashpatil/arcflow
    sudo install -m 755 "arcflow-exporter-linux-$ARCH" /usr/local/bin/arcflow-exporter
    ```
 
@@ -142,6 +154,38 @@ Labels your service discovery adds, such as `site` or `env`, show on the
 host in ArcFlow. A target without an exporter, such as an SNMP device,
 shows as a device when a host connects to its address.
 
+## Serve the metrics over TLS with a password
+
+1. Put the host's certificate and key in `/etc/arcflow-exporter` as
+   `tls.crt` and `tls.key`, and save this beside them as `web.yml`, with a
+   bcrypt hash of the password from
+   `htpasswd -nbBC 10 "" '<password>' | cut -d: -f2`:
+
+   ```yaml
+   tls_server_config:
+     cert_file: tls.crt
+     key_file: tls.key
+   basic_auth_users:
+     prometheus: <bcrypt hash>
+   ```
+
+2. Add `--web.config.file=/etc/arcflow-exporter/web.yml` to the
+   container's or the unit's arguments; the container also needs
+   `-v /etc/arcflow-exporter:/etc/arcflow-exporter:ro`. The files can stay
+   readable by root only: `CAP_DAC_READ_SEARCH` lets the exporter read them.
+3. In the scrape job, add `scheme: https`, `tls_config` with your CA's
+   `ca_file`, and `basic_auth` with the user and password.
+
+Check: the metrics refuse a request without the password.
+
+```sh
+curl -sk -o /dev/null -w '%{http_code}\n' https://10.0.0.5:9810/metrics
+```
+
+It prints `401`. The file's format is the
+[Prometheus web configuration](https://prometheus.io/docs/prometheus/latest/configuration/https/);
+the exporter rereads it on each request.
+
 ## Choose what it publishes
 
 The exporter reads every network namespace on the host, so a container
@@ -169,6 +213,7 @@ Workload keys, which the workload filters match, are listed in the
 | `--network`                     | `default`          | network the host is in   |
 | `--host`                        | hostname           | host name on the map     |
 | `--web.listen-address`          | `:9810`            | metrics address          |
+| `--web.config.file`             | none               | TLS and basic auth       |
 | `--docker.socket`               | Docker's socket    | empty: no container names|
 | `--path.procfs`                 | `/proc`            | procfs mount             |
 | `--sample.interval`             | `5s`               | how often to read        |
