@@ -53,7 +53,7 @@ Every provider needs the same four things, which become ArcFlow's settings:
 
 1. In your realm, create a client `arcflow` with **Client authentication**
    off and **Standard flow** on. Set **Valid redirect URIs** and **Valid post
-   logout redirect URIs** to `https://arcflow.example.com/*` and **Web
+   logout redirect URIs** to `https://arcflow.example.com/` and **Web
    origins** to `https://arcflow.example.com`.
 2. In the client's **Advanced** tab, set **Proof Key for Code Exchange Code
    Challenge Method** to `S256`.
