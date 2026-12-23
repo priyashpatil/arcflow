@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -72,6 +73,7 @@ type runner struct {
 	mu     sync.Mutex
 	client *promql.Client // nil until its settings load
 	links  []store.Link
+	series map[uuid.UUID][]store.Link // edge -> the links last resolved for it
 	snap   *live.Snapshot
 	seen   map[string]time.Time // host key -> last live poll that reported it
 	status Status
@@ -142,7 +144,7 @@ func (m *Manager) Sync(ctx context.Context) error {
 		if running {
 			continue
 		}
-		r := &runner{ds: ds, done: make(chan struct{}), seen: map[string]time.Time{}}
+		r := &runner{ds: ds, done: make(chan struct{}), seen: map[string]time.Time{}, series: map[uuid.UUID][]store.Link{}}
 		rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		r.stop = cancel
 		go m.run(rctx, r)
@@ -282,6 +284,29 @@ func (m *Manager) structure(ctx context.Context, r *runner) {
 	if err := m.Reload(ctx); err != nil && ctx.Err() == nil {
 		m.log.Error("load topology", "err", err)
 	}
+	m.mu.Lock()
+	g := m.graph
+	m.mu.Unlock()
+	r.mu.Lock()
+	r.keep(links, g)
+	r.mu.Unlock()
+}
+
+// keep records each edge's newest links and forgets edges that left the
+// graph. A link's series resolve only while the host that counts it
+// reports, so an edge whose counting host went quiet keeps the links last
+// resolved for it, and its traffic history stays visible.
+func (r *runner) keep(links []store.Link, g *view.Graph) {
+	fresh := map[uuid.UUID][]store.Link{}
+	for _, l := range links {
+		fresh[l.EdgeID] = append(fresh[l.EdgeID], l)
+	}
+	for id := range r.series {
+		if g == nil || g.EdgeByID[id] == nil {
+			delete(r.series, id)
+		}
+	}
+	maps.Copy(r.series, fresh)
 }
 
 func (m *Manager) live(ctx context.Context, r *runner, interval time.Duration) {
@@ -415,18 +440,15 @@ func (m *Manager) Alert(id string) (live.Alert, *promql.Client, bool) {
 	return live.Alert{}, nil, false
 }
 
-// LinksOf returns the current connection series that carry an edge.
+// LinksOf returns the connection series that carry an edge, as last
+// resolved.
 func (m *Manager) LinksOf(edge uuid.UUID) []store.Link {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []store.Link
 	for _, r := range m.runners {
 		r.mu.Lock()
-		for _, l := range r.links {
-			if l.EdgeID == edge {
-				out = append(out, l)
-			}
-		}
+		out = append(out, r.series[edge]...)
 		r.mu.Unlock()
 	}
 	return out
