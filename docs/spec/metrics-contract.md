@@ -1,0 +1,208 @@
+# Exporter metric contract, v1alpha1
+
+The metrics `arcflow-exporter` publishes and the ArcFlow server decodes. The
+user's Prometheus or VictoriaMetrics scrapes them; ArcFlow reads them through
+PromQL. Any change to a name, label, or meaning is a contract change.
+
+The exporter reports facts about its own host, resolving peers to workload
+keys where it can. The server links hosts: an outbound connection's peer
+becomes the node that owns that address and port; see
+[database.md](database.md).
+
+## Metrics
+
+Every series also carries `host` and `network`; they are left out below.
+
+```text
+# exporter
+arcflow_exporter_info{contract, version, mode}                       1
+arcflow_exporter_series                                              gauge
+arcflow_exporter_collect_errors_total{collector}                     counter
+arcflow_exporter_truncated_total{collector}                          counter
+arcflow_exporter_filtered_total{collector}                           counter
+
+# host and workloads
+arcflow_host_address{interface, address, scope}                      1
+arcflow_workload_info{workload, kind, group, role, name, image}      1
+
+# TCP and UDP
+arcflow_listener{workload, proto, address, port, netns}              1
+arcflow_connections{workload, proto, direction, peer, peer_host,
+                    port}                                            gauge
+arcflow_connection_bytes_total{workload, proto, direction, peer,
+                               peer_host, port, flow}                counter
+arcflow_port_mapping{proto, host_address, host_port, workload,
+                     container_port}                                 1
+
+# Unix sockets (both ends on this host)
+arcflow_unix_listener{workload, path}                                1
+arcflow_unix_connections{workload, peer, path}                       gauge
+
+# L7 requests, eBPF mode only; defined now, emitted later
+arcflow_requests_total{workload, direction, peer, port, protocol,
+                       status_class}                                 counter
+arcflow_request_duration_seconds{workload, direction, peer, port,
+                                 protocol}                           histogram
+```
+
+`1` marks info-style gauges whose value is always 1. `network` is constant
+per exporter, so carrying it everywhere adds no series.
+
+| Metric                    | Lowest mode |
+|---------------------------|-------------|
+| everything above but L7   | standard    |
+| requests, durations       | ebpf        |
+
+## Labels
+
+- **host**: the exporter's host name, from its flag or the hostname.
+- **network**: scopes keys and links; set by `--network`, defaulting to the
+  Kubernetes cluster name, else `default`. Give each environment its own.
+- **contract**: `v1alpha1`. Metric names carry no version.
+- **mode**: `standard` (root or capabilities plus read-only container runtime
+  access; reads every network namespace, names workloads, reads conntrack) or
+  `ebpf`. An unprivileged mode is not part of v1alpha1: without privileges
+  sockets cannot be tied to the processes that own them.
+- **scope**: `host` for loopback and Docker bridge addresses, which never
+  link across hosts; `network` for addresses other hosts can reach.
+- **workload**: the workload key; see below.
+- **kind**: how the workload was identified: `compose`, `k8s`, `container`,
+  `systemd`, `process`.
+- **group**: the application the workload belongs to: the
+  `app.kubernetes.io/part-of` label on the pod or container, else the Compose
+  project, else the Kubernetes namespace, else empty.
+- **role**: the workload's part in that application, such as `database` or
+  `frontend`: the `app.kubernetes.io/component` label, else empty.
+- **image**: the image of the oldest running instance, so it does not flip
+  during a rolling deploy.
+- **netns**: `host` when the listener is in the host's network namespace,
+  `private` when it is in a container's or pod's own. Only `host` listeners
+  are reachable on the host's addresses.
+- **proto**: `tcp` or `udp`.
+- **direction**: `inbound` or `outbound`.
+- **port**: always the listening side's port: the local port for a listener
+  or an inbound connection, the peer's port for an outbound one.
+- **peer**: the other end, in one of three forms:
+  - a workload key, when the exporter can resolve it: any address on this
+    host, loopback included, resolves to the local listener's workload;
+    Kubernetes pod and Service IPs resolve through a read-only watch of pods
+    and Services; Unix peers always resolve.
+  - a private IP address.
+  - `public`, for any address outside private ranges, inbound or outbound.
+    `--peer.public-addresses` keeps outbound public addresses instead.
+- **peer_host**: the host a workload-key peer runs on, when the exporter
+  knows it (Kubernetes `nodeName`, this host); empty otherwise.
+- **flow**: `sent` or `received`.
+- **protocol**: L7 protocol, such as `http`, `grpc`, `postgres`, `redis`.
+- **status_class**: `1xx` to `5xx` for HTTP and gRPC; `ok` or `error` for
+  others.
+- **collector**: the exporter component a health counter is about.
+
+## Labels Prometheus adds
+
+The scrape adds `job` and `instance`, plus whatever the user's
+service-discovery relabeling copies from EC2, Azure, GCE, Hetzner, Consul,
+Nomad, `file_sd`, or static configs, such as `site`, `env`, or `rack`. The
+server stores them as host attributes; the exporter never sets them.
+
+Targets without an exporter still count: an `up{job, instance}` target whose
+address an unresolved peer connects to becomes a device instead of an
+anonymous external.
+
+## Publishing filters
+
+Flags on the exporter decide what it may publish, in the style of
+`node_exporter`. A filtered socket, address, or workload is dropped before
+aggregation: it appears in no metric, label, or log, and only its count shows
+in `arcflow_exporter_filtered_total`.
+
+```text
+--collector.<name> / --no-collector.<name>   tcp, udp, unix, conntrack,
+                                             workloads, ebpf
+--network=<name>                             the network label
+--peer.public-addresses                      keep outbound public IPs
+--filter.address-include=<cidr>,...          local and peer addresses
+--filter.address-exclude=<cidr>,...
+--filter.interface-include=<regex>
+--filter.interface-exclude=<regex>
+--filter.workload-include=<regex>            matched against the workload
+--filter.workload-exclude=<regex>            key, so k8s/<namespace>/ works
+                                             as a namespace filter
+--filter.port-exclude=<port|range>,...       listening port; default 53
+```
+
+- An empty include means everything; an exclude always wins.
+- DNS (port 53) is excluded by default, because every workload talks to the
+  resolver; `--filter.port-exclude=` with no value shows it.
+- A connection is dropped when either end is filtered, so an excluded network
+  shows up nowhere, not even as a peer.
+- Filters apply before the series caps, so filtered data never counts
+  against them.
+
+## Workload keys
+
+```text
+compose/<project>/<service>              fleet-wide within a network
+k8s/<namespace>/<owner-kind>/<owner>     fleet-wide within a network
+container/<host>/<name>                  per host
+systemd/<host>/<unit>                    per host
+process/<host>/<executable>              per host
+```
+
+A fleet-wide key seen on several hosts is one workload with several
+instances, so unrelated hosts running the same Compose project and service
+name also merge into one. Keys stay stable across restarts, redeploys, and
+scaling.
+
+## Sources
+
+- TCP sockets and byte counters: kernel socket tables and `tcp_info`, read in
+  every network namespace.
+- UDP flows: conntrack. Byte counts need conntrack accounting
+  (`nf_conntrack_acct`); without it, UDP links show flows only.
+- Address translation (Docker published ports, Kubernetes Service IPs):
+  conntrack and the container runtime; `peer` is the real destination when
+  known. A port mapping replaces the `docker-proxy` listener on that port.
+- Unix sockets: the kernel's peer information; no byte counters exist, so
+  these links show connection counts only.
+- L7: eBPF, later.
+
+## Collection
+
+- A background sampler reads sockets and conntrack every 5 s and adds closed
+  connections' final byte counts to in-memory counters; a scrape only reads
+  them. Connections shorter than 5 s are seen only through conntrack.
+- Counters never reset while the exporter runs, so several scrapers read the
+  same values.
+
+## Cardinality rules
+
+- Labels hold stable values only: never pod IPs, container IDs, PIDs,
+  ephemeral ports, or public addresses (unless `--peer.public-addresses`).
+- Connections aggregate per workload, peer, and port, never per connection.
+- At most 2,000 series per host and 100 peers per workload by default. Above
+  a cap the lowest-traffic peers are dropped and counted in
+  `arcflow_exporter_truncated_total`; a dropped peer returns only when it
+  outranks a kept one by 20%, so membership does not flap.
+- `arcflow_request_duration_seconds` uses six fixed buckets: 5 ms, 25 ms,
+  100 ms, 250 ms, 1 s, 5 s.
+- Recommended scrape interval: 30 s.
+
+## Cost at the defaults
+
+About 30 workloads per host, 5 peers each, 30 s scrape, 30 days retention.
+Estimates; the lab will measure them.
+
+| Fleet     | Active series | Prometheus disk |
+|-----------|---------------|-----------------|
+| 1 host    | ~500          | ~45 MB          |
+| 50 hosts  | ~25,000       | ~2 GB           |
+| 300 hosts | ~150,000      | ~13 GB          |
+| 300, cap  | 600,000 max   | ~50 GB max      |
+
+## Versioning
+
+- `v1alpha1` may change in any release.
+- `v1beta1` stays served for a stated window after deprecation.
+- `v1` never removes a metric or label within a major version.
+- The server reads `contract` per host, so fleets can upgrade gradually.
