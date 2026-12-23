@@ -49,6 +49,9 @@ Query parameters, shared by all three routes:
 - `parent`: the stored node whose children to show; omitted means level 0.
 - `depth`: how many levels below `parent` to expand, 1 to 3, default 1. A
   small network at `depth=3` from the root is the whole map on one canvas.
+- `expand`: stored nodes, comma-separated, to open in place as well where
+  they fit the node cap; unknown ones are ignored. This opens one branch
+  without deepening the whole view.
 - `at`: a past moment, for the map as it was then (`/topology` only).
 - `format=text`: an indented outline, for agents (`/topology` only).
 - `/topology/frames` adds `from`, `to`, and `step`; at most 300 frames and a
@@ -64,7 +67,7 @@ level alone exceeds it, the response holds its first 500 nodes by key with
 ```json
 {
   "parent": { "node_id": "0193...", "key": "network:prod", "name": "prod" },
-  "path": [ { "node_id": "0193...", "name": "prod" } ],
+  "path": [ { "node_id": "0193...", "name": "prod", "type": "network" } ],
   "depth": { "requested": 3, "used": 2 },
   "truncated": false,
   "layout": { "direction": "right" },
@@ -128,7 +131,7 @@ prod (network)
 
 ### Live events
 
-`/topology/events` takes the same `lens`, `parent`, and `depth`, and
+`/topology/events` takes the same `lens`, `parent`, `depth`, and `expand`, and
 streams:
 
 ```text
@@ -140,8 +143,8 @@ event: heartbeat  data: { revision }       every 15 s
 ```
 
 A patch whose `previous_revision` is not the last revision the client saw
-means it missed one; it reloads the snapshot. A new `lens`, `parent`, or
-`depth` is a new subscription. The stream closes when the access token
+means it missed one; it reloads the snapshot. A new `lens`, `parent`,
+`depth`, or `expand` set is a new subscription. The stream closes when the access token
 expires; the client reconnects with a fresh one.
 
 ## Nodes and edges

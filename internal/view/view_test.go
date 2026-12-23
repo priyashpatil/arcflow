@@ -128,6 +128,20 @@ func TestBuildServiceLens(t *testing.T) {
 		t.Error("view ID differs between views")
 	}
 
+	// Opening the network and the group in place shows the group's members
+	// under the same view IDs as at depth 3; an unknown node is ignored.
+	open, err := Build(g, h, Request{Lens: LensService, Depth: 1,
+		Expand: []uuid.UUID{g.ByKey["network:lab"].ID, g.ByKey["group:lab/shop"].ID, uuid.New()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if find(t, open, "workload:lab/compose/shop/web").ID != web.ID || find(t, open, "group:lab/shop").Collapsed {
+		t.Errorf("expand did not open lab and shop:\n%s", open.Text())
+	}
+	if !find(t, open, "host:lab/db-1").Collapsed {
+		t.Error("an unrequested node opened")
+	}
+
 	// A smaller response is a patch away; the same one is empty.
 	_, ok, empty := Diff(top, top)
 	if !ok || !empty {

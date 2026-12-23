@@ -18,11 +18,13 @@ import (
 	"github.com/priyashpatil/arcflow/internal/view"
 )
 
-// TopologyQuery picks one view: a lens, a parent, and a depth.
+// TopologyQuery picks one view: a lens, a parent, a depth, and nodes to
+// open in place.
 type TopologyQuery struct {
-	Lens   string `query:"lens" enum:"service,host" default:"service"`
-	Parent string `query:"parent" format:"uuid" doc:"Stored node whose children to show; omitted means the networks"`
-	Depth  int    `query:"depth" minimum:"1" maximum:"3" default:"1"`
+	Lens   string   `query:"lens" enum:"service,host" default:"service"`
+	Parent string   `query:"parent" format:"uuid" doc:"Stored node whose children to show; omitted means the networks"`
+	Depth  int      `query:"depth" minimum:"1" maximum:"3" default:"1"`
+	Expand []string `query:"expand" maxItems:"100" doc:"Stored nodes to open in place as well, where they fit; unknown ones are ignored"`
 }
 
 type topologyInput struct {
@@ -88,6 +90,11 @@ func (s *Server) request(q TopologyQuery) (view.Request, error) {
 			return r, huma.Error404NotFound("no such parent node")
 		}
 		r.Parent = id
+	}
+	for _, s := range q.Expand {
+		if id, err := uuid.Parse(s); err == nil {
+			r.Expand = append(r.Expand, id)
+		}
 	}
 	return r, nil
 }

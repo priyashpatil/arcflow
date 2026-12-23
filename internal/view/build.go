@@ -30,10 +30,11 @@ var ErrNotFound = errors.New("parent node not found")
 // Request selects one view.
 type Request struct {
 	Lens             string
-	Parent           uuid.UUID // uuid.Nil: the root, whose children are the networks
-	Depth            int       // levels below Parent to expand, 1 to 3
-	DefaultDirection string    // layout direction without an override
-	IconBase         string    // CDN base for dashboard-icons names
+	Parent           uuid.UUID   // uuid.Nil: the root, whose children are the networks
+	Depth            int         // levels below Parent to expand, 1 to 3
+	Expand           []uuid.UUID // stored nodes to open as well, where they fit
+	DefaultDirection string      // layout direction without an override
+	IconBase         string      // CDN base for dashboard-icons names
 }
 
 // Topology is one /topology response.
@@ -60,6 +61,7 @@ type Ref struct {
 type PathItem struct {
 	NodeID uuid.UUID `json:"node_id"`
 	Name   string    `json:"name"`
+	Type   string    `json:"type" enum:"network,group,host,workload,device,external"`
 }
 
 // DepthInfo reports the depth asked for and the depth that fit.
@@ -148,7 +150,7 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 		}
 		parentAnc = b.ancestors(p, uuid.Nil)
 		for _, a := range parentAnc {
-			t.Path = append(t.Path, PathItem{NodeID: a.ID, Name: b.name(a)})
+			t.Path = append(t.Path, PathItem{NodeID: a.ID, Name: b.name(a), Type: a.Type})
 			root.path += "/" + a.Key
 		}
 		root.g = p
@@ -185,6 +187,24 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 		level, total, used = next, total+n, d
 	}
 	t.Depth.Used = used
+
+	// Then open the nodes asked for, in tree order, while each one fits.
+	// Unknown or hidden ones are ignored, so old links stay valid.
+	if want := setOf(req.Expand); len(want) > 0 && !t.Truncated {
+		var walk func(v *vnode)
+		walk = func(v *vnode) {
+			for _, c := range v.children {
+				if !c.expanded && want[c.g.ID] {
+					if kids := b.childrenOf(c); len(kids) > 0 && total+len(kids) <= MaxNodes {
+						c.expanded, c.children = true, kids
+						total += len(kids)
+					}
+				}
+				walk(c)
+			}
+		}
+		walk(root)
+	}
 
 	all := t.collect(root)
 	for _, v := range all {
@@ -520,6 +540,14 @@ func guessIcon(image, name string) string {
 	s = strings.TrimSuffix(s, ".service")
 	s = strings.ToLower(strings.ReplaceAll(s, "_", "-"))
 	return s
+}
+
+func setOf(ids []uuid.UUID) map[uuid.UUID]bool {
+	set := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
 }
 
 func viewID(path string) string {

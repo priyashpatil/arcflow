@@ -355,6 +355,7 @@ export type Patch = {
 export type PathItem = {
     name: string;
     node_id: string;
+    type: 'network' | 'group' | 'host' | 'workload' | 'device' | 'external';
 };
 
 export type Ref = {
@@ -1120,6 +1121,10 @@ export type GetTopologyData = {
         parent?: string;
         depth?: number;
         /**
+         * Stored nodes to open in place as well, where they fit; unknown ones are ignored
+         */
+        expand?: Array<string> | null;
+        /**
          * A past moment, for the map as it was then
          */
         at?: string;
@@ -1187,6 +1192,10 @@ export type StreamTopologyData = {
          */
         parent?: string;
         depth?: number;
+        /**
+         * Stored nodes to open in place as well, where they fit; unknown ones are ignored
+         */
+        expand?: Array<string> | null;
     };
     url: '/api/v1alpha1/topology/events';
 };
@@ -1283,6 +1292,10 @@ export type GetTopologyFramesData = {
          */
         parent?: string;
         depth?: number;
+        /**
+         * Stored nodes to open in place as well, where they fit; unknown ones are ignored
+         */
+        expand?: Array<string> | null;
         from: string;
         to: string;
         /**

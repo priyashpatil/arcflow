@@ -1477,11 +1477,23 @@
           },
           "node_id": {
             "type": "string"
+          },
+          "type": {
+            "enum": [
+              "network",
+              "group",
+              "host",
+              "workload",
+              "device",
+              "external"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "node_id",
-          "name"
+          "name",
+          "type"
         ],
         "type": "object"
       },
@@ -3140,6 +3152,23 @@
             }
           },
           {
+            "description": "Stored nodes to open in place as well, where they fit; unknown ones are ignored",
+            "explode": false,
+            "in": "query",
+            "name": "expand",
+            "schema": {
+              "description": "Stored nodes to open in place as well, where they fit; unknown ones are ignored",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          {
             "description": "A past moment, for the map as it was then",
             "explode": false,
             "in": "query",
@@ -3317,6 +3346,23 @@
               "maximum": 3,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "Stored nodes to open in place as well, where they fit; unknown ones are ignored",
+            "explode": false,
+            "in": "query",
+            "name": "expand",
+            "schema": {
+              "description": "Stored nodes to open in place as well, where they fit; unknown ones are ignored",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           }
         ],
@@ -3543,6 +3589,23 @@
               "maximum": 3,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "Stored nodes to open in place as well, where they fit; unknown ones are ignored",
+            "explode": false,
+            "in": "query",
+            "name": "expand",
+            "schema": {
+              "description": "Stored nodes to open in place as well, where they fit; unknown ones are ignored",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           {
