@@ -263,13 +263,22 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	}
 	// nsOwner is the one workload with sockets in a namespace, if only one.
 	nsOwner := map[uint64]string{}
+	// excluded are the private namespaces the netns filter drops, and hidden
+	// their workloads, dropped everywhere, as peers too.
+	excluded, hidden := map[uint64]bool{}, map[string]bool{}
 	for ns, ws := range nsWorkloads {
 		if len(ws) == 1 && ns != hostNS {
 			for w := range ws {
 				nsOwner[ns] = w
 			}
 		}
+		if ns != hostNS && !f.Netns(ws) {
+			excluded[ns] = true
+			maps.Copy(hidden, ws)
+		}
 	}
+	publish := func(key string) bool { return f.Workload(key) && !hidden[key] }
+	hiddenConn := func(k connKey) bool { return hidden[k.workload] || hidden[k.peer] }
 
 	var mappings []ports.Mapping
 	published := map[string]bool{} // workloads with a published port
@@ -375,7 +384,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				return false
 			}
 		}
-		return !f.Ports.Excludes(k.port) && f.Workload(k.workload) && (k.peerHost == "" || f.Workload(k.peer))
+		return !f.Ports.Excludes(k.port) && publish(k.workload) && (k.peerHost == "" || publish(k.peer))
 	}
 	// tcpKey classifies a TCP connection; false skips it this sample.
 	tcpKey := func(ns uint64, so collect.Socket, pid int, w workload.Workload) (connKey, bool) {
@@ -439,12 +448,19 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			if !ok {
 				continue
 			}
+			// A socket classified before its namespace or peer was excluded
+			// is classified again once neither is.
+			if excluded[ns.Inode] || st != nil && hiddenConn(st.key) {
+				delete(r.socks, sk)
+				filtered[collect.TCP]++
+				continue
+			}
 			if so.State == collect.StateListen {
 				if mapped(contract.ProtoTCP, ns.Inode, so.Local) {
 					continue
 				}
 				port := servicePort(so.Local)
-				if f.Ports.Excludes(port) || !addrOK(so.Local.Addr()) || !f.Workload(w.Key) {
+				if f.Ports.Excludes(port) || !addrOK(so.Local.Addr()) || !publish(w.Key) {
 					filtered[collect.TCP]++
 					continue
 				}
@@ -475,6 +491,10 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			}
 			dOrig, dReply := sub(fl.BytesOrig, st.bytes[0]), sub(fl.BytesReply, st.bytes[1])
 			st.bytes, st.missed = [2]uint64{fl.BytesOrig, fl.BytesReply}, 0
+			if excluded[ns.Inode] {
+				filtered[collect.UDP]++
+				continue
+			}
 
 			if l, ok := udpAt(ns.Inode, fl.ReplySrc); ok && !(proxies[l.pid] && mapped(contract.ProtoUDP, ns.Inode, fl.ReplySrc)) {
 				k := connKey{workload: l.workload, proto: contract.ProtoUDP, direction: contract.DirectionInbound, port: servicePort(fl.ReplySrc)}
@@ -525,7 +545,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				continue
 			}
 			port := servicePort(ap)
-			if f.Ports.Excludes(port) || !addrOK(u.addr) || !f.Workload(u.workload) {
+			if excluded[ns.Inode] || f.Ports.Excludes(port) || !addrOK(u.addr) || !publish(u.workload) {
 				filtered[collect.UDP]++
 				continue
 			}
@@ -546,7 +566,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			if name == "" || u.State == collect.StateEstablished {
 				continue
 			}
-			if !f.Workload(w.Key) {
+			if !publish(w.Key) {
 				filtered[collect.Unix]++
 				continue
 			}
@@ -563,7 +583,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		if !ok {
 			continue
 		}
-		if !f.Workload(w.Key) || !f.Workload(pw.Key) {
+		if !publish(w.Key) || !publish(pw.Key) {
 			filtered[collect.Unix]++
 			continue
 		}
@@ -572,7 +592,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 
 	var curMappings []ports.Mapping
 	for _, m := range mappings {
-		if !f.Workload(m.Workload) || !addrOK(m.HostAddr) || f.Ports.Excludes(m.HostPort) || f.Ports.Excludes(m.ContainerPort) {
+		if !publish(m.Workload) || !addrOK(m.HostAddr) || f.Ports.Excludes(m.HostPort) || f.Ports.Excludes(m.ContainerPort) {
 			filtered[m.Proto]++
 			continue
 		}
@@ -600,7 +620,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		if n > 0 || d[0]+d[1] > 0 {
 			r.active[k] = now
 		}
-		if now.Sub(r.active[k]) > staleAfter {
+		if now.Sub(r.active[k]) > staleAfter || hiddenConn(k) {
 			delete(r.conns, k)
 			delete(r.bytes, k)
 			delete(r.active, k)
@@ -615,7 +635,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		r.workloads[k] = w
 	}
 	for k, seen := range r.workloadSeen {
-		if now.Sub(seen) > staleAfter {
+		if now.Sub(seen) > staleAfter || hidden[k] {
 			delete(r.workloads, k)
 			delete(r.workloadSeen, k)
 		}

@@ -17,6 +17,7 @@ type Set struct {
 	AddressInclude, AddressExclude     []netip.Prefix
 	InterfaceInclude, InterfaceExclude *regexp.Regexp // nil when unset
 	WorkloadInclude, WorkloadExclude   *regexp.Regexp
+	NetnsExclude                       *regexp.Regexp // workload keys whose private namespace to drop
 }
 
 // Address reports whether a may be published. An unspecified address, as
@@ -35,6 +36,17 @@ func (s Set) Interface(name string) bool {
 
 // Workload reports whether a workload key may be published.
 func (s Set) Workload(key string) bool { return matches(s.WorkloadInclude, s.WorkloadExclude, key) }
+
+// Netns reports whether a private namespace whose workloads are keys may be
+// published.
+func (s Set) Netns(keys map[string]bool) bool {
+	for k := range keys {
+		if s.NetnsExclude != nil && s.NetnsExclude.MatchString(k) {
+			return false
+		}
+	}
+	return true
+}
 
 func matches(include, exclude *regexp.Regexp, s string) bool {
 	return (exclude == nil || !exclude.MatchString(s)) && (include == nil || include.MatchString(s))

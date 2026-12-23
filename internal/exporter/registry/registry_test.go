@@ -131,6 +131,66 @@ func TestFilters(t *testing.T) {
 	}, []string{"compose/shop/cache", "10.0.0.5", `port="443"`})
 }
 
+// A host with a vpn.service, a vpn container whose namespace an app
+// container joins, and api dialing app. vpn's sockets appear from the second
+// sample.
+func netnsSnapshot(vpnUp bool) collect.Snapshot {
+	host := collect.Namespace{Inode: 1, Host: true,
+		Addrs:   []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("10.0.0.5")}},
+		Sockets: []collect.Socket{{State: collect.StateListen, Local: ap("0.0.0.0:22"), Inode: 10}},
+	}
+	shared := collect.Namespace{Inode: 2,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("172.18.0.5")}},
+		Sockets: []collect.Socket{
+			{State: collect.StateListen, Local: ap("0.0.0.0:8080"), Inode: 20},
+			{Cookie: 1, State: collect.StateEstablished, Local: ap("172.18.0.5:8080"), Remote: ap("172.18.0.3:40000"), Inode: 21},
+			{Cookie: 2, State: collect.StateEstablished, Local: ap("172.18.0.5:41000"), Remote: ap("10.8.0.9:443"), Inode: 22},
+		},
+		UDP:   []collect.Socket{{State: collect.StateClose, Local: ap("0.0.0.0:1194"), Inode: 70}},
+		Flows: []collect.Flow{{OrigSrc: ap("10.0.0.9:50000"), OrigDst: ap("172.18.0.5:1194"), ReplySrc: ap("172.18.0.5:1194"), BytesOrig: 10}},
+	}
+	api := collect.Namespace{Inode: 3,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("172.18.0.3")}},
+		Sockets: []collect.Socket{
+			{Cookie: 3, State: collect.StateEstablished, Local: ap("172.18.0.3:40000"), Remote: ap("172.18.0.5:8080"), Inode: 30, BytesSent: 10},
+		},
+	}
+	owners := map[uint32]int{10: 100, 20: 710, 21: 710, 22: 710, 30: 300}
+	if vpnUp {
+		owners[70] = 700
+	}
+	return collect.Snapshot{Namespaces: []collect.Namespace{host, shared, api}, Owners: owners}
+}
+
+func TestNetnsExclude(t *testing.T) {
+	var set filter.Set
+	set.NetnsExclude, _ = filter.ParseRegexp("vpn")
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: set})
+	resolve := func(pid int) (workload.Workload, error) {
+		return map[int]workload.Workload{
+			100: {Key: "systemd/h1/vpn.service", Kind: "systemd", Name: "vpn.service"},
+			300: {Key: "compose/shop/api", Kind: "compose", Name: "api"},
+			700: {Key: "compose/shop/vpn", Kind: "compose", Name: "vpn"},
+			710: {Key: "compose/shop/app", Kind: "compose", Name: "app"},
+		}[pid], nil
+	}
+	r.Update(netnsSnapshot(false), resolve)
+	expect(t, scrape(r), []string{
+		`arcflow_connections{direction="outbound",` + common + `,peer="compose/shop/app",peer_host="h1",port="8080",proto="tcp",workload="compose/shop/api"} 1`,
+	}, nil)
+
+	r.Update(netnsSnapshot(true), resolve)
+	expect(t, scrape(r), []string{
+		// The host namespace stays though its workload matches.
+		`arcflow_listener{address="0.0.0.0",host="h1",netns="host",network="lab",port="22",proto="tcp",workload="systemd/h1/vpn.service"} 1`,
+		`arcflow_workload_info{group="",host="h1",image="",kind="compose",name="api",network="lab",role="",workload="compose/shop/api"} 1`,
+		// app's listener, its two connections, and api's connection to it.
+		`arcflow_exporter_filtered_total{collector="tcp",` + common + `} 4`,
+		// vpn's listener and its flow.
+		`arcflow_exporter_filtered_total{collector="udp",` + common + `} 2`,
+	}, []string{"compose/shop/app", "compose/shop/vpn", "172.18.0.5", "10.8.0.9", "arcflow_connection"})
+}
+
 // A host whose web container publishes 8080 -> 80 through a proxy process,
 // and an api container that dials the bridge gateway on 8080.
 func mappedSnapshot() collect.Snapshot {

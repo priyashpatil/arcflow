@@ -11,12 +11,16 @@ works is in [architecture/exporter.md](architecture/exporter.md).
 - Four capabilities, which root has: `CAP_SYS_ADMIN` to enter network
   namespaces, `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` to find which
   process owns each socket, and `CAP_NET_ADMIN` for conntrack's UDP flows.
-  Both setups below give it only these, not root. Without `CAP_SYS_ADMIN`
-  it reads only its own namespace, the host's when it runs as the unit or
-  with `--network host`, and skips containers that have their own.
+  Both setups below give it only these, not root, but together they are
+  close to root: weigh them per host. Without `CAP_SYS_ADMIN` it reads only
+  its own namespace, the host's when it runs as the unit or with
+  `--network host`, and skips containers that have their own; prefer that
+  on sensitive hosts.
 - A private address on the host that your metrics server can reach on port
   `9810`. The metrics are plain, unauthenticated HTTP and describe the
-  host's network, so bind them there, not to every interface.
+  host's network, so bind them there, not to every interface; the exporter
+  warns at start when it serves them on every interface without
+  `--web.config.file`.
 - A network name for the host, such as `prod` or `office`. Hosts with the
   same `--network` are drawn together.
 
@@ -203,7 +207,13 @@ arcflow-exporter --network=prod \
   --filter.workload-exclude='^compose/monitoring/'
 ```
 
-Workload keys, which the workload filters match, are listed in the
+Every series belongs to a process's workload, so excluding a workload drops
+its listeners, its connections, and its appearance as a peer. To hide a
+container's network namespace with every container that joins it, through
+`network_mode: service:<name>` or `--network container:<name>`, match any
+one of them with `--filter.netns-exclude`, such as
+`--filter.netns-exclude='^compose/prod/vpn$'`. The host's namespace is
+never hidden this way. Workload keys are listed in the
 [metric contract](spec/metrics-contract.md).
 
 ## Flags
@@ -225,6 +235,7 @@ Workload keys, which the workload filters match, are listed in the
 | `--filter.interface-exclude`    | none               | interfaces, a regexp     |
 | `--filter.workload-include`     | all                | workload keys, a regexp  |
 | `--filter.workload-exclude`     | none               | workload keys, a regexp  |
+| `--filter.netns-exclude`        | none               | namespaces, a key regexp |
 | `--limit.series`                | `2000`             | most series published    |
 | `--limit.peers-per-workload`    | `100`              | most peers per workload  |
 | `--collector.tcp`               | on                 | TCP sockets              |

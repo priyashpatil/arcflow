@@ -7,7 +7,9 @@ package main
 import (
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +45,7 @@ func main() {
 		ifExclude   = flag.String("filter.interface-exclude", "", "regexp of host interfaces whose addresses to drop")
 		wlInclude   = flag.String("filter.workload-include", "", "regexp of workload keys to publish; empty is all")
 		wlExclude   = flag.String("filter.workload-exclude", "", "regexp of workload keys to drop")
+		netnsExcl   = flag.String("filter.netns-exclude", "", "regexp of workload keys whose private network namespace to drop, with every workload in it")
 		maxSeries   = flag.Int("limit.series", 2000, "most series to publish")
 		maxPeers    = flag.Int("limit.peers-per-workload", 100, "most peers to publish per workload")
 		collectors  collect.Collectors
@@ -62,6 +65,7 @@ func main() {
 		parse(&set.InterfaceExclude, filter.ParseRegexp, *ifExclude),
 		parse(&set.WorkloadInclude, filter.ParseRegexp, *wlInclude),
 		parse(&set.WorkloadExclude, filter.ParseRegexp, *wlExclude),
+		parse(&set.NetnsExclude, filter.ParseRegexp, *netnsExcl),
 	} {
 		if err != nil {
 			slog.Error("Invalid filter flag", "err", err)
@@ -73,6 +77,10 @@ func main() {
 	if len(missing) > 0 {
 		slog.Warn("Missing capabilities; some namespaces, socket owners, or UDP flows are missed",
 			"missing", strings.Join(missing, ","), "own_namespace_only", collectors.OwnNamespaceOnly)
+	}
+	if *webConfig == "" && wildcard(*listen) {
+		slog.Warn("Serving metrics over plain HTTP without a password on every interface; set --web.listen-address to a private address, or --web.config.file",
+			"address", *listen)
 	}
 	if _, err := os.Stat(*docker); *docker != "" && err != nil {
 		slog.Warn("Docker socket unavailable; containers are named as processes until it appears", "socket", *docker, "err", err)
@@ -116,6 +124,16 @@ func main() {
 		slog.Error("Server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// wildcard reports whether addr listens on every interface.
+func wildcard(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return host == "" || (err == nil && ip.IsUnspecified())
 }
 
 // ephemeralLow reads the start of the ephemeral port range, or returns zero
