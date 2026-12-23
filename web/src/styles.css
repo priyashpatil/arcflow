@@ -733,7 +733,13 @@ label.check small {
 .frame.down {
   border-color: var(--down);
 }
+/* A click on a frame's body reaches the links that cross it, or the
+   canvas; its head still selects it. */
+.react-flow__node-frame {
+  pointer-events: none !important;
+}
 .frame-head {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 8px;
