@@ -130,7 +130,7 @@ export function MapView({ search }: { search: MapSearch }) {
               Nothing discovered here yet. <Link to="/datasources">Check the datasources</Link>.
             </Empty>
           ) : (
-            <Canvas data={data} direction={direction} sel={sel} setSel={setSel} focus={focus} onOpen={open} />
+            <Canvas key={JSON.stringify(q)} data={data} direction={direction} sel={sel} setSel={setSel} focus={focus} onOpen={open} />
           )}
         </ReactFlowProvider>
         {replay && <ReplayBar rp={rp} win={replay} setWin={setReplay} />}
@@ -196,15 +196,20 @@ function Canvas(props: {
   const [boxes, setBoxes] = useState<Layout & { shape: string }>();
   useEffect(() => {
     let live = true;
-    layout(nodes, edges, frames, direction).then((l) => live && setBoxes({ shape, ...l }));
+    layout(nodes, edges, frames, direction).then(
+      (l) => live && setBoxes({ shape, ...l }),
+      (err) => console.error('layout failed', err),
+    );
     return () => {
       live = false;
     };
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
-  // Fit once per new layout, to the cards and the link routes around them.
+  // Fit to the cards and the link routes when the view opens or its
+  // direction changes; later patches keep the user's pan and zoom.
+  const fitted = useRef<Direction>(undefined);
   useEffect(() => {
-    if (!boxes) return;
+    if (!boxes || fitted.current === direction) return;
     const xs: number[] = [];
     const ys: number[] = [];
     for (const n of nodes) {
@@ -219,6 +224,7 @@ function Canvas(props: {
     const H = wrap.current?.clientHeight ?? 600;
     // Never shrink cards past readable; a big map then opens at its center.
     const zoom = Math.max(0.45, Math.min(1.1, (W - 48) / w, (H - 48) / h));
+    fitted.current = direction;
     flow.setViewport({ x: (W - w * zoom) / 2 - x * zoom, y: (H - h * zoom) / 2 - y * zoom, zoom }, { duration: 200 });
   }, [boxes?.shape]);
 
@@ -237,7 +243,8 @@ function Canvas(props: {
 
   const flowNodes: MapNode[] = useMemo(() => {
     if (!boxes) return [];
-    const depthOf = (n: Node): number => (n.parent_id ? 1 + depthOf(nodes.find((p) => p.id === n.parent_id)!) : 0);
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const depthOf = (n?: Node): number => (n?.parent_id ? 1 + depthOf(byId.get(n.parent_id)) : 0);
     return nodes
       .filter((n) => boxes.boxes.has(n.id))
       .map((n) => ({ n, d: depthOf(n) }))

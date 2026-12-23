@@ -53,7 +53,8 @@ getConfig({ throwOnError: true }).then(({ data: cfg }) => {
           redirect_uri={location.origin + '/'}
           scope={(cfg.oidc.scopes ?? ['openid']).join(' ')}
           onSigninCallback={(user) => {
-            const to = typeof user?.state === 'string' ? user.state : '/';
+            const s = user?.state;
+            const to = typeof s === 'string' && s.startsWith('/') && !s.startsWith('//') ? s : '/';
             history.replaceState(null, '', to);
             router.history.replace(to);
           }}

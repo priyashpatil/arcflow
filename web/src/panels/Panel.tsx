@@ -83,7 +83,7 @@ function NodePanel({ node, nodes, canEdit, onOpen }: Props & { node: Node }) {
           <Section title="Traffic, last hour">
             <Sparkline points={d.sparkline.rate_bps} />
           </Section>
-          {canEdit && <NodeOverridesForm key={JSON.stringify(d.overrides)} detail={d} />}
+          {canEdit && <NodeOverridesForm key={d.id + JSON.stringify(d.overrides)} detail={d} />}
           {(d.alerts?.length ?? 0) > 0 && (
             <Section title="Firing alerts">
               <ul className="list">

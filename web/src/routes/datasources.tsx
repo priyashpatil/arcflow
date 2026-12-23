@@ -31,7 +31,7 @@ const invalidateAll = (qc: ReturnType<typeof useQueryClient>) =>
 function DatasourcesPage() {
   const { edit } = Route.useSearch();
   const navigate = useNavigate({ from: '/datasources' });
-  const list = useQuery(listDatasourcesOptions({ query: { limit: 100 } }));
+  const list = useQuery({ ...listDatasourcesOptions({ query: { limit: 100 } }), staleTime: 0 });
   const items = list.data?.items ?? [];
   const editing = edit && edit !== 'new' ? items.find((d) => d.id === edit) : undefined;
   return (
@@ -72,7 +72,7 @@ function DatasourcesPage() {
 }
 
 function DatasourceCard({ ds, onEdit }: { ds: Datasource; onEdit: () => void }) {
-  const detail = useQuery(getDatasourceOptions({ path: { id: ds.id } }));
+  const detail = useQuery({ ...getDatasourceOptions({ path: { id: ds.id } }), staleTime: 0 });
   const st = detail.data?.status;
   const health = !ds.enabled ? 'stale' : st?.last_error ? 'down' : st?.last_success ? 'healthy' : 'stale';
   return (

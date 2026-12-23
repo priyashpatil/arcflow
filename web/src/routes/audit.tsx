@@ -35,6 +35,7 @@ function AuditPage() {
   const list = useQuery({
     ...listAuditEventsOptions({ query: { limit: 50, cursor: pager.cursor, action: action || undefined } }),
     placeholderData: keepPreviousData,
+    staleTime: 0, // refetched on each visit; nothing pushes audit events
   });
   return (
     <div className="page">

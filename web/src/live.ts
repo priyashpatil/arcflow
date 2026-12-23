@@ -8,6 +8,11 @@ import { signinAgain } from './auth';
 
 export type TopologyQuery = { lens: 'service' | 'host'; parent?: string; depth: number };
 
+// The server sends a heartbeat every 15 s; this much silence means the
+// stream stalled.
+const silenceMs = 40_000;
+const lost = { title: 'Connection lost; reconnecting' };
+
 function upsert<T extends { id: string }>(list: T[] | null, changes: { upsert: T[] | null; remove: string[] | null }) {
   const gone = new Set(changes.remove ?? []);
   const next = new Map((list ?? []).filter((x) => !gone.has(x.id)).map((x) => [x.id, x]));
@@ -16,7 +21,8 @@ function upsert<T extends { id: string }>(list: T[] | null, changes: { upsert: T
 }
 
 // useLiveTopology keeps the /topology cache entry for a view current from
-// the SSE stream: a snapshot replaces it, a patch is merged into it.
+// the SSE stream: a snapshot replaces it, a patch is merged into it. error
+// is set while the view is not live.
 export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
   const qc = useQueryClient();
   const token = useAuth().user?.access_token;
@@ -29,6 +35,15 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
     if (!enabled || !token) return;
     const params = new URLSearchParams({ lens: q.lens, depth: String(q.depth) });
     if (q.parent) params.set('parent', q.parent);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const alive = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        setError(lost);
+        es.close();
+        setEpoch((n) => n + 1);
+      }, silenceMs);
+    };
     const es = createEventSource({
       url: `/api/v1alpha1/topology/events?${params}`,
       headers: { Authorization: `Bearer ${token}` },
@@ -36,11 +51,19 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
         const res = await fetch(url, init);
         if (!res.ok) {
           setError(await res.clone().json().catch(() => ({ status: res.status, title: res.statusText })));
+          if (res.status < 500) {
+            // Retrying cannot fix a client error.
+            clearTimeout(watchdog);
+            es.close();
+          }
           if (res.status === 401) signinAgain();
         }
         return res;
       },
+      onDisconnect: () => setError((e: unknown) => e ?? lost),
+      onScheduleReconnect: () => setError((e: unknown) => e ?? lost),
       onMessage: ({ event, data }) => {
+        alive();
         if (event === 'snapshot') {
           qc.setQueryData<Topology>(key, JSON.parse(data));
           setError(undefined);
@@ -72,7 +95,11 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
         }
       },
     });
-    return () => es.close();
+    alive();
+    return () => {
+      clearTimeout(watchdog);
+      es.close();
+    };
   }, [keyText, enabled, token, epoch]); // keyText stands for q and key
 
   const query = useQuery({ queryKey: key, queryFn: skipToken, staleTime: Infinity });

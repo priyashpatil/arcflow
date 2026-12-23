@@ -59,7 +59,8 @@ export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, 
       'elk.edgeLabels.placement': 'CENTER',
     },
     children: [],
-    edges: edges.map((e) => ({
+    // Sorted, so a patched view lays out like a fresh snapshot.
+    edges: [...edges].sort((a, b) => a.id.localeCompare(b.id)).map((e) => ({
       id: e.id,
       sources: [e.source],
       targets: [e.target],

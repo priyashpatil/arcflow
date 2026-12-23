@@ -3,6 +3,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useAuth } from 'react-oidc-context';
 import { getConfigOptions } from '../api/@tanstack/react-query.gen';
+import { signout } from '../auth';
 import { fmtTime } from '../components/ui';
 import { loadPrefs, savePrefs, type Prefs } from '../prefs';
 
@@ -76,7 +77,7 @@ function SettingsPage() {
             <dd>{fmtTime(me.expires_at)}</dd>
           </div>
         </dl>
-        <button className="btn" onClick={() => auth.removeUser().then(() => location.assign('/'))}>
+        <button className="btn" onClick={signout}>
           Sign out
         </button>
       </section>

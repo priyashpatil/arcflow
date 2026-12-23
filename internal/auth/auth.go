@@ -92,6 +92,9 @@ func (v *Verifier) get(ctx context.Context) (*oidc.IDTokenVerifier, error) {
 // to bad tokens.
 var ErrUnavailable = errors.New("identity provider unavailable")
 
+// ErrNoRole means a valid token whose role claim maps to no role.
+var ErrNoRole = errors.New("token carries no mapped role")
+
 // Verify checks a raw JWT access token and returns its principal.
 func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	if raw == "" {
@@ -114,7 +117,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	}
 	role := RoleOf(claims, v.cfg.RoleClaim, v.cfg.RoleMap)
 	if role == "" {
-		return nil, errors.New("token carries no mapped role")
+		return nil, ErrNoRole
 	}
 	p := &Principal{Subject: tok.Subject, Role: role, Expiry: tok.Expiry}
 	for _, c := range []string{"name", "preferred_username", "email", "client_id"} {

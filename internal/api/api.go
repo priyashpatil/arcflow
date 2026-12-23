@@ -149,6 +149,9 @@ func (s *Server) verify(ctx context.Context, header, need string) (*auth.Princip
 	if errors.Is(err, auth.ErrUnavailable) {
 		return nil, huma.Error503ServiceUnavailable(err.Error())
 	}
+	if errors.Is(err, auth.ErrNoRole) {
+		return nil, huma.Error403Forbidden("your account has no ArcFlow role")
+	}
 	if err != nil {
 		return nil, huma.Error401Unauthorized(err.Error())
 	}

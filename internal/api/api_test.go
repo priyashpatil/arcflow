@@ -165,7 +165,7 @@ func TestAuthAndRoles(t *testing.T) {
 		t.Errorf("problem type missing: %s", b)
 	}
 	e.want(t, 401, "GET", "/api/v1alpha1/topology", e.is.token(t, "other", "af-admin"), "", "")
-	e.want(t, 401, "GET", "/api/v1alpha1/topology", e.is.token(t, "arcflow", "nobody"), "", "")
+	e.want(t, 403, "GET", "/api/v1alpha1/topology", e.is.token(t, "arcflow", "nobody"), "", "")
 	e.want(t, 401, "GET", "/api/v1alpha1/topology", "opaque-token", "", "")
 	e.want(t, 403, "GET", "/api/v1alpha1/datasources", viewer, "", "")
 	e.want(t, 401, "GET", "/api/openapi.json", "", "", "")

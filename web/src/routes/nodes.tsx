@@ -47,7 +47,7 @@ function NodesPage() {
     archived,
     match: match || undefined,
   };
-  const list = useQuery({ ...listNodesOptions({ query }), placeholderData: keepPreviousData });
+  const list = useQuery({ ...listNodesOptions({ query }), placeholderData: keepPreviousData, staleTime: 0 });
   const filter = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
     pager.reset();

@@ -249,7 +249,7 @@ func run(log *slog.Logger) error {
 		IconBase:         env("ARCFLOW_ICON_CDN", "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg"),
 		DefaultDirection: direction,
 	}, log)
-	mux.Handle("/", web.Handler())
+	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER")))
 
 	srv := &http.Server{Addr: env("ARCFLOW_LISTEN", ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {

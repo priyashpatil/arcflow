@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 )
@@ -13,11 +14,21 @@ import (
 var dist embed.FS
 
 // Handler serves the web app; paths without a file get index.html, so the
-// client router handles them.
-func Handler() http.Handler {
+// client router handles them. Scripts may load only from this server and
+// fetch only from it and the identity provider at issuer.
+func Handler(issuer string) http.Handler {
 	root, _ := fs.Sub(dist, "dist")
 	files := http.FileServerFS(root)
+	idp := ""
+	if u, err := url.Parse(issuer); err == nil && u.Host != "" {
+		idp = " " + u.Scheme + "://" + u.Host
+	}
+	csp := "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'" + idp + "; " +
+		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'" + idp
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", csp)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			http.NotFound(w, r)
 			return
