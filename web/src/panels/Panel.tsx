@@ -1,7 +1,7 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, X } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Alert, Edge, EdgeOverrides, Node, NodeDetail, NodeOverrides } from '../api';
 import {
   getAlertOptions,
@@ -40,6 +40,17 @@ type Props = {
 };
 
 export function DetailPanel(p: Props) {
+  // Escape closes the panel, unless it is closing a menu or sheet first, or
+  // the reader is typing in a field.
+  const { onClose } = p;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target as Element).closest?.('input, textarea, select');
+      if (e.key === 'Escape' && !typing && !document.querySelector('.menu, .sheet')) onClose();
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [onClose]);
   return (
     <aside className="panel">
       <button className="close" onClick={p.onClose} title="Close">
