@@ -1,5 +1,6 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChevronRight, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Alert, Edge, EdgeLink, EdgeOverrides, MapAlert, Node, NodeDetail, NodeOverrides } from '../api';
@@ -46,7 +47,6 @@ type Props = {
   canEdit: boolean;
   live: boolean; // false while replaying
   lens: Lens;
-  onOpen: (n: Node) => void;
   onClose: () => void;
 };
 
@@ -207,7 +207,7 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-function NodePanel({ node, nodes, edges, canEdit, lens, onOpen, onSelect }: Props & { node: Node }) {
+function NodePanel({ node, nodes, edges, canEdit, lens, onSelect }: Props & { node: Node }) {
   const detail = useQuery({ ...getNodeOptions({ path: { id: node.node_id } }), refetchOnMount: 'always' });
   const d = detail.data;
   const [alert, setAlert] = useState<Alert>();
@@ -235,9 +235,13 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onOpen, onSelect }: Prop
         </div>
       </header>
       {node.child_count > 0 && node.type !== 'stub' && (
-        <button className="btn primary wide" onClick={() => onOpen(node)}>
+        <Link
+          to="/"
+          search={(s) => ({ ...s, parent: node.node_id, expand: undefined, select: undefined })}
+          className="btn primary wide"
+        >
           Open {node.name} ({inside(node, lens)}) <ChevronRight size={15} />
-        </button>
+        </Link>
       )}
       {detail.error ? <ErrorBox error={detail.error} /> : !d ? <Empty>Loading...</Empty> : null}
       {d && (

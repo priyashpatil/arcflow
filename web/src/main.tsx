@@ -2,7 +2,7 @@ import '@fontsource-variable/inter';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createRouter, RouterProvider } from '@tanstack/react-router';
+import { createRouter, defaultStringifySearch, RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthProvider } from 'react-oidc-context';
@@ -10,6 +10,7 @@ import { getConfig } from './api';
 import { getConfigQueryKey } from './api/@tanstack/react-query.gen';
 import { AuthGate } from './auth';
 import { ErrorBox, setTimeZones } from './components/ui';
+import { canonicalSearch } from './map/Canvas';
 import { loadPrefs } from './prefs';
 import { routeTree } from './routeTree.gen';
 
@@ -29,6 +30,7 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: false,
+  stringifySearch: (s) => defaultStringifySearch(canonicalSearch(s)),
   defaultErrorComponent: ({ error }) => (
     <div className="page">
       <ErrorBox error={error} />

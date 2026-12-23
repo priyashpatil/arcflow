@@ -8,11 +8,14 @@ import type { TopologyQuery } from '../live';
 
 export type ReplayWindow = { minutes: number; from: string; to: string };
 
+// iso writes a time to the second, as frame times are.
+export const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+
 // replayWindow is the window of minutes ending at to, by default the
 // current minute.
 export const replayWindow = (minutes: number, to?: string): ReplayWindow => {
   const end = to ? new Date(to) : new Date(Math.floor(Date.now() / 60_000) * 60_000);
-  return { minutes, from: new Date(end.getTime() - minutes * 60_000).toISOString(), to: end.toISOString() };
+  return { minutes, from: iso(new Date(end.getTime() - minutes * 60_000)), to: iso(end) };
 };
 
 // useReplay loads past frames once and returns the map at the chosen frame:
@@ -75,7 +78,7 @@ export function ReplayBar({
 }: {
   rp: ReturnType<typeof useReplay>;
   win: ReplayWindow;
-  setWin: (w: ReplayWindow | null) => void;
+  setWin: (minutes: number | null) => void;
 }) {
   const at = rp.list[rp.index]?.at;
   return (
@@ -91,7 +94,7 @@ export function ReplayBar({
       <select
         name="replay-range"
         value={win.minutes}
-        onChange={(e) => setWin(replayWindow(Number(e.target.value)))}
+        onChange={(e) => setWin(Number(e.target.value))}
         aria-label="Replay range"
         title="Replay range"
       >

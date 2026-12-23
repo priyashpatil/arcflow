@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useRouteContext } from '@tanstack/react-router';
+import { Link, useNavigate, useRouteContext, useRouter } from '@tanstack/react-router';
 import {
   Background,
   ControlButton,
@@ -48,22 +48,42 @@ import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import { edgeLabel, layout, liftExternals, nodeSize, placeStubs, systemServices, type Box, type Layout, type XY } from './layout';
 import { alertsText, canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
-import { ReplayBar, replayWindow, useReplay, type ReplayWindow } from './Replay';
+import { iso, ReplayBar, replayWindow, useReplay } from './Replay';
 
-// expand holds stored node IDs, comma-separated, opened in place. replay is
-// the replay window in minutes, ending at to; at is the replayed frame.
+// expand holds stored node IDs, comma-separated, opened in place. select is
+// the selection by stored ID, so it outlasts a lens switch: node:<node id>,
+// link:<edge id> for the map link carrying that edge, alert:<alert id>, or
+// alerts for the alert list. replay is the replay window in minutes, ending
+// at to, or at the time replay began when to is absent; at is the replayed
+// frame.
 export type MapSearch = {
   lens?: Lens;
   depth?: 1 | 2 | 3;
   dir?: Direction;
   parent?: string;
   expand?: string;
+  select?: string;
   replay?: 15 | 60 | 360;
   to?: string;
   at?: string;
 };
 // alerts: the list of the view's firing alerts, id ''.
 export type Selection = { kind: 'node' | 'edge' | 'alert' | 'alerts'; id: string } | null;
+
+// canonicalSearch puts the map's parameters in a fixed order and leaves out
+// empty ones and defaults, so one view has one URL. lens and depth are left
+// out only while this browser's preference is the default too, so a link
+// still says what it shows to someone whose preferences differ.
+const order = ['lens', 'depth', 'dir', 'parent', 'expand', 'select', 'replay', 'to', 'at'];
+export function canonicalSearch(s: Record<string, unknown>) {
+  const p = loadPrefs();
+  const omit = (k: string, v: unknown) =>
+    v === undefined || v === null || v === '' || (k === 'lens' && v === 'service' && p.lens === 'service') || (k === 'depth' && v === 1 && p.depth === 1);
+  const out: Record<string, unknown> = {};
+  for (const k of [...order, ...Object.keys(s).filter((k) => !order.includes(k)).sort()]) if (k in s && !omit(k, s[k])) out[k] = s[k];
+  return out;
+}
+
 // Anchor is a node just opened or closed in place, held still on screen
 // until a layout shows it so or until passes. fit: refit the map instead,
 // as opening a network changes what the view is about. focus: its toggle
@@ -126,10 +146,21 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const q: TopologyQuery = { lens, depth, parent: search.parent, ...(expand.length ? { expand } : {}) };
   const scope = `${lens}|${search.parent ?? ''}`;
   const [hideSystem, setHideSystem] = useState(prefs.hideSystem);
-  const replay = useMemo(() => (search.replay ? replayWindow(search.replay, search.to) : null), [search.replay, search.to]);
-  const setReplay = (w: ReplayWindow | null) =>
-    set({ replay: w?.minutes as MapSearch['replay'], to: w?.to, at: undefined });
-  const setAt = (at?: string) => navigate({ to: '.', search: (old) => ({ ...old, at }), replace: true });
+  // Replay without to ends at the minute it began, kept while it lasts; a
+  // picked frame writes that end down, so the link replays the same frames.
+  const began = useRef<string>(undefined);
+  if (!search.replay) began.current = undefined;
+  else began.current ??= iso(new Date(Math.floor(Date.now() / 60_000) * 60_000));
+  const end = search.to ?? began.current;
+  const replay = useMemo(() => (search.replay ? replayWindow(search.replay, end) : null), [search.replay, end]);
+  // A new range keeps the end, and the frame when it is still inside.
+  const setReplay = (minutes: number | null) => {
+    const w = minutes ? replayWindow(minutes, end) : null;
+    const keep = w && search.at && search.at >= w.from && search.at <= w.to ? search.at : undefined;
+    set({ replay: (minutes ?? undefined) as MapSearch['replay'], to: w ? search.to : undefined, at: keep });
+  };
+  const setAt = (at?: string) =>
+    navigate({ to: '.', search: (old) => ({ ...old, at, to: old.to ?? (at ? began.current : undefined) }), replace: true });
   const live = useLiveTopology(q, true);
   const rp = useReplay(q, replay, search.at, setAt);
   const fresh = replay ? rp.topology : live.data;
@@ -177,25 +208,79 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
 
   const direction: Direction =
     search.dir ?? (prefs.direction !== 'auto' ? prefs.direction : undefined) ?? data?.layout.direction ?? 'right';
-  const [sel, setSel] = useState<Selection>(null);
   const me = useQuery(whoAmIOptions());
   const canEdit = me.data?.role === 'editor' || me.data?.role === 'admin';
   const anchor = useRef<Anchor>(undefined);
 
   const set = (s: Partial<MapSearch>) => navigate({ to: '.', search: (old) => ({ ...old, ...s }) });
-  const open = (n: Node) => set({ parent: n.node_id });
+  // A link opened as written, defaults and all, shows in the address bar in
+  // its canonical form.
+  const router = useRouter();
+  useEffect(() => {
+    const href = router.buildLocation({ to: '.', search: (old) => old }).href;
+    if (href !== location.pathname + location.search) router.history.replace(href);
+  }, []);
   // Stable between expand changes, so cards are not redrawn on every update.
+  // deselect also ends the selection in the same step.
   const toggle = useCallback(
-    (n: Node) => {
+    (n: Node, deselect?: boolean) => {
       const open = !expand.includes(n.node_id);
       const next = open ? [...expand, n.node_id] : expand.filter((id) => id !== n.node_id);
       const focus = !!document.activeElement?.closest(`.react-flow__node[data-id="${CSS.escape(n.id)}"]`);
       anchor.current = { id: n.id, open, until: Date.now() + 10_000, fit: n.type === 'network', focus };
-      navigate({ to: '.', search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined }) });
+      navigate({
+        to: '.',
+        search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined, ...(deselect ? { select: undefined } : {}) }),
+      });
     },
     [expand, navigate],
   );
-  useEffect(() => setSel(null), [scope]);
+
+  // The selection is the URL's select, found in the view: a node by its
+  // stored ID, preferring the card last clicked when a node shows more than
+  // once; a link by a stored edge it carries.
+  const picked = useRef<string>(undefined);
+  const [selKind, selRef] = (() => {
+    const s = search.select ?? '';
+    const i = s.indexOf(':');
+    return i < 0 ? [s, ''] : [s.slice(0, i), s.slice(i + 1)];
+  })();
+  const alerts = data?.alerts ?? [];
+  const selNode =
+    selKind === 'node'
+      ? (data?.nodes?.find((n) => n.id === picked.current && n.node_id === selRef) ??
+        data?.nodes?.find((n) => n.node_id === selRef && n.type !== 'stub'))
+      : undefined;
+  // A poll can drop a link for a moment, such as while its hosts are
+  // re-resolved; its panel then stays with the last values it had.
+  const lastEdge = useRef<Edge>(undefined);
+  const found = selKind === 'link' ? data?.edges?.find((e) => e.edge_ids?.includes(selRef)) : undefined;
+  if (found) lastEdge.current = found;
+  const selEdge = found ?? (selKind === 'link' && lastEdge.current?.edge_ids?.includes(selRef) ? lastEdge.current : undefined);
+  const selAlert = selKind === 'alert' ? alerts.find((a) => a.id === selRef) : undefined;
+  const selAlerts = selKind === 'alerts' && alerts.length > 0;
+  const sel: Selection = selNode
+    ? { kind: 'node', id: selNode.id }
+    : selEdge
+      ? { kind: 'edge', id: selEdge.id }
+      : selAlert
+        ? { kind: 'alert', id: selAlert.id }
+        : selAlerts
+          ? { kind: 'alerts', id: '' }
+          : null;
+  // Selecting is a step Back undoes; replace is for corrections.
+  const setSel = (s: Selection, replace = false) => {
+    let v: string | undefined;
+    if (s?.kind === 'node') {
+      const n = data?.nodes?.find((x) => x.id === s.id);
+      picked.current = n?.id;
+      v = n && `node:${n.node_id}`;
+    } else if (s?.kind === 'edge') {
+      const e = data?.edges?.find((x) => x.id === s.id)?.edge_ids?.[0];
+      v = e && `link:${e}`;
+    } else if (s) v = s.kind === 'alert' ? `alert:${s.id}` : 'alerts';
+    if (v !== search.select) navigate({ to: '.', search: (old) => ({ ...old, select: v }), replace });
+  };
   // Closing a panel puts focus back on what opened it: the card, the link,
   // or the alerts button.
   const closePanel = () => {
@@ -206,28 +291,20 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     if (opener) requestAnimationFrame(() => focusQuietly(document.querySelector<HTMLElement>(opener)));
   };
 
-  const alerts = data?.alerts ?? [];
-  const selNode = sel?.kind === 'node' ? data?.nodes?.find((n) => n.id === sel.id) : undefined;
-  // A poll can drop a link for a moment, such as while its hosts are
-  // re-resolved; its panel then stays with the last values it had.
-  const lastEdge = useRef<Edge>(undefined);
-  const found = sel?.kind === 'edge' ? data?.edges?.find((e) => e.id === sel.id) : undefined;
-  if (found) lastEdge.current = found;
-  const selEdge = found ?? (sel?.kind === 'edge' && lastEdge.current?.id === sel.id ? lastEdge.current : undefined);
-  const selAlert = sel?.kind === 'alert' ? alerts.find((a) => a.id === sel.id) : undefined;
-  // A selection whose node, link, or alert left the map, such as a card in
-  // a host closed by Back, ends, so nothing stays dimmed around it.
-  const selAlerts = sel?.kind === 'alerts' && alerts.length > 0;
-  const gone = !!sel && !!data && !selNode && !selEdge && !selAlert && !selAlerts;
+  // A selection the view doesn't hold, such as a card in a host closed by
+  // Back or an ID from an old link, is dropped from the URL once the view
+  // has loaded, so nothing stays dimmed around it.
+  const pending = useRef<{ path: string[]; until: number }>(undefined);
+  const gone = !!search.select && !!fresh && !sel && !pending.current;
   useEffect(() => {
-    if (gone) setSel(null);
+    if (gone) navigate({ to: '.', search: (old) => ({ ...old, select: undefined }), replace: true });
   }, [gone]);
 
   // Picking an alert on a node opens the nodes on the way to it in place,
-  // holding the outermost still, then selects the node once it is drawn,
-  // or the nearest shown node on the way when it can't be, such as a
-  // hidden system service. reveal asks the canvas to bring it into view.
-  const pending = useRef<{ path: string[]; until: number }>(undefined);
+  // holding the outermost still, and selects the node in the same step;
+  // once it is drawn the canvas brings it into view (reveal). When it can't
+  // be drawn, such as a hidden system service, the nearest shown node on the
+  // way is selected instead.
   const reveal = useRef<string>(undefined);
   const reach = () => {
     const p = pending.current;
@@ -240,38 +317,38 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     const hit = target ?? p.path.map(shown).filter(Boolean).at(-1);
     if (hit) {
       reveal.current = hit.id;
-      setSel({ kind: 'node', id: hit.id });
-    }
+      picked.current = hit.id;
+      if (!target) setSel({ kind: 'node', id: hit.id }, true);
+    } else setSel(null, true);
   };
-  useEffect(reach, [drawn]);
+  useEffect(reach, [drawn, search.select]);
   const pickAlert = (a: MapAlert) => {
     if (!a.node_id || !a.path?.length) return setSel({ kind: 'alert', id: a.id });
     const nodes = data?.nodes ?? [];
     const shut = a.path.slice(0, -1).filter((id) => !nodes.some((n) => n.node_id === id && n.type !== 'stub' && !n.collapsed));
     pending.current = { path: a.path, until: Date.now() + 10_000 };
-    if (!shut.length) return reach();
     const outer = nodes.find((n) => n.node_id === shut[0] && n.type !== 'stub');
     if (outer) anchor.current = { id: outer.id, open: true, until: Date.now() + 10_000, fit: outer.type === 'network', focus: false };
     const next = [...new Set([...expand, ...shut])].sort();
-    navigate({ to: '.', search: (old) => ({ ...old, expand: next.join(',') }) });
+    navigate({ to: '.', search: (old) => ({ ...old, expand: next.length ? next.join(',') : undefined, select: `node:${a.node_id}` }) });
   };
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
   return (
     <>
       <header className="topbar">
-        <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined })} className="brand">
+        <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })} className="brand">
           <span className="logo" />
           <b>ArcFlow</b>
         </Link>
         <nav className="crumbs" aria-label="Where you are">
-          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined })}>
+          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })}>
             All networks
           </Link>
           {(data?.path ?? []).map((p) => (
             <Fragment key={p.node_id}>
               <ChevronRight size={14} className="sep" />
-              <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined })}>
+              <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined, select: undefined })}>
                 {p.name}
                 <span className="level">{p.type}</span>
               </Link>
@@ -319,7 +396,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             <button
               className={replay ? 'on' : ''}
               aria-pressed={!!replay}
-              onClick={() => !replay && setReplay(replayWindow(15))}
+              onClick={() => !replay && setReplay(15)}
               title="Replay the last minutes"
             >
               <History size={15} />
@@ -393,7 +470,6 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               canEdit={canEdit && !replay}
               live={!replay}
               lens={lens}
-              onOpen={open}
               onClose={closePanel}
             />
           )}
@@ -547,7 +623,7 @@ function Canvas(props: {
   expand: string[];
   sel: Selection;
   setSel: (s: Selection) => void;
-  onToggle: (n: Node) => void;
+  onToggle: (n: Node, deselect?: boolean) => void;
   anchor: RefObject<Anchor | undefined>;
   reveal: RefObject<string | undefined>;
   silent: Set<string>;
@@ -976,8 +1052,7 @@ function Canvas(props: {
           // Opens as the toggle button does, so the first click's panel goes
           // away. It never closes: a frame's empty space is easy to hit.
           if (!canExpand(n.data.node)) return;
-          setSel(null);
-          onToggle(n.data.node);
+          onToggle(n.data.node, true);
         }}
         onEdgeClick={(_, e) => setSel({ kind: 'edge', id: e.id })}
         onPaneClick={() => setSel(null)}

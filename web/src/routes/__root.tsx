@@ -15,6 +15,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     dir: pick(s.dir, ['right', 'down', 'left', 'up'] as const),
     parent: typeof s.parent === 'string' ? s.parent : undefined,
     expand: typeof s.expand === 'string' && s.expand ? s.expand : undefined,
+    select: typeof s.select === 'string' && s.select ? s.select : undefined,
     replay: pick(Number(s.replay), [15, 60, 360] as const),
     to: typeof s.to === 'string' && !isNaN(Date.parse(s.to)) ? s.to : undefined,
     at: typeof s.at === 'string' && s.at ? s.at : undefined,
