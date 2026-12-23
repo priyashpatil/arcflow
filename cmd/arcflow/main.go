@@ -162,10 +162,14 @@ func keyProvider() (keys.Provider, error) {
 		}
 		return keys.NewLocal(cur, prev)
 	case "openbao":
-		// The token file is kept, not read once, so a renewed token in it is
-		// picked up; see keys.OpenBao.
-		return keys.NewOpenBao(os.Getenv("ARCFLOW_OPENBAO_ADDR"), os.Getenv("ARCFLOW_OPENBAO_TOKEN"),
-			os.Getenv("ARCFLOW_OPENBAO_TOKEN_FILE"), os.Getenv("ARCFLOW_OPENBAO_MOUNT"), os.Getenv("ARCFLOW_OPENBAO_KEY"))
+		// The token and secret ID files are kept, not read once, so a renewed
+		// token or rotated secret ID in them is picked up; see keys.OpenBao.
+		return keys.NewOpenBao(os.Getenv("ARCFLOW_OPENBAO_ADDR"), keys.Auth{
+			Token:        os.Getenv("ARCFLOW_OPENBAO_TOKEN"),
+			TokenFile:    os.Getenv("ARCFLOW_OPENBAO_TOKEN_FILE"),
+			RoleID:       os.Getenv("ARCFLOW_OPENBAO_ROLE_ID"),
+			SecretIDFile: os.Getenv("ARCFLOW_OPENBAO_SECRET_ID_FILE"),
+		}, os.Getenv("ARCFLOW_OPENBAO_MOUNT"), os.Getenv("ARCFLOW_OPENBAO_KEY"))
 	default:
 		return nil, fmt.Errorf("ARCFLOW_SECRETS_PROVIDER %q: want local or openbao", p)
 	}

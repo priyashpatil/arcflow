@@ -195,6 +195,8 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_SECRETS_PREVIOUS_KEY` | none                 | old key, for rotation   |
 | `ARCFLOW_OPENBAO_ADDR`         | none                 | OpenBao URL             |
 | `ARCFLOW_OPENBAO_TOKEN`        | none                 | OpenBao token           |
+| `ARCFLOW_OPENBAO_ROLE_ID`      | none                 | AppRole role ID         |
+| `ARCFLOW_OPENBAO_SECRET_ID_FILE` | none               | AppRole secret ID file  |
 | `ARCFLOW_OPENBAO_MOUNT`        | `transit`            | Transit mount           |
 | `ARCFLOW_OPENBAO_KEY`          | none                 | Transit key name        |
 | `ARCFLOW_LISTEN`               | `:8080`              | listen address          |
@@ -216,10 +218,12 @@ durations, such as `90s`, `2m`, or `24h`.
 - `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval.
   `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`.
 - With `openbao`, the token needs `encrypt`, `decrypt`, and `rewrap` on the
-  Transit key. ArcFlow never renews it. Run OpenBao Agent with AppRole
-  auto-auth and a file sink, and set `ARCFLOW_OPENBAO_TOKEN_FILE` to that
-  file: when OpenBao refuses the token, ArcFlow rereads the file. A token in
-  `ARCFLOW_OPENBAO_TOKEN` must outlive the server or be renewed from outside.
+  Transit key. Prefer an AppRole at the `approle` mount: set
+  `ARCFLOW_OPENBAO_ROLE_ID` and `ARCFLOW_OPENBAO_SECRET_ID_FILE`, and
+  ArcFlow logs in again, rereading the secret ID, whenever OpenBao refuses
+  its token. Or point `ARCFLOW_OPENBAO_TOKEN_FILE` at an OpenBao Agent file
+  sink, which ArcFlow rereads then. A token in `ARCFLOW_OPENBAO_TOKEN` must
+  outlive the server or be renewed from outside.
 - Icon overrides may use names from `ARCFLOW_ICON_CDN`, or https URLs on
   its origin or one listed in `ARCFLOW_ICON_ORIGINS`, such as
   `https://icons.example.com`; the page loads images only from those.

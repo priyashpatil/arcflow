@@ -161,24 +161,42 @@ type OpenBao struct {
 	Addr, Mount, Key string
 	HTTP             *http.Client
 
-	tokenFile string // reread when OpenBao refuses the token, so an agent can replace it
-	mu        sync.Mutex
-	token     string
+	refresh func(context.Context) (string, error) // a new token once OpenBao refuses one; nil for a fixed token
+	mu      sync.Mutex
+	token   string
 }
 
-// NewOpenBao returns a Transit provider; mount defaults to "transit". The
-// token is token, else the contents of tokenFile.
-func NewOpenBao(addr, token, tokenFile, mount, key string) (*OpenBao, error) {
-	o := &OpenBao{Addr: strings.TrimRight(addr, "/"), Mount: mount, Key: key, token: token,
+// Auth is how the provider gets its token, in this order: Token as given;
+// TokenFile, reread when OpenBao refuses the token, so an agent can replace
+// it; or an AppRole login with RoleID and the secret ID read from
+// SecretIDFile, repeated when OpenBao refuses the token.
+type Auth struct {
+	Token, TokenFile     string
+	RoleID, SecretIDFile string
+}
+
+// NewOpenBao returns a Transit provider; mount defaults to "transit".
+func NewOpenBao(addr string, auth Auth, mount, key string) (*OpenBao, error) {
+	o := &OpenBao{Addr: strings.TrimRight(addr, "/"), Mount: mount, Key: key, token: auth.Token,
 		HTTP: &http.Client{Timeout: 10 * time.Second}}
-	if token == "" && tokenFile != "" {
-		o.tokenFile = tokenFile
-		if _, err := o.reloadToken(); err != nil {
+	if addr == "" || key == "" {
+		return nil, errors.New("openbao needs an address and a transit key name")
+	}
+	switch {
+	case auth.Token != "":
+	case auth.TokenFile != "":
+		o.refresh = func(context.Context) (string, error) { return readTrimmed(auth.TokenFile) }
+	case auth.RoleID != "" && auth.SecretIDFile != "":
+		o.refresh = func(ctx context.Context) (string, error) { return o.login(ctx, auth.RoleID, auth.SecretIDFile) }
+	default:
+		return nil, errors.New("openbao needs a token, a token file, or an AppRole role ID and secret ID")
+	}
+	if o.refresh != nil {
+		t, err := o.refresh(context.Background())
+		if err != nil {
 			return nil, err
 		}
-	}
-	if addr == "" || o.token == "" || key == "" {
-		return nil, errors.New("openbao needs an address, a token, and a transit key name")
+		o.token = t
 	}
 	if o.Mount == "" {
 		o.Mount = "transit"
@@ -186,20 +204,41 @@ func NewOpenBao(addr, token, tokenFile, mount, key string) (*OpenBao, error) {
 	return o, nil
 }
 
-// reloadToken rereads the token file and reports whether the token changed.
-func (o *OpenBao) reloadToken() (bool, error) {
-	b, err := os.ReadFile(o.tokenFile)
+func readTrimmed(path string) (string, error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return false, fmt.Errorf("read openbao token: %w", err)
+		return "", fmt.Errorf("read openbao credential: %w", err)
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	t := strings.TrimSpace(string(b))
-	changed := t != "" && t != o.token
-	if changed {
-		o.token = t
+	return strings.TrimSpace(string(b)), nil
+}
+
+// login gets a token from the AppRole auth method mounted at approle. The
+// secret ID is read on each login, so a rotated one is picked up.
+func (o *OpenBao) login(ctx context.Context, roleID, secretIDFile string) (string, error) {
+	secretID, err := readTrimmed(secretIDFile)
+	if err != nil {
+		return "", err
 	}
-	return changed, nil
+	b, _ := json.Marshal(map[string]string{"role_id": roleID, "secret_id": secretID})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/auth/approle/login", bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := o.HTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("openbao approle login: %w", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil || resp.StatusCode != http.StatusOK || out.Auth.ClientToken == "" {
+		return "", fmt.Errorf("openbao approle login: %s", resp.Status)
+	}
+	return out.Auth.ClientToken, nil
 }
 
 func (o *OpenBao) currentToken() string {
@@ -241,15 +280,23 @@ func (o *OpenBao) Rewrap(ctx context.Context, wrapped []byte, keyName string, ve
 	return []byte(out.Ciphertext), o.Key, nv, nv != ver, nil
 }
 
-// call runs a Transit operation. When OpenBao refuses the token and the token
-// file holds a new one, such as one OpenBao Agent renewed or logged in
-// again for, it retries once with that.
+// call runs a Transit operation. When OpenBao refuses the token and a new
+// one can be had, from the token file or an AppRole login, it retries once
+// with that.
 func (o *OpenBao) call(ctx context.Context, op string, body map[string]string, data any) error {
 	status, raw, err := o.post(ctx, op, body)
-	if status == http.StatusForbidden && o.tokenFile != "" {
-		if changed, rerr := o.reloadToken(); rerr != nil {
+	if status == http.StatusForbidden && o.refresh != nil {
+		t, rerr := o.refresh(ctx)
+		if rerr != nil {
 			return rerr
-		} else if changed {
+		}
+		o.mu.Lock()
+		changed := t != "" && t != o.token
+		if changed {
+			o.token = t
+		}
+		o.mu.Unlock()
+		if changed {
 			status, raw, err = o.post(ctx, op, body)
 		}
 	}
