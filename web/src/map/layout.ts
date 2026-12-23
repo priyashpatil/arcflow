@@ -63,6 +63,16 @@ export function systemServices(nodes: Node[], edges: Edge[]) {
   return new Set([...reach].filter((id) => kind.get(id) === 'systemd' || peers.get(id)!.every((p) => kind.has(p))));
 }
 
+// liftExternals draws a network's externals beside its frame rather than in
+// it: they are outside the network, so their links cross its border.
+export function liftExternals(nodes: Node[]): Node[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  return nodes.map((n) => {
+    const p = n.parent_id ? byId.get(n.parent_id) : undefined;
+    return n.type === 'external' && p?.type === 'network' ? { ...n, parent_id: p.parent_id } : n;
+  });
+}
+
 // placeStubs puts each stub in the innermost frame holding everything it
 // links to, so it sits next to them instead of outside the frame.
 export function placeStubs(nodes: Node[], edges: Edge[]): Node[] {

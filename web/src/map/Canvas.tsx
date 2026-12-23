@@ -46,7 +46,7 @@ import { Empty, errorText, Menu } from '../components/ui';
 import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
-import { edgeLabel, layout, nodeSize, placeStubs, systemServices, type Box, type Layout, type XY } from './layout';
+import { edgeLabel, layout, liftExternals, nodeSize, placeStubs, systemServices, type Box, type Layout, type XY } from './layout';
 import { canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { ReplayBar, replayWindow, useReplay, type ReplayWindow } from './Replay';
 
@@ -528,7 +528,9 @@ function Canvas(props: {
   const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, silent, hidden } = props;
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
-  const nodes = useKeep(useMemo(() => placeStubs(data.nodes ?? [], data.edges ?? []), [data.nodes, data.edges]));
+  const nodes = useKeep(
+    useMemo(() => placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), [data.nodes, data.edges]),
+  );
   const edges = useKeep(useMemo(() => validEdges(nodes, data.edges ?? []), [nodes, data.edges]));
   const frames = useMemo(() => new Set(nodes.flatMap((n) => (n.parent_id ? [n.parent_id] : []))), [nodes]);
 
