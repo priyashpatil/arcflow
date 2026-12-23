@@ -10,6 +10,9 @@ func TestRoleOf(t *testing.T) {
 		"groups":        []any{"/ops/viewers", "/arcflow-viewer"},
 		"plain":         "admin",
 		"realm_access2": "x",
+		"resource_access": map[string]any{
+			"arcflow.example.com": map[string]any{"roles": []any{"arcflow-editor"}},
+		},
 	}
 	m := map[string]string{"arcflow-viewer": Viewer, "arcflow-editor": Editor, "arcflow-admin": Admin}
 	for _, tc := range []struct{ claim, want string }{
@@ -18,6 +21,7 @@ func TestRoleOf(t *testing.T) {
 		{"groups", Viewer},            // leading slash stripped
 		{"missing", ""},
 		{"realm_access.roles.x", ""},
+		{"resource_access.arcflow.example.com.roles", Editor}, // a key holding dots on the path
 	} {
 		if got := RoleOf(claims, tc.claim, m); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.claim, got, tc.want)

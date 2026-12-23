@@ -136,19 +136,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 // set of strings (list items, object keys, or one string, each without a
 // leading "/"), maps each, and returns the highest role.
 func RoleOf(claims map[string]any, claim string, roleMap map[string]string) string {
-	val, ok := claims[claim]
-	if !ok {
-		var cur any = claims
-		for _, part := range strings.Split(claim, ".") {
-			m, isMap := cur.(map[string]any)
-			if !isMap {
-				cur = nil
-				break
-			}
-			cur = m[part]
-		}
-		val = cur
-	}
+	val, _ := lookup(claims, strings.Split(claim, "."))
 	var values []string
 	switch x := val.(type) {
 	case string:
@@ -176,4 +164,25 @@ func RoleOf(claims map[string]any, claim string, roleMap map[string]string) stri
 		}
 	}
 	return best
+}
+
+// lookup follows a dot path, trying the longest key at each level first, so
+// a key that holds dots, such as Keycloak's resource_access.<client ID> for
+// a client ID like app.example.com, is found too.
+func lookup(cur any, parts []string) (any, bool) {
+	if len(parts) == 0 {
+		return cur, true
+	}
+	m, ok := cur.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	for i := len(parts); i >= 1; i-- {
+		if v, ok := m[strings.Join(parts[:i], ".")]; ok {
+			if r, ok := lookup(v, parts[i:]); ok {
+				return r, true
+			}
+		}
+	}
+	return nil, false
 }
