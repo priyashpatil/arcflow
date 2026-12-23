@@ -95,5 +95,115 @@ services:
       - ./rules:/rules:ro
     depends_on: [victoriametrics]
 
+  # ArcFlow, configured as in production: a datasource and OIDC settings.
+  # It shares zitadel-local's network, where localhost:8080 is Zitadel, so
+  # the issuer URL is the same inside the lab and in the browser.
+  arcflow:
+    build:
+      context: ..
+    environment:
+      ARCFLOW_DATABASE_URL: postgres://arcflow:arcflow@arcflow-db:5432/arcflow?sslmode=disable
+      ARCFLOW_CONFIG_FILE: /lab/arcflow.env # OIDC settings, written by zitadel-bootstrap
+      ARCFLOW_SECRETS_KEY: 6c61622d6f6e6c792d6b65792d6e6f742d666f722d70726f64756374696f6e21
+      ARCFLOW_LISTEN: :8000
+      ARCFLOW_STRUCTURE_INTERVAL: 30s
+    volumes:
+      - lab-state:/lab:ro
+    network_mode: service:zitadel-local
+    healthcheck:
+      test: ["CMD", "/arcflow", "healthcheck"]
+      interval: 5s
+    depends_on:
+      arcflow-db: { condition: service_healthy }
+      zitadel-bootstrap: { condition: service_completed_successfully }
+
+  arcflow-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: arcflow
+      POSTGRES_PASSWORD: arcflow
+    volumes:
+      - arcflow-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "arcflow"]
+      interval: 5s
+
+  # Registers VictoriaMetrics as a datasource and prints how to get a token.
+  seed:
+    image: alpine:3.22
+    entrypoint: ["sh", "-c", "apk add -q --no-cache curl jq && exec sh /seed.sh \"$$@\"", "seed"]
+    volumes:
+      - ./seed/seed.sh:/seed.sh:ro
+      - lab-state:/lab:ro
+    network_mode: service:zitadel-local
+    depends_on:
+      arcflow: { condition: service_healthy }
+
+  # The lab's identity provider, with its own database; never part of ArcFlow.
+  zitadel:
+    image: ghcr.io/zitadel/zitadel:v4.23.2
+    command: ["start-from-init", "--masterkey", "MasterkeyNeedsToHave32Characters"]
+    user: "0"
+    environment:
+      ZITADEL_PORT: 8080
+      ZITADEL_EXTERNALDOMAIN: localhost
+      ZITADEL_EXTERNALPORT: 8080
+      ZITADEL_EXTERNALSECURE: "false"
+      ZITADEL_TLS_ENABLED: "false"
+      ZITADEL_DATABASE_POSTGRES_DSN: postgresql://zitadel:zitadel@zitadel-db:5432/zitadel?sslmode=disable
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "false" # the built-in login; no login container
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: lab-bootstrap
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: lab-bootstrap
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      ZITADEL_FIRSTINSTANCE_PATPATH: /zitadel/bootstrap/admin.pat
+    volumes:
+      - zitadel-bootstrap:/zitadel/bootstrap
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 5s
+      start_period: 20s
+      retries: 30
+    depends_on:
+      zitadel-db: { condition: service_healthy }
+
+  zitadel-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: zitadel
+      POSTGRES_PASSWORD: zitadel
+    volumes:
+      - zitadel-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zitadel"]
+      interval: 5s
+
+  # Owns the network that arcflow, zitadel-bootstrap, and seed share: its
+  # localhost:8080 forwards to Zitadel, keeping the Host header Zitadel
+  # expects, and it publishes ArcFlow's port.
+  zitadel-local:
+    image: alpine/socat
+    command: ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:zitadel:8080"]
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  zitadel-bootstrap:
+    image: alpine:3.22
+    entrypoint: ["sh", "-c", "apk add -q --no-cache curl jq && exec sh /bootstrap.sh"]
+    volumes:
+      - ./zitadel/bootstrap.sh:/bootstrap.sh:ro
+      - zitadel-bootstrap:/zitadel/bootstrap:ro
+      - lab-state:/lab
+    network_mode: service:zitadel-local
+    depends_on:
+      zitadel: { condition: service_healthy }
+      zitadel-local: { condition: service_started }
+
 volumes:
   victoriametrics:
+  arcflow-db:
+  zitadel-db:
+  zitadel-bootstrap:
+  lab-state:

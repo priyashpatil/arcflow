@@ -43,12 +43,15 @@ exporters; everything from the metrics database onward is the real thing.
   traffic; it reports under its own `network`, apart from the simulation.
 - **ArcFlow and its Postgres**: the server under test, built from the repo.
 - **Zitadel**: the lab's identity provider, with its own Postgres; not part
-  of ArcFlow and never shipped with it.
+  of ArcFlow and never shipped with it. ArcFlow and the scripts share the
+  `zitadel-local` network, where `localhost:8080` forwards to Zitadel, so
+  the issuer URL is the same for them and for the browser.
 - **Zitadel bootstrap** (`lab/zitadel`): a script that creates the project,
-  the viewer, editor, and admin roles, an SPA application and a machine user
-  that both issue JWT access tokens, and prints a token for `curl`.
+  the viewer, editor, and admin roles with one user each, an SPA application
+  and a machine user that both issue JWT access tokens, and writes ArcFlow's
+  OIDC settings to the config file ArcFlow reads.
 - **Seed** (`lab/seed`): registers the lab's VictoriaMetrics as a datasource
-  through the API with an admin token.
+  through the API as the machine user, and prints a token for `curl`.
 - **Compose file** (`lab/compose.yaml`): runs all of the above on the
   developer's machine (OrbStack).
 

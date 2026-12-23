@@ -33,6 +33,11 @@ import (
 var version = "dev" // set with -ldflags "-X main.version=..."
 
 func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := loadConfigFile(os.Getenv("ARCFLOW_CONFIG_FILE")); err != nil {
+		log.Error("read config file", "err", err)
+		os.Exit(1)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
@@ -40,11 +45,36 @@ func main() {
 		os.Stdout.Write(api.OpenAPI(version))
 		return
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
 		log.Error("arcflow stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// loadConfigFile sets each NAME=VALUE line of the file as a setting, unless
+// the environment already sets it. Blank lines and # comments are skipped.
+func loadConfigFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			return fmt.Errorf("%s:%d: want NAME=VALUE", path, i+1)
+		}
+		if _, set := os.LookupEnv(strings.TrimSpace(k)); !set {
+			os.Setenv(strings.TrimSpace(k), strings.TrimSpace(v))
+		}
+	}
+	return nil
 }
 
 // env reads a setting, falling back to def.
