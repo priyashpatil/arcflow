@@ -9,6 +9,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 
@@ -66,31 +67,39 @@ func (s *Store) Open(ctx context.Context, sec db.Secret) ([]byte, error) {
 	return pt, nil
 }
 
-// Rotate rewraps every data key not yet on the provider's current key and
-// returns how many changed. Ciphertexts are untouched.
-func (s *Store) Rotate(ctx context.Context, q *db.Queries) (int, error) {
+// Rotate rewraps every data key not yet on the provider's current key. It
+// logs each secret it cannot rewrap and goes on, and returns how many
+// changed and how many failed, which stay on an older key. Ciphertexts are
+// untouched.
+func (s *Store) Rotate(ctx context.Context, q *db.Queries, log *slog.Logger) (rewrapped, failed int, err error) {
 	all, err := q.AllSecrets(ctx)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	n := 0
 	for _, sec := range all {
-		if sec.KeyProvider != s.p.Name() {
-			return n, fmt.Errorf("secret %s was sealed with key provider %s, server uses %s", sec.ID, sec.KeyProvider, s.p.Name())
+		changed, err := s.rewrap(ctx, q, sec)
+		switch {
+		case err != nil:
+			log.Error("rewrap secret", "secret", sec.ID, "err", err)
+			failed++
+		case changed:
+			rewrapped++
 		}
-		out, name, ver, changed, err := s.p.Rewrap(ctx, sec.WrappedKey, sec.KeyName, sec.KeyVersion, sec.ID[:])
-		if err != nil {
-			return n, fmt.Errorf("rewrap secret %s: %w", sec.ID, err)
-		}
-		if !changed {
-			continue
-		}
-		if err := q.RewrapSecret(ctx, db.RewrapSecretParams{WrappedKey: out, KeyProvider: s.p.Name(), KeyName: name, KeyVersion: ver, ID: sec.ID}); err != nil {
-			return n, err
-		}
-		n++
 	}
-	return n, nil
+	return rewrapped, failed, nil
+}
+
+// rewrap moves one secret's data key onto the current key, and says
+// whether it was on another.
+func (s *Store) rewrap(ctx context.Context, q *db.Queries, sec db.Secret) (bool, error) {
+	if sec.KeyProvider != s.p.Name() {
+		return false, fmt.Errorf("sealed with key provider %s, server uses %s", sec.KeyProvider, s.p.Name())
+	}
+	out, name, ver, changed, err := s.p.Rewrap(ctx, sec.WrappedKey, sec.KeyName, sec.KeyVersion, sec.ID[:])
+	if err != nil || !changed {
+		return false, err
+	}
+	return true, q.RewrapSecret(ctx, db.RewrapSecretParams{WrappedKey: out, KeyProvider: s.p.Name(), KeyName: name, KeyVersion: ver, ID: sec.ID})
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {

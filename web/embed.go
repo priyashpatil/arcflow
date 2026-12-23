@@ -35,7 +35,7 @@ func Handler(issuer string, imgSources []string) http.Handler {
 			return
 		}
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if _, err := fs.Stat(root, name); name != "" && err == nil {
+		if fi, err := fs.Stat(root, name); name != "" && err == nil && !fi.IsDir() {
 			if strings.HasPrefix(name, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			}

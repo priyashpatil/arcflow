@@ -36,6 +36,8 @@ func TestLoadRefusesABadFile(t *testing.T) {
 		"url password":   {"datasources: [{name: m, kind: prometheus, url: 'htp://u:hunter2@x'}]", "want an http"},
 		"auth header":    {"datasources: [{name: m, kind: prometheus, url: 'http://x', headers: {Authorization: 'Bearer t'}}]", "token_file"},
 		"unknown kind":   {"datasources: [{name: m, kind: loki, url: 'http://x'}]", "kind"},
+		"url query":      {"datasources: [{name: m, kind: prometheus, url: 'http://x/?a=b'}]", "query"},
+		"url fragment":   {"datasources: [{name: m, kind: prometheus, url: 'http://x/#a'}]", "fragment"},
 		"inline secret":  {"datasources: [{name: m, kind: prometheus, url: 'http://x', auth: {type: bearer, token: s3cr3t}}]", "field token not found"},
 		"missing secret": {"datasources: [{name: m, kind: prometheus, url: 'http://x', auth: {type: bearer, token_file: nope}}]", "token_file"},
 		"credentials":    {"datasources: [{name: m, kind: prometheus, url: 'http://u:p@x'}]", "credentials"},

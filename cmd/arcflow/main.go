@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/priyashpatil/arcflow/internal/api"
@@ -280,10 +282,8 @@ func run(log *slog.Logger) error {
 	}
 	q := db.New(pool)
 	sec := secrets.New(provider)
-	if n, err := sec.Rotate(ctx, q); err != nil {
+	if err := rewrap(ctx, q, sec, log); err != nil {
 		log.Error("rewrap secrets", "err", err)
-	} else if n > 0 {
-		log.Info("rewrapped secrets onto the current key", "count", n)
 	}
 	// The poll manager's first Sync, in Run, starts what this changed.
 	if dsFile != "" {
@@ -297,6 +297,9 @@ func run(log *slog.Logger) error {
 		return err
 	} else if n > 0 {
 		log.Info("ARCFLOW_DATASOURCES_FILE is unset; the datasources it set can now be changed in ArcFlow", "count", n)
+		if err := audit(ctx, q, "datasources file", "datasource.release", map[string]any{"count": n}); err != nil {
+			return err
+		}
 	}
 
 	polls := poll.New(q, store.New(pool, store.Windows{ArchiveAfter: archiveAfter, Retention: retention}), sec,
@@ -327,10 +330,16 @@ func run(log *slog.Logger) error {
 		IconOrigins:      iconOrigins,
 		DefaultDirection: direction,
 		TrustedProxies:   proxies,
+		Retention:        retention,
 	}, log)
 	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER"), iconOrigins))
 
-	srv := &http.Server{Addr: env("ARCFLOW_LISTEN", ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	// No ReadTimeout or WriteTimeout: either would end event streams, which
+	// stay open for as long as a map does; huma bounds each body read.
+	srv := &http.Server{
+		Addr: env("ARCFLOW_LISTEN", ":8080"), Handler: handler,
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
+	}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -342,6 +351,30 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// rewrap moves every secret onto the current key, logs and audits the
+// count, and warns about secrets left on an older key.
+func rewrap(ctx context.Context, q *db.Queries, sec *secrets.Store, log *slog.Logger) error {
+	n, failed, err := sec.Rotate(ctx, q, log)
+	if err != nil {
+		return err
+	}
+	if failed > 0 {
+		log.Warn("secrets left on an older key or provider; see the rewrap errors", "count", failed)
+	}
+	if n == 0 {
+		return nil
+	}
+	log.Info("rewrapped secrets onto the current key", "count", n)
+	return audit(ctx, q, "key rotation", "secrets.rewrap", map[string]any{"count": n, "failed": failed})
+}
+
+// audit records a change the server made on its own.
+func audit(ctx context.Context, q *db.Queries, actor, action string, details map[string]any) error {
+	id, _ := uuid.NewV7()
+	d, _ := json.Marshal(details)
+	return q.InsertAuditEvent(ctx, db.InsertAuditEventParams{ID: id, ActorType: "system", ActorName: actor, Action: action, Details: d})
 }
 
 // healthcheck probes /healthz on the local listener.

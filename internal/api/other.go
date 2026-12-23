@@ -51,10 +51,10 @@ type AuditEvent struct {
 
 type auditInput struct {
 	PageQuery
-	ActorID    string `query:"actor_id"`
-	Action     string `query:"action"`
-	TargetType string `query:"target_type"`
-	TargetID   string `query:"target_id"`
+	ActorID    string `query:"actor_id" maxLength:"255"`
+	Action     string `query:"action" maxLength:"100"`
+	TargetType string `query:"target_type" maxLength:"100"`
+	TargetID   string `query:"target_id" maxLength:"255"`
 }
 
 // Health is a probe's answer.
@@ -63,7 +63,7 @@ type Health struct {
 }
 
 func (s *Server) registerOther() {
-	cfg := op(http.MethodGet, "/config", "getConfig", "", "Sign-in settings for the web app")
+	cfg := op(http.MethodGet, "/config", "getConfig", public, "Sign-in settings for the web app")
 	huma.Register(s.api, cfg, func(ctx context.Context, _ *struct{}) (*struct{ Body ClientConfig }, error) {
 		return &struct{ Body ClientConfig }{ClientConfig{
 			OIDC:     OIDCConfig{Issuer: s.cfg.OIDCIssuer, ClientID: s.cfg.OIDCClientID, Scopes: s.cfg.OIDCScopes},
@@ -112,7 +112,8 @@ func (s *Server) registerOther() {
 		})
 
 	health := func(path, id, summary string, ready func(context.Context) bool) {
-		huma.Register(s.api, huma.Operation{OperationID: id, Method: http.MethodGet, Path: path, Summary: summary, Errors: []int{503}},
+		huma.Register(s.api, huma.Operation{OperationID: id, Method: http.MethodGet, Path: path, Summary: summary, Errors: []int{503},
+			Metadata: map[string]any{"role": public}},
 			func(ctx context.Context, _ *struct{}) (*struct{ Body Health }, error) {
 				if !ready(ctx) {
 					return nil, huma.Error503ServiceUnavailable("starting")

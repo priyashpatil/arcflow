@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -311,7 +312,8 @@ func (o *OpenBao) call(ctx context.Context, op string, body map[string]string, d
 		return err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("openbao %s: %d %s: %.200s", op, status, http.StatusText(status), raw)
+		slog.Warn("openbao refused", "op", op, "status", status, "body", fmt.Sprintf("%.200s", raw))
+		return fmt.Errorf("openbao %s: %d %s", op, status, http.StatusText(status))
 	}
 	var env struct{ Data json.RawMessage }
 	if err := json.Unmarshal(raw, &env); err != nil {

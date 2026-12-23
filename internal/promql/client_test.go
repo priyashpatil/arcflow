@@ -2,6 +2,12 @@ package promql
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +36,57 @@ func TestRefusesRedirects(t *testing.T) {
 	_, err = c.Query(context.Background(), "up", time.Now())
 	if err == nil || !strings.Contains(err.Error(), "redirected") || reached.Load() {
 		t.Fatalf("err = %v, target reached = %v", err, reached.Load())
+	}
+}
+
+// An error carries a Prometheus API error, truncated, but never another
+// body, which could be any page the URL reaches.
+func TestErrorsDoNotReflectBodies(t *testing.T) {
+	body := ""
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ds.Close()
+	c, _ := New(Config{URL: ds.URL})
+	for _, tc := range []struct{ body, want, not string }{
+		{"<html>s3cr3t</html>", "400 Bad Request, not a Prometheus API response", "s3cr3t"},
+		{`{"message":"s3cr3t"}`, "not a Prometheus API response", "s3cr3t"},
+		{`{"status":"error","errorType":"bad_data","error":"` + strings.Repeat("x", 300) + `"}`, "bad_data", strings.Repeat("x", 201)},
+	} {
+		body = tc.body
+		_, err := c.Query(context.Background(), "up", time.Now())
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) {
+			t.Errorf("body %.40s: err = %v", tc.body, err)
+		}
+	}
+}
+
+func TestRefusesQueryAndFragment(t *testing.T) {
+	for _, u := range []string{"http://vm:8428/?tenant=1", "http://vm:8428/#x", "http://vm:8428?"} {
+		if _, err := New(Config{URL: u}); err == nil {
+			t.Errorf("%s was accepted", u)
+		}
+	}
+}
+
+// The client keeps no PEM after building its TLS settings.
+func TestDropsTLSMaterial(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)},
+		&x509.Certificate{SerialNumber: big.NewInt(1)}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalPKCS8PrivateKey(key)
+	cert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	c, err := New(Config{URL: "https://vm", TLSCAPEM: cert, TLSClientCertPEM: cert,
+		TLSClientKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cfg.TLSClientKeyPEM != "" || c.cfg.TLSCAPEM != "" {
+		t.Error("the client kept PEM material")
 	}
 }
 

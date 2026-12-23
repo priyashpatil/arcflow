@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +75,25 @@ type env struct {
 	is    *issuer
 	q     *db.Queries
 	polls *poll.Manager
+	logs  *logBuffer
+}
+
+// logBuffer collects the server's log lines.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func setup(t *testing.T) *env {
@@ -114,17 +134,18 @@ func setup(t *testing.T) *env {
 	k, _ := keys.NewLocal("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", "")
 	sec := secrets.New(k)
 	q := db.New(pool)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logs := &logBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
 	polls := poll.New(q, st, sec, poll.Config{StructureEvery: time.Minute, ArchiveAfter: 24 * time.Hour}, log)
 	if err := polls.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	h := New(mux, pool, polls, sec, v, Config{Version: "test", OIDCIssuer: is.srv.URL, OIDCClientID: "web",
-		IconBase: "https://cdn/svg", IconOrigins: []string{"https://cdn"}, DefaultDirection: "right"}, log)
+		IconBase: "https://cdn/svg", IconOrigins: []string{"https://cdn"}, DefaultDirection: "right", Retention: 24 * time.Hour}, log)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &env{srv: srv, is: is, q: q, polls: polls}
+	return &env{srv: srv, is: is, q: q, polls: polls, logs: logs}
 }
 
 func (e *env) do(t *testing.T, method, path, token, contentType, body string) (*http.Response, []byte) {

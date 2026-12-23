@@ -136,6 +136,9 @@ func (s *Server) registerTopology() {
 			if in.At.After(time.Now()) {
 				return nil, huma.Error400BadRequest("at must not be in the future")
 			}
+			if !in.At.IsZero() && in.At.Before(time.Now().Add(-s.cfg.Retention)) {
+				return nil, huma.Error400BadRequest("at is older than the retention period")
+			}
 			if !in.At.IsZero() {
 				release, err := s.querySlot()
 				if err != nil {
@@ -162,10 +165,10 @@ func (s *Server) registerTopology() {
 	}
 
 	events := op(http.MethodGet, "/topology/events", "streamTopology", auth.Viewer,
-		"Live events: a snapshot, then patches", 404, 503)
+		"Live events: a snapshot, then patches", 404, 429, 503)
 	// A stream cannot answer with a problem once it starts, so the first
-	// view is checked before it does. Malformed queries fall through to
-	// input validation.
+	// view and the stream limits are checked before it does. Malformed
+	// queries fall through to input validation.
 	events.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 		q := TopologyQuery{Lens: cmp.Or(ctx.Query("lens"), "service"), Parent: ctx.Query("parent"), Depth: 1}
 		if d := ctx.Query("depth"); d != "" {
@@ -181,6 +184,12 @@ func (s *Server) registerTopology() {
 				return
 			}
 		}
+		release, err := s.streams.take(principal(ctx.Context()).Subject)
+		if err != nil {
+			_ = huma.WriteErr(s.api, ctx, http.StatusTooManyRequests, err.Error())
+			return
+		}
+		defer release()
 		next(ctx)
 	}}
 	sse.Register(s.api, events,
@@ -246,6 +255,9 @@ func (s *Server) registerTopology() {
 			from, to := in.From.Truncate(time.Second), in.To.Truncate(time.Second)
 			if !to.After(from) {
 				return nil, huma.Error400BadRequest("to must be after from")
+			}
+			if from.Before(time.Now().Add(-s.cfg.Retention)) || to.Sub(from) > s.cfg.Retention {
+				return nil, huma.Error400BadRequest("from is older than the retention period, or the window is longer than it")
 			}
 			step := time.Duration(in.Step) * time.Second
 			if step == 0 {

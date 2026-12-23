@@ -636,7 +636,9 @@ SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, las
 WHERE key > $1::text
   AND ($2::text = '' OR type = $2::text)
   AND ($3::uuid IS NULL OR parent_id = $3::uuid)
-  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%' OR key ILIKE '%' || $4::text || '%')
+  AND ($4::text = ''
+    OR name ILIKE '%' || replace(replace(replace($4::text, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+    OR key ILIKE '%' || replace(replace(replace($4::text, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')
   AND ($5::text = '' OR key = $5::text)
   AND (($6::boolean AND archived_at IS NOT NULL) OR (NOT $6::boolean AND archived_at IS NULL))
 ORDER BY key

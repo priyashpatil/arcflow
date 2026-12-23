@@ -129,8 +129,8 @@ func check(s source, dir string) (Datasource, error) {
 	// The URL is not echoed: it may hold a password.
 	u, err := url.Parse(d.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(d.URL) > 2048 ||
-		strings.ContainsFunc(d.URL, unicode.IsSpace) {
-		return d, errors.New("url: want an http:// or https:// URL without spaces")
+		strings.ContainsFunc(d.URL, unicode.IsSpace) || strings.ContainsAny(d.URL, "?#") {
+		return d, errors.New("url: want an http:// or https:// URL without spaces, a query, or a fragment")
 	}
 	if u.User != nil {
 		return d, errors.New("url must not carry credentials; use auth")

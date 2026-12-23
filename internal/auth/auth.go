@@ -95,10 +95,14 @@ var ErrUnavailable = errors.New("identity provider unavailable")
 // ErrNoRole means a valid token whose role claim maps to no role.
 var ErrNoRole = errors.New("token carries no mapped role")
 
-// Verify checks a raw JWT access token and returns its principal.
+// ErrNoToken means no bearer token was sent.
+var ErrNoToken = errors.New("missing bearer token")
+
+// Verify checks a raw JWT access token and returns its principal. With
+// ErrNoRole it also returns the principal, without a role.
 func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	if raw == "" {
-		return nil, errors.New("missing bearer token")
+		return nil, ErrNoToken
 	}
 	iv, err := v.get(ctx)
 	if err != nil {
@@ -117,7 +121,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	}
 	role := RoleOf(claims, v.cfg.RoleClaim, v.cfg.RoleMap)
 	if role == "" {
-		return nil, ErrNoRole
+		return &Principal{Subject: tok.Subject, Expiry: tok.Expiry}, ErrNoRole
 	}
 	p := &Principal{Subject: tok.Subject, Role: role, Expiry: tok.Expiry}
 	for _, c := range []string{"name", "preferred_username", "email", "client_id"} {

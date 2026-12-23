@@ -140,7 +140,7 @@ type nodesInput struct {
 	Type           string    `query:"type" enum:"network,group,host,workload,device,external"`
 	Parent         string    `query:"parent" format:"uuid"`
 	Match          string    `query:"match" maxLength:"200" doc:"Substring of the name or key"`
-	Key            string    `query:"key"`
+	Key            string    `query:"key" maxLength:"2048"`
 	FirstSeenAfter time.Time `query:"first_seen_after" doc:"New nodes, oldest first; combines only with type"`
 	Archived       bool      `query:"archived"`
 }

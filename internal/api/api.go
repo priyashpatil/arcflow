@@ -14,6 +14,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -40,6 +42,7 @@ type Config struct {
 	IconOrigins      []string // where an icon override may point: origins, or "https:" for any
 	DefaultDirection string
 	TrustedProxies   []netip.Prefix // whose X-Forwarded-For names the client
+	Retention        time.Duration  // how far back a past view may reach
 }
 
 // Server holds the API's dependencies.
@@ -55,10 +58,47 @@ type Server struct {
 	// queries holds a slot per running replay or sparkline, which query the
 	// metrics databases on a request's behalf.
 	queries chan struct{}
+	streams streams
 }
 
 // maxQueries is how many replays and sparklines run at once.
 const maxQueries = 4
+
+// Event stream limits: in all, and per subject.
+const (
+	maxStreams           = 500
+	maxStreamsPerSubject = 20
+)
+
+// streams counts the open event streams.
+type streams struct {
+	mu        sync.Mutex
+	total     int
+	bySubject map[string]int
+}
+
+// take takes a stream slot for subject, or answers 429 when the server or
+// the subject has too many open.
+func (st *streams) take(subject string) (release func(), err error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.total >= maxStreams || st.bySubject[subject] >= maxStreamsPerSubject {
+		return nil, huma.Error429TooManyRequests("too many open event streams; close some and try again")
+	}
+	if st.bySubject == nil {
+		st.bySubject = map[string]int{}
+	}
+	st.total++
+	st.bySubject[subject]++
+	return func() {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		st.total--
+		if st.bySubject[subject]--; st.bySubject[subject] == 0 {
+			delete(st.bySubject, subject)
+		}
+	}, nil
+}
 
 // querySlot takes a query slot, or answers 429 when all are taken.
 func (s *Server) querySlot() (release func(), err error) {
@@ -75,8 +115,17 @@ func (s *Server) querySlot() (release func(), err error) {
 func New(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec *secrets.Store, v *auth.Verifier, cfg Config, log *slog.Logger) http.Handler {
 	s := newServer(mux, pool, polls, sec, v, cfg, log)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/openapi") {
-			if _, err := s.verify(r.Context(), r.Header.Get("Authorization"), auth.Viewer); err != nil {
+			route := r.Method + " " + r.URL.Path
+			if _, err := s.verify(r.Context(), r.Header.Get("Authorization"), auth.Viewer, route, s.remoteIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))); err != nil {
+				if err.GetStatus() == http.StatusUnauthorized {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="arcflow"`)
+				}
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(err.GetStatus())
 				_ = json.NewEncoder(w).Encode(err)
@@ -163,32 +212,58 @@ func principal(ctx context.Context) *auth.Principal {
 	return p
 }
 
-func (s *Server) verify(ctx context.Context, header, need string) (*auth.Principal, huma.StatusError) {
-	raw, _ := strings.CutPrefix(header, "Bearer ")
+// verify checks the bearer token in header for role need, and logs a
+// refusal with the route and client address, without telling the caller why
+// the token failed.
+func (s *Server) verify(ctx context.Context, header, need, route, ip string) (*auth.Principal, huma.StatusError) {
+	scheme, raw, _ := strings.Cut(strings.TrimSpace(header), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		raw = ""
+	}
 	p, err := s.auth.Verify(ctx, strings.TrimSpace(raw))
-	if errors.Is(err, auth.ErrUnavailable) {
-		return nil, huma.Error503ServiceUnavailable(err.Error())
+	subject := ""
+	if p != nil {
+		subject = p.Subject
 	}
-	if errors.Is(err, auth.ErrNoRole) {
-		return nil, huma.Error403Forbidden("your account has no ArcFlow role")
+	var se huma.StatusError
+	switch {
+	case errors.Is(err, auth.ErrUnavailable):
+		s.log.Error("identity provider unavailable", "route", route, "ip", ip, "err", err)
+		return nil, huma.Error503ServiceUnavailable("identity provider unavailable")
+	case errors.Is(err, auth.ErrNoToken):
+		se = huma.Error401Unauthorized("missing bearer token")
+	case errors.Is(err, auth.ErrNoRole):
+		se = huma.Error403Forbidden("your account has no ArcFlow role")
+	case err != nil:
+		se = huma.Error401Unauthorized("invalid token")
+	case need == "":
+		se = huma.Error403Forbidden("this operation names no role")
+		err = errors.New("operation without a role")
+	case !auth.Allows(p.Role, need):
+		se = huma.Error403Forbidden("this needs the " + need + " role")
+		err = errors.New("role " + p.Role + " lacks " + need)
+	default:
+		return p, nil
 	}
-	if err != nil {
-		return nil, huma.Error401Unauthorized(err.Error())
-	}
-	if !auth.Allows(p.Role, need) {
-		return nil, huma.Error403Forbidden("this needs the " + need + " role")
-	}
-	return p, nil
+	s.log.Warn("request refused", "status", se.GetStatus(), "route", route, "ip", ip, "subject", subject, "reason", err)
+	return nil, se
 }
 
-// authenticate enforces each operation's role, from its metadata.
+// public marks an operation anyone may call; every other operation needs
+// the role its metadata names.
+const public = "public"
+
+// authenticate enforces each operation's role, from its metadata. An
+// operation without one is refused.
 func (s *Server) authenticate(ctx huma.Context, next func(huma.Context)) {
 	need, _ := ctx.Operation().Metadata["role"].(string)
-	if need == "" {
+	if need == public {
 		next(ctx)
 		return
 	}
-	p, err := s.verify(ctx.Context(), ctx.Header("Authorization"), need)
+	route := ctx.Operation().Method + " " + ctx.Operation().Path
+	ip := s.remoteIP(ctx.RemoteAddr(), ctx.Header("X-Forwarded-For"))
+	p, err := s.verify(ctx.Context(), ctx.Header("Authorization"), need, route, ip)
 	if err != nil {
 		if err.GetStatus() == http.StatusUnauthorized {
 			ctx.SetHeader("WWW-Authenticate", `Bearer realm="arcflow"`)
@@ -197,7 +272,7 @@ func (s *Server) authenticate(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	ctx = huma.WithValue(ctx, principalKey{}, p)
-	ctx = huma.WithValue(ctx, remoteKey{}, s.remoteIP(ctx.RemoteAddr(), ctx.Header("X-Forwarded-For")))
+	ctx = huma.WithValue(ctx, remoteKey{}, ip)
 	next(ctx)
 }
 
@@ -236,7 +311,7 @@ func op(method, path, id, role, summary string, errs ...int) huma.Operation {
 		OperationID: id, Method: method, Path: Prefix + path, Summary: summary,
 		Metadata: map[string]any{"role": role}, Errors: errs,
 	}
-	if role != "" {
+	if role != public {
 		o.Security = []map[string][]string{{"bearer": {}}}
 		o.Errors = append(o.Errors, http.StatusUnauthorized, http.StatusForbidden)
 	}
@@ -251,7 +326,7 @@ const (
 
 // PageQuery is the keyset pagination input every list takes.
 type PageQuery struct {
-	Cursor string `query:"cursor" doc:"next_cursor from the previous page"`
+	Cursor string `query:"cursor" maxLength:"4096" doc:"next_cursor from the previous page"`
 	Limit  int    `query:"limit" minimum:"1" maximum:"500" default:"100"`
 }
 

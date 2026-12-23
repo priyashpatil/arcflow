@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -68,6 +69,9 @@ func New(cfg Config) (*Client, error) {
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, fmt.Errorf("invalid datasource URL %q", cfg.URL)
 	}
+	if strings.ContainsAny(cfg.URL, "?#") {
+		return nil, errors.New("datasource URL must not have a query or fragment")
+	}
 	tc := &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify} //nolint:gosec // an explicit admin choice
 	if cfg.TLSCAPEM != "" {
 		pool := x509.NewCertPool()
@@ -83,6 +87,7 @@ func New(cfg Config) (*Client, error) {
 		}
 		tc.Certificates = []tls.Certificate{cert}
 	}
+	cfg.TLSCAPEM, cfg.TLSClientKeyPEM = "", ""
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 30 * time.Second
 	}
@@ -112,7 +117,7 @@ func (c *Client) Query(ctx context.Context, expr string, t time.Time) ([]Sample,
 		return nil, err
 	}
 	if data.ResultType != "vector" {
-		return nil, fmt.Errorf("query returned %s, want vector", data.ResultType)
+		return nil, fmt.Errorf("query returned %.20q, want vector", data.ResultType)
 	}
 	out := make([]Sample, 0, len(data.Result))
 	for _, r := range data.Result {
@@ -142,7 +147,7 @@ func (c *Client) QueryRange(ctx context.Context, expr string, start, end time.Ti
 		return nil, err
 	}
 	if data.ResultType != "matrix" {
-		return nil, fmt.Errorf("range query returned %s, want matrix", data.ResultType)
+		return nil, fmt.Errorf("range query returned %.20q, want matrix", data.ResultType)
 	}
 	out := make([]Series, 0, len(data.Result))
 	for _, r := range data.Result {
@@ -181,7 +186,7 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, data an
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return fmt.Errorf("datasource redirected (%s) to %q; set its URL to the final address", resp.Status, resp.Header.Get("Location"))
+		return fmt.Errorf("datasource redirected (%d) to %.200q; set its URL to the final address", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
@@ -196,11 +201,14 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, data an
 		ErrorType string          `json:"errorType"`
 		Error     string          `json:"error"`
 	}
-	if err := json.Unmarshal(body, &env); err != nil {
-		return fmt.Errorf("datasource returned %s: %.200s", resp.Status, body)
+	// Only a Prometheus API error reaches the caller; any other body could be
+	// a page from whatever the URL points at.
+	if err := json.Unmarshal(body, &env); err != nil || (env.Status != "success" && env.Status != "error") {
+		slog.Debug("datasource response", "status", resp.StatusCode, "body", fmt.Sprintf("%.200s", body))
+		return fmt.Errorf("datasource returned %d %s, not a Prometheus API response", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	if env.Status != "success" {
-		return fmt.Errorf("datasource error (%s): %s", env.ErrorType, env.Error)
+		return fmt.Errorf("datasource error (%.200s): %.200s", env.ErrorType, env.Error)
 	}
 	return json.Unmarshal(env.Data, data)
 }
@@ -209,11 +217,11 @@ func point(raw [2]any) (time.Time, float64, error) {
 	ts, ok := raw[0].(float64)
 	s, ok2 := raw[1].(string)
 	if !ok || !ok2 {
-		return time.Time{}, 0, fmt.Errorf("malformed sample %v", raw)
+		return time.Time{}, 0, errors.New("malformed sample")
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return time.Time{}, 0, fmt.Errorf("malformed sample value %q", s)
+		return time.Time{}, 0, errors.New("malformed sample value")
 	}
 	return time.UnixMilli(int64(ts * 1000)), v, nil
 }

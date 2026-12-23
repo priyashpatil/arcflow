@@ -541,7 +541,9 @@ func (s *Server) registerDatasources() {
 
 	huma.Register(s.api, op(http.MethodPost, "/datasources/test", "testDatasourceForm", auth.Admin, "Check an unsaved datasource"),
 		func(ctx context.Context, in *struct{ Body DatasourceForm }) (*struct{ Body TestResult }, error) {
-			return &struct{ Body TestResult }{s.test(ctx, clientConfig(in.Body))}, nil
+			r := s.test(ctx, clientConfig(in.Body))
+			s.log.Info("datasource test", "subject", principal(ctx).Subject, "datasource", in.Body.Name, "ok", r.OK)
+			return &struct{ Body TestResult }{r}, nil
 		})
 
 	huma.Register(s.api, op(http.MethodPost, "/datasources/{id}/test", "testDatasource", auth.Admin, "Check a saved datasource", 404),
@@ -556,9 +558,12 @@ func (s *Server) registerDatasources() {
 			}
 			cfg, err := s.polls.ClientConfig(ctx, ds)
 			if err != nil {
-				msg := err.Error()
+				s.log.Error("datasource settings", "datasource", ds.Name, "err", err)
+				msg := "the datasource's stored settings could not be loaded; see the server log"
 				return &struct{ Body TestResult }{TestResult{Error: &msg, Exporters: map[string]int{}}}, nil
 			}
-			return &struct{ Body TestResult }{s.test(ctx, cfg)}, nil
+			r := s.test(ctx, cfg)
+			s.log.Info("datasource test", "subject", principal(ctx).Subject, "datasource", ds.Name, "ok", r.OK)
+			return &struct{ Body TestResult }{r}, nil
 		})
 }
