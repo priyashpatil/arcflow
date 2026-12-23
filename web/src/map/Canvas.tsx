@@ -69,6 +69,9 @@ type Anchor = { id: string; open: boolean; until: number };
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
 const minimap = { width: 160, height: 110 };
+// readable is the smallest zoom an automatic fit goes to; cards are still
+// legible there.
+const readable = 0.25;
 
 // The map is read-only: keyboard hints say how to select, not delete.
 const ariaLabels = {
@@ -120,7 +123,14 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const live = useLiveTopology(q, true);
   const rp = useReplay(q, replay, search.at, setAt);
   const fresh = replay ? rp.topology : live.data;
-  const noData = !!replay && rp.list[rp.index]?.has_data === false;
+  const frame = replay ? rp.list[rp.index] : undefined;
+  const noData = frame?.has_data === false;
+  // Links whose counting exporter had no sample in the replayed frame.
+  const silent = useMemo(() => {
+    if (!frame) return new Set<string>();
+    const counted = new Set((frame.edges ?? []).filter((fe) => fe.has_data).map((fe) => fe.id));
+    return new Set((fresh?.edges ?? []).filter((e) => !counted.has(e.id)).map((e) => e.id));
+  }, [frame, fresh]);
 
   // Until a new view's first snapshot lands, the last map stays on screen,
   // unless the new view failed. The map refits when the view, its depth, or
@@ -294,7 +304,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 setSel={setSel}
                 onToggle={toggle}
                 anchor={anchor}
-                noData={noData}
+                silent={silent}
               />
             )}
           </ReactFlowProvider>
@@ -456,9 +466,9 @@ function Canvas(props: {
   setSel: (s: Selection) => void;
   onToggle: (n: Node) => void;
   anchor: RefObject<Anchor | undefined>;
-  noData: boolean;
+  silent: Set<string>;
 }) {
-  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, noData } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, silent } = props;
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(useMemo(() => placeStubs(data.nodes ?? [], data.edges ?? []), [data.nodes, data.edges]));
@@ -518,9 +528,13 @@ function Canvas(props: {
         const y = vp.y - (b.y - a.y) * vp.zoom;
         const [W, H] = [wrap.current?.clientWidth ?? 800, wrap.current?.clientHeight ?? 600];
         const fits = x + b.x * vp.zoom >= 0 && y + b.y * vp.zoom >= 0 && x + (b.x + b.width) * vp.zoom <= W && y + (b.y + b.height) * vp.zoom <= H;
-        // A node that would run off screen is brought fully into view.
-        if (fits || !landed) flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
-        else frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom, 0);
+        // Until the new contents land the node stays put; then the whole map
+        // fits as Fit view does, or on a map too large to read that way, the
+        // node and everything in it.
+        if (!landed) flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
+        else if (fitZoom(gen) >= readable) fit(gen);
+        else if (!fits) frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom, 0);
+        else flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
       }
     }
     if (!old) return;
@@ -539,6 +553,14 @@ function Canvas(props: {
   const fit = (g: Gen) => {
     const { xs, ys } = bounds(g);
     if (xs.length) frame(xs, ys, 1.1, 0);
+  };
+  // fitZoom is the zoom at which the whole map fits the uncovered canvas.
+  const fitZoom = (g: Gen) => {
+    const { xs, ys } = bounds(g);
+    if (!xs.length) return 1;
+    const [w, h] = [Math.max(...xs) - Math.min(...xs) || 1, Math.max(...ys) - Math.min(...ys) || 1];
+    const a = area(w, h);
+    return Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
   };
 
   // area is the canvas left uncovered by the minimap and the controls:
@@ -600,9 +622,15 @@ function Canvas(props: {
   const litEdge = (e: Edge) =>
     !lit || (sel?.kind === 'edge' ? e.id === sel.id : e.source === sel?.id || e.target === sel?.id);
 
+  // Labels are measured in the card font, so measure again once it loads.
+  const [font, setFont] = useState(false);
+  useEffect(() => {
+    document.fonts.load(`500 14px ${getComputedStyle(document.documentElement).fontFamily}`).then(() => setFont(true));
+  }, []);
+  const labels = useMemo(() => cardLabels(nodes), [nodes, font]);
+
   // Cards whose parent changed since the last generation jump rather than
   // slide: their positions are relative to a different frame.
-  const labels = useMemo(() => cardLabels(nodes), [nodes]);
   const flowNodes: MapNode[] = useMemo(() => {
     if (!gen) return [];
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -645,7 +673,7 @@ function Canvas(props: {
           type: 'traffic',
           ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}`,
           deletable: false,
-          data: { edge: e, route: gen!.routes.get(e.id), noData },
+          data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id) },
           zIndex: sel?.id === e.id ? 2 : 1,
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
@@ -657,7 +685,7 @@ function Canvas(props: {
           },
           className: litEdge(e) ? undefined : 'dim',
         })),
-    [edges, sel, lit, gen, names, noData],
+    [edges, sel, lit, gen, names, silent],
   );
   const keptNodes = useKeep(flowNodes);
   const keptEdges = useKeep(flowEdges);

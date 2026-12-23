@@ -18,8 +18,9 @@ import { isUnix, portChips, stubLabel, type Route, type XY } from './layout';
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
 // label is the card's name as shown, when it differs from the name.
-export type NodeData = { node: Node; dir: Direction; lens: Lens; open?: boolean; onToggle?: (n: Node) => void; label?: string };
-// noData: a replayed moment before any exporter reported.
+export type NodeData = { node: Node; dir: Direction; lens: Lens; open?: boolean; onToggle?: (n: Node) => void; label?: Label };
+// noData: a replayed moment when the exporter that counts the link's
+// traffic had not reported.
 export type EdgeData = { edge: Edge; route?: Route; noData?: boolean };
 export type MapNode = FlowNode<NodeData>;
 export type MapEdge = FlowEdge<EdgeData>;
@@ -64,49 +65,93 @@ function ToggleButton({ data, close }: { data: NodeData; close?: boolean }) {
 export const inside = (n: Node, lens: Lens) =>
   n.type !== 'host' ? `${n.child_count} inside` : lens === 'host' ? plural(n.child_count, 'workload') : `${n.child_count} ungrouped`;
 
-const labelMax = (n: Node) => (canExpand(n) ? 15 : 18);
+// room is the width a card has for its name, in pixels: less with the
+// expand button.
+const room = (n: Node) => (canExpand(n) ? 120 : 154);
 
-// cardLabels names a card whose name is too long, when it shares a start or
-// end with a sibling's, such as deploys named app-web-<sha> and
-// app-jobs-<sha>, by the part it does not share, cut at word separators,
-// after as much of the shared start as fits. Other cards keep midTrim.
-export function cardLabels(nodes: Node[]): Map<string, string> {
-  const sep = /[-_.:/@ ]/;
+let ctx: CanvasRenderingContext2D | null | undefined;
+// textWidth measures a card name in the card's font.
+function textWidth(s: string) {
+  ctx ??= document.createElement('canvas').getContext('2d');
+  if (!ctx) return s.length * 7.5;
+  ctx.font = `500 14px ${getComputedStyle(document.documentElement).fontFamily}`;
+  return ctx.measureText(s).width;
+}
+
+const sep = /[-_.:/@ ]/;
+
+// Label is a card's shown name, small when set in the smaller font.
+export type Label = { text: string; small?: boolean };
+
+// cardLabels returns the shown name of each card whose name does not fit.
+// Next to siblings that share its start or end, such as deploys named
+// app-web-<sha> and app-jobs-<sha> or units named *.service, it shows the
+// whole words that differ and then as many neighbouring words as fit, the
+// end first; a shared extension such as ".service" is left off without an
+// ellipsis. Other names keep their start and end. When that cuts words at
+// 14px but not at 12px, the label is set at 12px.
+export function cardLabels(nodes: Node[], width: (s: string) => number = textWidth): Map<string, Label> {
   const siblings = new Map<string | null, Node[]>();
   for (const n of nodes) siblings.set(n.parent_id, [...(siblings.get(n.parent_id) ?? []), n]);
-  const out = new Map<string, string>();
+  const out = new Map<string, Label>();
   for (const n of nodes) {
-    const max = labelMax(n);
-    const name = n.name;
-    if (name.length <= max) continue;
-    let pre = 0;
-    let suf = 0;
-    for (const s of siblings.get(n.parent_id)!) {
-      if (s === n || s.name === name) continue;
-      let i = 0;
-      while (i < name.length && name[i] === s.name[i]) i++;
-      let j = 0;
-      while (j < name.length - i && j < s.name.length && name.at(-1 - j) === s.name.at(-1 - j)) j++;
-      pre = Math.max(pre, i);
-      suf = Math.max(suf, j);
-    }
-    // Shared parts end and start at a separator, so the rest is whole words.
-    while (pre > 0 && !sep.test(name[pre - 1])) pre--;
-    while (suf > 0 && !sep.test(name[name.length - suf])) suf--;
-    if (pre + suf < 4 || pre + suf >= name.length) continue;
-    const head = name.slice(0, pre);
-    const mid = name.slice(pre, name.length - suf);
-    const tail = suf ? '…' : '';
-    out.set(
-      n.id,
-      head.length + mid.length + tail.length <= max
-        ? head + mid + tail
-        : mid.length + 1 + tail.length <= max
-          ? `…${mid}${tail}`
-          : `…${midTrim(mid, max - 1)}`,
-    );
+    if (n.type === 'stub' || width(n.name) <= room(n)) continue;
+    const text = shorten(n.name, siblings.get(n.parent_id)!, (s) => width(s) <= room(n));
+    const smaller = shorten(n.name, siblings.get(n.parent_id)!, (s) => (width(s) * 12) / 14 <= room(n));
+    out.set(n.id, text.includes('…') && !smaller.includes('…') ? { text: smaller, small: true } : { text });
   }
   return out;
+}
+
+function shorten(name: string, siblings: Node[], fits: (s: string) => boolean) {
+  if (fits(name)) return name;
+  let pre = 0;
+  let suf = 0;
+  for (const s of siblings) {
+    if (s.name === name) continue;
+    let i = 0;
+    while (i < name.length && name[i] === s.name[i]) i++;
+    let j = 0;
+    while (j < name.length - i && j < s.name.length && name.at(-1 - j) === s.name.at(-1 - j)) j++;
+    pre = Math.max(pre, i);
+    suf = Math.max(suf, j);
+  }
+  while (pre > 0 && !sep.test(name[pre - 1])) pre--;
+  while (suf > 0 && !sep.test(name[name.length - suf])) suf--;
+  if (pre + suf === 0 || pre + suf >= name.length) return trimToFit(name, '', fits);
+  // A shared suffix ending in an extension, such as ".service", ends the
+  // label there without an ellipsis.
+  const dot = name.lastIndexOf('.');
+  const end = suf && dot >= name.length - suf && /^\.[a-z]+$/i.test(name.slice(dot)) ? dot : name.length;
+  const label = (a: number, b: number) => (a > 0 ? '…' : '') + name.slice(a, b) + (b < end ? '…' : '');
+  let [a, b] = [pre, name.length - suf];
+  // The differing words alone too long: drop words from their start.
+  while (!fits(label(a, b))) {
+    const next = name.slice(a, b).search(sep);
+    if (next <= 0 || a + next + 1 >= b) break;
+    a += next + 1;
+  }
+  if (!fits(label(a, b))) return trimToFit(name.slice(a, b), '…', fits);
+  // Add the next word after, then the one before, while the label fits.
+  for (let grew = true; grew; ) {
+    grew = false;
+    if (b < end) {
+      const i = name.slice(b + 1, end).search(sep);
+      const r = i < 0 ? end : b + 1 + i;
+      if (fits(label(a, r))) [b, grew] = [r, true];
+    }
+    if (a > 0) {
+      const l = Math.max(...[...name.slice(0, a - 1)].map((c, i) => (sep.test(c) ? i + 1 : 0)), 0);
+      if (fits(label(l, b))) [a, grew] = [l, true];
+    }
+  }
+  return label(a, b);
+}
+
+// trimToFit keeps the start and end of s, after lead, as far as fits.
+function trimToFit(s: string, lead: string, fits: (s: string) => boolean) {
+  for (let max = s.length; max > 2; max--) if (fits(lead + midTrim(s, max))) return lead + midTrim(s, max);
+  return lead + midTrim(s, 2);
 }
 
 const kind = (n: Node, lens: Lens) => (n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : n.type);
@@ -121,7 +166,9 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <NodeIcon url={n.icon_url} type={n.type} />
       </span>
       <span className="text">
-        <b title={n.name}>{data.label ?? midTrim(n.name, canExpand(n) && data.onToggle ? 15 : 18)}</b>
+        <b title={n.name} className={data.label?.small ? 'small' : undefined}>
+          {data.label?.text ?? n.name}
+        </b>
         <small>{kind(n, data.lens)}</small>
       </span>
       <i className="dot" title={n.status} />
