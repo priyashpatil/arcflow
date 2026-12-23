@@ -334,3 +334,27 @@ func TestDatasourceSecrets(t *testing.T) {
 		t.Errorf("audit: %s", b)
 	}
 }
+
+// A datasource from the datasources file can be read and tested, not
+// changed or deleted.
+func TestProvisionedDatasourceIsReadOnly(t *testing.T) {
+	e := setup(t)
+	admin := e.is.token(t, "arcflow", "af-admin")
+	ds, err := e.q.InsertDatasource(context.Background(), db.InsertDatasourceParams{ID: [16]byte{1}, Name: "file", Kind: "prometheus",
+		Url: "http://127.0.0.1:1", AuthType: "none", Headers: []byte("{}"), PollIntervalSeconds: 30, Provisioned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1alpha1/datasources/" + ds.ID.String()
+	if b := e.want(t, 200, "GET", path, admin, "", ""); !strings.Contains(string(b), `"provisioned":true`) {
+		t.Errorf("get: %s", b)
+	}
+	b := e.want(t, 409, "PATCH", path, admin, mergePatch, `{"url":"http://127.0.0.1:2"}`)
+	if !strings.Contains(string(b), "datasources file") {
+		t.Errorf("patch: %s", b)
+	}
+	e.want(t, 409, "DELETE", path, admin, "", "")
+	e.want(t, 409, "POST", "/api/v1alpha1/datasources", admin, "application/json",
+		`{"name":"file","kind":"prometheus","url":"http://127.0.0.1:3"}`)
+	e.want(t, 200, "POST", path+"/test", admin, "", "")
+}

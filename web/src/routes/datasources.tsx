@@ -73,7 +73,7 @@ function DatasourcesPageBody() {
               <button className="close" onClick={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} title="Close">
                 <X size={18} />
               </button>
-              <h2>{editing ? `Edit ${editing.name}` : 'Add datasource'}</h2>
+              <h2>{editing ? `${editing.provisioned ? '' : 'Edit '}${editing.name}` : 'Add datasource'}</h2>
               <DatasourceEditor key={edit} ds={editing} onDone={() => navigate({ search: (s) => ({ ...s, edit: undefined }) })} />
             </aside>
           </div>,
@@ -94,8 +94,9 @@ function DatasourceCard({ ds, onEdit }: { ds: Datasource; onEdit: () => void }) 
         <b>{ds.name}</b>
         <span className="pill">{ds.kind}</span>
         {!ds.enabled && <span className="pill">disabled</span>}
+        {ds.provisioned && <span className="pill">config file</span>}
         <button className="btn" onClick={onEdit}>
-          Edit
+          {ds.provisioned ? 'View' : 'Edit'}
         </button>
       </div>
       <code className="url">{ds.url}</code>
@@ -209,6 +210,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
   const runTest = () =>
     ds ? testSaved.mutate({ path: { id: ds.id } }) : testForm.mutate({ body: toForm(form.state.values) });
   const saveError = create.error ?? patch.error ?? del.error;
+  const managed = ds?.provisioned ?? false;
 
   const secret = (name: SecretName, label: string) => {
     const state = ds?.[name] as SecretState | undefined;
@@ -221,7 +223,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
               <span className={`pill ${state?.set && !clear[name] ? 'healthy' : ''}`}>
                 {clear[name] ? 'will be removed' : state?.set ? `set ${fmtTime(state.updated_at)}` : 'not set'}
               </span>
-              {state?.set && (
+              {state?.set && !managed && (
                 <button type="button" className="link" onClick={() => setClear((c) => ({ ...c, [name]: !c[name] }))}>
                   {clear[name] ? 'Keep' : 'Clear'}
                 </button>
@@ -232,7 +234,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
                 rows={3}
                 value={f.state.value}
                 disabled={clear[name]}
-                placeholder={state?.set ? 'Leave empty to keep the current key' : 'PEM'}
+                placeholder={managed ? '' : state?.set ? 'Leave empty to keep the current key' : 'PEM'}
                 onChange={(e) => f.handleChange(e.target.value)}
               />
             ) : (
@@ -241,7 +243,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
                 autoComplete="new-password"
                 value={f.state.value}
                 disabled={clear[name]}
-                placeholder={state?.set ? 'Leave empty to keep the current value' : ''}
+                placeholder={managed || !state?.set ? '' : 'Leave empty to keep the current value'}
                 onChange={(e) => f.handleChange(e.target.value)}
               />
             )}
@@ -259,124 +261,127 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
         form.handleSubmit();
       }}
     >
-      <form.Field name="name" validators={{ onSubmit: ({ value }) => (!value.trim() ? 'Required' : undefined) }}>
-        {(f) => (
-          <label>
-            Name
-            <input value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
-            {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
-          </label>
-        )}
-      </form.Field>
-      <div className="two">
-        <form.Field name="kind">
+      {managed && <div className="banner">Set by the datasources file. Change it there and restart ArcFlow.</div>}
+      <fieldset disabled={managed}>
+        <form.Field name="name" validators={{ onSubmit: ({ value }) => (!value.trim() ? 'Required' : undefined) }}>
           {(f) => (
             <label>
-              Kind
-              <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['kind'])}>
-                <option value="prometheus">Prometheus</option>
-                <option value="victoriametrics">VictoriaMetrics</option>
+              Name
+              <input value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+              {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
+            </label>
+          )}
+        </form.Field>
+        <div className="two">
+          <form.Field name="kind">
+            {(f) => (
+              <label>
+                Kind
+                <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['kind'])}>
+                  <option value="prometheus">Prometheus</option>
+                  <option value="victoriametrics">VictoriaMetrics</option>
+                </select>
+              </label>
+            )}
+          </form.Field>
+          <form.Field name="poll_interval_seconds">
+            {(f) => (
+              <label>
+                Poll every (seconds)
+                <input type="number" min={5} value={f.state.value} onChange={(e) => f.handleChange(Number(e.target.value))} />
+              </label>
+            )}
+          </form.Field>
+        </div>
+        <form.Field
+          name="url"
+          validators={{ onSubmit: ({ value }) => (!/^https?:\/\//.test(value) ? 'An http:// or https:// URL' : undefined) }}
+        >
+          {(f) => (
+            <label>
+              URL
+              <input value={f.state.value} placeholder="http://prometheus:9090" onChange={(e) => f.handleChange(e.target.value)} />
+              {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
+            </label>
+          )}
+        </form.Field>
+        <form.Field name="auth_type">
+          {(f) => (
+            <label>
+              Authentication
+              <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['auth_type'])}>
+                <option value="none">None</option>
+                <option value="basic">Basic</option>
+                <option value="bearer">Bearer token</option>
               </select>
             </label>
           )}
         </form.Field>
-        <form.Field name="poll_interval_seconds">
+        <form.Subscribe selector={(s) => s.values.auth_type}>
+          {(auth) => (
+            <>
+              {auth === 'basic' && (
+                <>
+                  <form.Field name="basic_username">
+                    {(f) => (
+                      <label>
+                        Username
+                        <input value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+                      </label>
+                    )}
+                  </form.Field>
+                  {secret('password', 'Password')}
+                </>
+              )}
+              {auth === 'bearer' && secret('bearer_token', 'Bearer token')}
+            </>
+          )}
+        </form.Subscribe>
+        <form.Field name="headers">
           {(f) => (
             <label>
-              Poll every (seconds)
-              <input type="number" min={5} value={f.state.value} onChange={(e) => f.handleChange(Number(e.target.value))} />
+              Extra headers (one "Name: value" per line, not secret)
+              <textarea rows={2} value={f.state.value} placeholder="X-Scope-OrgID: tenant-1" onChange={(e) => f.handleChange(e.target.value)} />
             </label>
           )}
         </form.Field>
-      </div>
-      <form.Field
-        name="url"
-        validators={{ onSubmit: ({ value }) => (!/^https?:\/\//.test(value) ? 'An http:// or https:// URL' : undefined) }}
-      >
-        {(f) => (
-          <label>
-            URL
-            <input value={f.state.value} placeholder="http://prometheus:9090" onChange={(e) => f.handleChange(e.target.value)} />
-            {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
-          </label>
-        )}
-      </form.Field>
-      <form.Field name="auth_type">
-        {(f) => (
-          <label>
-            Authentication
-            <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['auth_type'])}>
-              <option value="none">None</option>
-              <option value="basic">Basic</option>
-              <option value="bearer">Bearer token</option>
-            </select>
-          </label>
-        )}
-      </form.Field>
-      <form.Subscribe selector={(s) => s.values.auth_type}>
-        {(auth) => (
-          <>
-            {auth === 'basic' && (
-              <>
-                <form.Field name="basic_username">
-                  {(f) => (
-                    <label>
-                      Username
-                      <input value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
-                    </label>
-                  )}
-                </form.Field>
-                {secret('password', 'Password')}
-              </>
+        <details>
+          <summary>TLS</summary>
+          <form.Field name="tls_ca_pem">
+            {(f) => (
+              <label>
+                CA certificate (PEM)
+                <textarea rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+              </label>
             )}
-            {auth === 'bearer' && secret('bearer_token', 'Bearer token')}
-          </>
-        )}
-      </form.Subscribe>
-      <form.Field name="headers">
-        {(f) => (
-          <label>
-            Extra headers (one "Name: value" per line, not secret)
-            <textarea rows={2} value={f.state.value} placeholder="X-Scope-OrgID: tenant-1" onChange={(e) => f.handleChange(e.target.value)} />
-          </label>
-        )}
-      </form.Field>
-      <details>
-        <summary>TLS</summary>
-        <form.Field name="tls_ca_pem">
-          {(f) => (
-            <label>
-              CA certificate (PEM)
-              <textarea rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
-            </label>
-          )}
-        </form.Field>
-        <form.Field name="tls_client_cert_pem">
-          {(f) => (
-            <label>
-              Client certificate (PEM)
-              <textarea rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
-            </label>
-          )}
-        </form.Field>
-        {secret('tls_client_key', 'Client key')}
-        <form.Field name="tls_skip_verify">
+          </form.Field>
+          <form.Field name="tls_client_cert_pem">
+            {(f) => (
+              <label>
+                Client certificate (PEM)
+                <textarea rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+              </label>
+            )}
+          </form.Field>
+          {secret('tls_client_key', 'Client key')}
+          <form.Field name="tls_skip_verify">
+            {(f) => (
+              <label className="check">
+                <input type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
+                Skip certificate verification
+              </label>
+            )}
+          </form.Field>
+        </details>
+        <form.Field name="enabled">
           {(f) => (
             <label className="check">
               <input type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
-              Skip certificate verification
+              Enabled
             </label>
           )}
         </form.Field>
-      </details>
-      <form.Field name="enabled">
-        {(f) => (
-          <label className="check">
-            <input type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
-            Enabled
-          </label>
-        )}
-      </form.Field>
+      </fieldset>
 
       <div className="test-box">
         <button type="button" className="btn" onClick={runTest} disabled={test.isPending}>
@@ -387,30 +392,32 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
       </div>
 
       {saveError && <ErrorBox error={saveError} />}
-      <form.Subscribe selector={(s) => s.isSubmitting}>
-        {(busy) => (
-          <div className="actions">
-            <button className="btn primary" type="submit" disabled={busy}>
-              {busy ? 'Saving...' : ds ? 'Save changes' : 'Add datasource'}
-            </button>
-            {ds && (
-              <button
-                type="button"
-                className="btn danger"
-                disabled={del.isPending}
-                onClick={async () => {
-                  if (!confirm(`Delete ${ds.name} and its secrets?`)) return;
-                  await del.mutateAsync({ path: { id: ds.id } });
-                  await invalidateAll(qc);
-                  onDone();
-                }}
-              >
-                Delete
+      {!managed && (
+        <form.Subscribe selector={(s) => s.isSubmitting}>
+          {(busy) => (
+            <div className="actions">
+              <button className="btn primary" type="submit" disabled={busy}>
+                {busy ? 'Saving...' : ds ? 'Save changes' : 'Add datasource'}
               </button>
-            )}
-          </div>
-        )}
-      </form.Subscribe>
+              {ds && (
+                <button
+                  type="button"
+                  className="btn danger"
+                  disabled={del.isPending}
+                  onClick={async () => {
+                    if (!confirm(`Delete ${ds.name} and its secrets?`)) return;
+                    await del.mutateAsync({ path: { id: ds.id } });
+                    await invalidateAll(qc);
+                    onDone();
+                  }}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+          )}
+        </form.Subscribe>
+      )}
     </form>
   );
 }

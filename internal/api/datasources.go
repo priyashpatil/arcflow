@@ -83,6 +83,7 @@ type Datasource struct {
 	TLSSkipVerify       bool              `json:"tls_skip_verify"`
 	PollIntervalSeconds int               `json:"poll_interval_seconds"`
 	Enabled             bool              `json:"enabled"`
+	Provisioned         bool              `json:"provisioned" doc:"Set from ARCFLOW_DATASOURCES_FILE; the API cannot change or delete it"`
 	CreatedBy           *string           `json:"created_by"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
@@ -116,7 +117,7 @@ type secretChange struct {
 func (s *Server) datasource(ctx context.Context, q *db.Queries, ds db.Datasource) (Datasource, error) {
 	d := Datasource{ID: ds.ID, Name: ds.Name, Kind: ds.Kind, URL: ds.Url, AuthType: ds.AuthType, BasicUsername: ds.BasicUsername,
 		Headers: map[string]string{}, TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
-		PollIntervalSeconds: int(ds.PollIntervalSeconds), Enabled: ds.Enabled, CreatedBy: ds.CreatedBy, CreatedAt: ds.CreatedAt, UpdatedAt: ds.UpdatedAt}
+		PollIntervalSeconds: int(ds.PollIntervalSeconds), Enabled: ds.Enabled, Provisioned: ds.Provisioned, CreatedBy: ds.CreatedBy, CreatedAt: ds.CreatedAt, UpdatedAt: ds.UpdatedAt}
 	_ = json.Unmarshal(ds.Headers, &d.Headers)
 	state := func(id uuid.NullUUID) (*SecretState, error) {
 		if !id.Valid {
@@ -310,6 +311,11 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 	return saved, nil
 }
 
+// managed refuses a change to a datasource the datasources file owns.
+func managed() error {
+	return huma.Error409Conflict("the datasources file manages this datasource; change it there and restart ArcFlow")
+}
+
 // origin is a URL's scheme and host, the server its credentials go to.
 func origin(raw string) string {
 	u, err := url.Parse(raw)
@@ -430,6 +436,9 @@ func (s *Server) registerDatasources() {
 			if err != nil {
 				return nil, notFound(err, "datasource")
 			}
+			if existing.Provisioned {
+				return nil, managed()
+			}
 			var patch map[string]json.RawMessage
 			if err := json.Unmarshal(in.RawBody, &patch); err != nil {
 				return nil, huma.Error400BadRequest("body must be a JSON object")
@@ -475,7 +484,7 @@ func (s *Server) registerDatasources() {
 			return &dsOut{d}, nil
 		})
 
-	del := op(http.MethodDelete, "/datasources/{id}", "deleteDatasource", auth.Admin, "Remove a datasource and its secrets", 404)
+	del := op(http.MethodDelete, "/datasources/{id}", "deleteDatasource", auth.Admin, "Remove a datasource and its secrets", 404, 409)
 	del.DefaultStatus = http.StatusNoContent
 	huma.Register(s.api, del, func(ctx context.Context, in *idInput) (*struct{}, error) {
 		id, err := parseID(in.ID)
@@ -487,6 +496,9 @@ func (s *Server) registerDatasources() {
 			ds, err := q.GetDatasource(ctx, id)
 			if err != nil {
 				return err
+			}
+			if ds.Provisioned {
+				return managed()
 			}
 			if err := q.DeleteDatasource(ctx, id); err != nil {
 				return err
@@ -500,6 +512,10 @@ func (s *Server) registerDatasources() {
 			}
 			return s.audit(ctx, q, "datasource.delete", "datasource", id.String(), map[string]any{"name": ds.Name})
 		})
+		var se huma.StatusError
+		if errors.As(err, &se) {
+			return nil, se
+		}
 		if err != nil {
 			return nil, notFound(err, "datasource")
 		}

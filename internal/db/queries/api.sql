@@ -85,11 +85,11 @@ SELECT * FROM datasources WHERE id = sqlc.arg(id);
 INSERT INTO datasources (
     id, name, kind, url, auth_type, basic_username, auth_secret_id, headers,
     tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify,
-    poll_interval_seconds, enabled, created_by
+    poll_interval_seconds, enabled, created_by, provisioned
 ) VALUES (
     sqlc.arg(id), sqlc.arg(name), sqlc.arg(kind), sqlc.arg(url), sqlc.arg(auth_type), sqlc.arg(basic_username), sqlc.arg(auth_secret_id), sqlc.arg(headers),
     sqlc.arg(tls_ca_pem), sqlc.arg(tls_client_cert_pem), sqlc.arg(tls_client_key_secret_id), sqlc.arg(tls_skip_verify),
-    sqlc.arg(poll_interval_seconds), sqlc.arg(enabled), sqlc.arg(created_by)
+    sqlc.arg(poll_interval_seconds), sqlc.arg(enabled), sqlc.arg(created_by), sqlc.arg(provisioned)
 ) RETURNING *;
 
 -- name: UpdateDatasource :one
@@ -98,12 +98,16 @@ UPDATE datasources SET
     basic_username = sqlc.arg(basic_username), auth_secret_id = sqlc.arg(auth_secret_id), headers = sqlc.arg(headers),
     tls_ca_pem = sqlc.arg(tls_ca_pem), tls_client_cert_pem = sqlc.arg(tls_client_cert_pem),
     tls_client_key_secret_id = sqlc.arg(tls_client_key_secret_id), tls_skip_verify = sqlc.arg(tls_skip_verify),
-    poll_interval_seconds = sqlc.arg(poll_interval_seconds), enabled = sqlc.arg(enabled), updated_at = now()
+    poll_interval_seconds = sqlc.arg(poll_interval_seconds), enabled = sqlc.arg(enabled),
+    provisioned = sqlc.arg(provisioned), updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: DeleteDatasource :exec
 DELETE FROM datasources WHERE id = sqlc.arg(id);
+
+-- name: ReleaseProvisionedDatasources :execrows
+UPDATE datasources SET provisioned = false WHERE provisioned;
 
 -- name: GetSecret :one
 SELECT * FROM secrets WHERE id = sqlc.arg(id);

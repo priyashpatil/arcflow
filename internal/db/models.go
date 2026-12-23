@@ -43,6 +43,7 @@ type Datasource struct {
 	CreatedBy            *string
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+	Provisioned          bool
 }
 
 type Edge struct {

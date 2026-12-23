@@ -60,6 +60,10 @@ export type Datasource = {
     password?: SecretState;
     poll_interval_seconds: number;
     /**
+     * Set from ARCFLOW_DATASOURCES_FILE; the API cannot change or delete it
+     */
+    provisioned: boolean;
+    /**
      * Live poll status; detail only
      */
     status?: Status;
@@ -699,6 +703,10 @@ export type DeleteDatasourceErrors = {
      * Not Found
      */
     404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
     /**
      * Unprocessable Entity
      */

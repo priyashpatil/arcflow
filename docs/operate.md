@@ -1,7 +1,8 @@
 # Operate ArcFlow
 
-Upgrade, back up, and rotate the secrets key of a server set up with
-[deploy.md](deploy.md). Commands run in its `arcflow` folder.
+Upgrade, back up, rotate the secrets key, and list datasources in a file
+for a server set up with [deploy.md](deploy.md). Commands run in its
+`arcflow` folder.
 
 ## Upgrade
 
@@ -53,3 +54,38 @@ Check: the map and **Datasources** show what they held before.
    `ARCFLOW_SECRETS_PREVIOUS_KEY` line and run `docker compose up -d` again.
 
 Check: **Test saved connection** on each datasource still succeeds.
+
+## List datasources in a file
+
+ArcFlow applies the file on each start: it adds, changes, and deletes the
+datasources the file set, and takes over one of the same name. Datasources
+added in ArcFlow stay, and the file's can't be changed there until you
+remove the setting.
+
+1. In a folder `datasources`, save the token as `vm-token`, your CA as
+   `ca.pem`, and this as `datasources.yaml`; its paths are relative to it:
+
+   ```yaml
+   datasources:
+     - name: metrics
+       kind: victoriametrics              # or prometheus
+       url: https://vm.internal:8428
+       auth: { type: bearer, token_file: vm-token }
+       tls: { ca_file: ca.pem }           # also cert_file, key_file, skip_verify
+       headers: { X-Scope-OrgID: prod }
+       poll_interval: 30s
+   ```
+
+   For basic auth, set `type: basic`, `username`, and `password_file`.
+2. Let the container's user read it, mount it under `arcflow` in
+   `compose.yaml`, add the setting to `arcflow.env`, and restart:
+
+   ```sh
+   chmod 600 datasources/* && sudo chown -R 65532 datasources
+   # compose.yaml: volumes: ["./datasources:/etc/arcflow/datasources:ro"]
+   echo ARCFLOW_DATASOURCES_FILE=/etc/arcflow/datasources/datasources.yaml >> arcflow.env
+   docker compose up -d
+   ```
+
+Check: `docker compose logs arcflow` shows `applied the datasources file`.
+A mistake in the file stops the server and names the entry at fault.

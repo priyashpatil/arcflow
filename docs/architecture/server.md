@@ -33,6 +33,8 @@ web app and API clients. Auth and secrets are covered in
 - **Entry point** (`cmd/arcflow`): config from the environment, migrations
   on start, pollers, the HTTP server, the embedded web app, and an
   `arcflow healthcheck` subcommand for container health checks.
+- **Datasource file** (`internal/provision`): on start, makes the
+  datasources `ARCFLOW_DATASOURCES_FILE` set match it, in one transaction.
 - **Pollers** (`internal/poll`): one scheduler per datasource. Structure
   queries (exporter info, addresses, workloads, listeners, port mappings,
   connections, `up`) run every structure interval, default 2 minutes. Live
@@ -76,6 +78,7 @@ web app and API clients. Auth and secrets are covered in
   A server's inbound series adds an edge only when its client has no exporter.
 - A key is built only from discovered values, so a node or edge seen again
   after archiving keeps its key and ID; each endpoint has exactly one owner.
+- The API never changes or deletes a datasource the file set.
 - Row IDs are UUIDv7; enum-like columns are `text` with a `CHECK`; who did
   something is the token's `sub` as `text`, with no foreign key.
 - Topology writes from every datasource run one at a time, so shared keys

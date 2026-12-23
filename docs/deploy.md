@@ -169,7 +169,8 @@ curl -fsS http://127.0.0.1:8080/healthz
 4. Select **Test connection**, then **Add datasource**.
 
 Check: within two minutes, the map shows a network for each `--network`
-your exporters report.
+your exporters report. To keep datasources in a file instead, see
+[operate.md](operate.md#list-datasources-in-a-file).
 
 Firing alerts from your rules show on the node their labels name. One with
 `severity="critical"` marks it down; any other severity marks it degraded.
@@ -204,6 +205,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_DEFAULT_DIRECTION`    | `right`              | map flow at the root    |
 | `ARCFLOW_ICON_CDN`             | dashboard-icons      | icon base URL           |
 | `ARCFLOW_CONFIG_FILE`          | none                 | file of settings        |
+| `ARCFLOW_DATASOURCES_FILE`     | none                 | datasources, YAML       |
 
 - `ARCFLOW_DATABASE_URL`, `ARCFLOW_SECRETS_KEY`,
   `ARCFLOW_SECRETS_PREVIOUS_KEY`, and `ARCFLOW_OPENBAO_TOKEN` can instead be

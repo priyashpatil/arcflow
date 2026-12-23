@@ -306,6 +306,7 @@ button.link {
 }
 .pill {
   display: inline-block;
+  white-space: nowrap;
   padding: 1px 8px;
   border-radius: 99px;
   font-size: 11px;
@@ -953,6 +954,12 @@ button.link {
   display: grid;
   gap: 12px;
 }
+.form fieldset {
+  display: contents;
+}
+.form fieldset:disabled :is(input, select, textarea) {
+  color: var(--muted);
+}
 .form label,
 .form .field {
   display: grid;
@@ -1132,6 +1139,7 @@ summary {
 }
 .ds-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/priyashpatil/arcflow/internal/auth"
 	"github.com/priyashpatil/arcflow/internal/db"
 	"github.com/priyashpatil/arcflow/internal/poll"
+	"github.com/priyashpatil/arcflow/internal/provision"
 	"github.com/priyashpatil/arcflow/internal/secrets"
 	"github.com/priyashpatil/arcflow/internal/secrets/keys"
 	"github.com/priyashpatil/arcflow/internal/topology/store"
@@ -197,6 +198,13 @@ func run(log *slog.Logger) error {
 	if !strings.Contains(" right down left up ", " "+direction+" ") {
 		return fmt.Errorf("ARCFLOW_DEFAULT_DIRECTION %q: want right, down, left, or up", direction)
 	}
+	dsFile := os.Getenv("ARCFLOW_DATASOURCES_FILE")
+	var provisioned []provision.Datasource
+	if dsFile != "" {
+		if provisioned, err = provision.Load(dsFile); err != nil {
+			return err
+		}
+	}
 
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -219,6 +227,19 @@ func run(log *slog.Logger) error {
 		log.Error("rewrap secrets", "err", err)
 	} else if n > 0 {
 		log.Info("rewrapped secrets onto the current key", "count", n)
+	}
+	// The poll manager's first Sync, in Run, starts what this changed.
+	if dsFile != "" {
+		r, err := provision.Apply(ctx, pool, sec, provisioned)
+		if err != nil {
+			return fmt.Errorf("apply %s: %w", dsFile, err)
+		}
+		log.Info("applied the datasources file", "path", dsFile, "created", r.Created, "updated", r.Updated,
+			"deleted", r.Deleted, "unchanged", r.Unchanged)
+	} else if n, err := q.ReleaseProvisionedDatasources(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		log.Info("ARCFLOW_DATASOURCES_FILE is unset; the datasources it set can now be changed in ArcFlow", "count", n)
 	}
 
 	polls := poll.New(q, store.New(pool, store.Windows{ArchiveAfter: archiveAfter, Retention: retention}), sec,
