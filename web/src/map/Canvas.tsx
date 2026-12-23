@@ -45,7 +45,7 @@ import { Empty, errorText, Menu } from '../components/ui';
 import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
-import { edgeLabel, layout, nodeSize, placeStubs, systemServices, type Box, type Layout } from './layout';
+import { edgeLabel, layout, nodeSize, placeStubs, systemServices, type Box, type Layout, type XY } from './layout';
 import { canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { ReplayBar, replayWindow, useReplay, type ReplayWindow } from './Replay';
 
@@ -492,7 +492,7 @@ function Canvas(props: {
     let live = true;
     const parents = new Map(nodes.map((n) => [n.id, n.parent_id ?? null]));
     layout(nodes, edges, frames, direction).then(
-      (l) => live && setGen({ ...l, shape, scope, frames, parents }),
+      (l) => live && setGen(place({ ...l, shape, scope, frames, parents })),
       (err) => console.error('layout failed', err),
     );
     return () => {
@@ -500,10 +500,28 @@ function Canvas(props: {
     };
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
-  // On a new generation: fit when the view or direction changed; after an
-  // expand or collapse, keep the zoom and the toggled node where it was on
-  // screen, so the reader keeps their place; and hide links while cards
-  // slide to their new places.
+  // place moves a new layout of the same view by the map's shift, and after
+  // an expand or collapse changes the shift so the toggled node keeps its
+  // place. The camera stays put; only cards move, pushed aside by new
+  // contents.
+  const shift = useRef({ x: 0, y: 0 });
+  const place = (g: Gen): Gen => {
+    if (fitted.current !== `${g.scope}|${direction}`) shift.current = { x: 0, y: 0 };
+    else if (anchor.current && prev.current) {
+      const a = absolute(prev.current, anchor.current.id);
+      const b = absolute(g, anchor.current.id);
+      if (a && b) shift.current = { x: a.x - b.x, y: a.y - b.y };
+    }
+    const { x: dx, y: dy } = shift.current;
+    if (!dx && !dy) return g;
+    const boxes = new Map([...g.boxes].map(([id, b]) => [id, g.parents.get(id) ? b : { ...b, x: b.x + dx, y: b.y + dy }]));
+    const move = (p: XY) => ({ x: p.x + dx, y: p.y + dy });
+    const routes = new Map([...g.routes].map(([id, r]) => [id, { points: r.points.map(move), label: r.label && move(r.label) }]));
+    return { ...g, boxes, routes };
+  };
+
+  // On a new generation: fit when the view or direction changed, and hide
+  // links while cards slide to their new places.
   const prev = useRef<Gen>(undefined);
   const fitted = useRef('');
   const [settling, setSettling] = useState(false);
@@ -520,14 +538,6 @@ function Canvas(props: {
     if (fitted.current !== view) {
       fitted.current = view;
       fit(gen);
-    } else if (toggled) {
-      const id = toggled.id;
-      const a = old && absolute(old, id);
-      const b = absolute(gen, id);
-      if (a && b) {
-        const vp = flow.getViewport();
-        flow.setViewport({ x: vp.x - (b.x - a.x) * vp.zoom, y: vp.y - (b.y - a.y) * vp.zoom, zoom: vp.zoom }, { duration: 320 });
-      }
     }
     if (!old) return;
     setSettling(true);
