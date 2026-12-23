@@ -30,7 +30,7 @@ type OIDCConfig struct {
 // WhoAmI is the caller as the token names it.
 type WhoAmI struct {
 	Subject string    `json:"subject"`
-	Name    string    `json:"name"`
+	Name    *string   `json:"name" doc:"From a profile claim; null when the token has none"`
 	Role    string    `json:"role" enum:"viewer,editor,admin"`
 	Expiry  time.Time `json:"expires_at"`
 }
@@ -74,7 +74,11 @@ func (s *Server) registerOther() {
 	huma.Register(s.api, op(http.MethodGet, "/whoami", "whoAmI", auth.Viewer, "The caller"),
 		func(ctx context.Context, _ *struct{}) (*struct{ Body WhoAmI }, error) {
 			p := principal(ctx)
-			return &struct{ Body WhoAmI }{WhoAmI{Subject: p.Subject, Name: p.Name, Role: p.Role, Expiry: p.Expiry}}, nil
+			w := WhoAmI{Subject: p.Subject, Role: p.Role, Expiry: p.Expiry}
+			if p.Name != p.Subject {
+				w.Name = &p.Name
+			}
+			return &struct{ Body WhoAmI }{w}, nil
 		})
 
 	huma.Register(s.api, op(http.MethodGet, "/audit", "listAuditEvents", auth.Admin, "The audit log, newest first", 400),

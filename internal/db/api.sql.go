@@ -126,7 +126,6 @@ func (q *Queries) DeleteSecret(ctx context.Context, id uuid.UUID) error {
 
 const edgeHostsOfEdge = `-- name: EdgeHostsOfEdge :many
 SELECT edge_id, from_host_id, to_host_id, first_seen_at, last_seen_at FROM edge_hosts WHERE edge_id = $1
-  AND last_seen_at >= now() - interval '10 minutes'
 `
 
 func (q *Queries) EdgeHostsOfEdge(ctx context.Context, edgeID uuid.UUID) ([]EdgeHost, error) {

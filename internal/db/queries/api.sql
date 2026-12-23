@@ -43,8 +43,7 @@ WHERE (p.workload_id = sqlc.arg(id) OR p.host_id = sqlc.arg(id))
   AND p.last_seen_at >= now() - interval '10 minutes';
 
 -- name: EdgeHostsOfEdge :many
-SELECT * FROM edge_hosts WHERE edge_id = sqlc.arg(edge_id)
-  AND last_seen_at >= now() - interval '10 minutes';
+SELECT * FROM edge_hosts WHERE edge_id = sqlc.arg(edge_id);
 
 -- name: ListOverrides :many
 SELECT * FROM overrides;

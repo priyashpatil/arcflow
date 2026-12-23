@@ -1098,6 +1098,10 @@
               "null"
             ]
           },
+          "has_data": {
+            "description": "An exporter reported at this moment; false when none did, such as before the first sample",
+            "type": "boolean"
+          },
           "nodes": {
             "items": {
               "$ref": "#/components/schemas/FrameNode"
@@ -1110,6 +1114,7 @@
         },
         "required": [
           "at",
+          "has_data",
           "nodes",
           "edges",
           "alerts"
@@ -2009,7 +2014,11 @@
             "type": "string"
           },
           "name": {
-            "type": "string"
+            "description": "From a profile claim; null when the token has none",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "role": {
             "enum": [

@@ -298,6 +298,10 @@ export type Frame = {
     alerts: Array<Alert> | null;
     at: string;
     edges: Array<FrameEdge> | null;
+    /**
+     * An exporter reported at this moment; false when none did, such as before the first sample
+     */
+    has_data: boolean;
     nodes: Array<FrameNode> | null;
 };
 
@@ -515,7 +519,10 @@ export type Topology = {
 
 export type WhoAmI = {
     expires_at: string;
-    name: string;
+    /**
+     * From a profile claim; null when the token has none
+     */
+    name: string | null;
     role: 'viewer' | 'editor' | 'admin';
     subject: string;
 };

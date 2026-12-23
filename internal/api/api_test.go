@@ -198,7 +198,7 @@ func TestAuthAndRoles(t *testing.T) {
 	}
 	e.want(t, 200, "GET", "/healthz", "", "", "")
 	e.want(t, 200, "GET", "/readyz", "", "", "")
-	if b := e.want(t, 200, "GET", "/api/v1alpha1/whoami", viewer, "", ""); !strings.Contains(string(b), `"role":"viewer"`) {
+	if b := e.want(t, 200, "GET", "/api/v1alpha1/whoami", viewer, "", ""); !strings.Contains(string(b), `"role":"viewer"`) || !strings.Contains(string(b), `"name":"Ada"`) {
 		t.Errorf("whoami: %s", b)
 	}
 }

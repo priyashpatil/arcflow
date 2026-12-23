@@ -54,10 +54,11 @@ type Frames struct {
 
 // Frame is the live state at one moment.
 type Frame struct {
-	At     time.Time    `json:"at"`
-	Nodes  []FrameNode  `json:"nodes"`
-	Edges  []FrameEdge  `json:"edges"`
-	Alerts []live.Alert `json:"alerts"`
+	At      time.Time    `json:"at"`
+	HasData bool         `json:"has_data" doc:"An exporter reported at this moment; false when none did, such as before the first sample"`
+	Nodes   []FrameNode  `json:"nodes"`
+	Edges   []FrameEdge  `json:"edges"`
+	Alerts  []live.Alert `json:"alerts"`
 }
 
 // FrameNode is a node's status in one frame, by view ID.
@@ -284,7 +285,7 @@ func (s *Server) registerTopology() {
 				if err != nil {
 					return nil, err
 				}
-				f := Frame{At: h.Live.At, Nodes: make([]FrameNode, 0, len(t.Nodes)), Edges: make([]FrameEdge, 0, len(t.Edges)), Alerts: t.Alerts}
+				f := Frame{At: h.Live.At, HasData: len(h.Live.Hosts) > 0, Nodes: make([]FrameNode, 0, len(t.Nodes)), Edges: make([]FrameEdge, 0, len(t.Edges)), Alerts: t.Alerts}
 				for _, n := range t.Nodes {
 					f.Nodes = append(f.Nodes, FrameNode{ID: n.ID, Status: n.Status})
 				}
