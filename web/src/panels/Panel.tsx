@@ -1,14 +1,15 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, ChevronRight, X } from 'lucide-react';
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChevronRight, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Alert, Edge, EdgeOverrides, Node, NodeDetail, NodeOverrides } from '../api';
+import type { Alert, Edge, EdgeLink, EdgeOverrides, MapAlert, Node, NodeDetail, NodeOverrides } from '../api';
 import {
   getAlertOptions,
   getEdgeOptions,
   getEdgeQueryKey,
   getNodeOptions,
   getNodeQueryKey,
+  listAlertsOptions,
   patchEdgeOverridesMutation,
   patchNodeOverridesMutation,
 } from '../api/@tanstack/react-query.gen';
@@ -21,9 +22,12 @@ import {
   fmtTime,
   NodeIcon,
   plural,
+  severityClass,
+  shortName,
   Sparkline,
   Status,
 } from '../components/ui';
+import type { Selection } from '../map/Canvas';
 import { isUnix } from '../map/layout';
 import { inside } from '../map/nodes';
 import type { Lens } from '../prefs';
@@ -32,7 +36,13 @@ type Props = {
   node?: Node;
   edge?: Edge;
   alert?: Alert;
+  // alerts: the view's firing alerts, listed when no node, link, or alert is.
+  alerts?: MapAlert[];
+  onPickAlert?: (a: MapAlert) => void;
   nodes: Node[];
+  edges: Edge[];
+  // onSelect selects a node or link on the map and opens its panel.
+  onSelect: (s: Selection) => void;
   canEdit: boolean;
   live: boolean; // false while replaying
   lens: Lens;
@@ -63,12 +73,13 @@ export function DetailPanel(p: Props) {
         <EdgePanel {...p} edge={p.edge} />
       ) : p.alert ? (
         <AlertPanel alert={p.alert} />
+      ) : p.alerts ? (
+        <AlertsPanel alerts={p.alerts} onPick={p.onPickAlert!} />
       ) : null}
     </aside>
   );
 }
 
-const severityClass = (s: string) => (s === 'critical' || s === 'error' ? 'down' : s === 'warning' ? 'degraded' : '');
 const isHttp = (u: string) => /^https?:\/\//i.test(u);
 
 // AlertPanel shows a firing alert from the live state at once, and its
@@ -130,6 +141,50 @@ function AlertPanel({ alert }: { alert: Alert }) {
   );
 }
 
+// AlertsPanel lists the view's firing alerts, most severe first, with their
+// summaries once the alerts API answers; it asks again when an alert it has
+// no answer for starts firing.
+function AlertsPanel({ alerts, onPick }: { alerts: MapAlert[]; onPick: (a: MapAlert) => void }) {
+  const list = useQuery(listAlertsOptions());
+  const notes = new Map((list.data?.items ?? []).map((d) => [d.id, d.annotations]));
+  const unknown = alerts.filter((a) => !notes.has(a.id)).map((a) => a.id).join(',');
+  const { refetch, isFetching } = list;
+  useEffect(() => {
+    if (unknown && !isFetching) refetch();
+  }, [unknown]);
+  return (
+    <>
+      <header className="panel-head">
+        <div>
+          <h2>Firing alerts</h2>
+          <div className="sub">{plural(alerts.length, 'alert')} in this view</div>
+        </div>
+      </header>
+      <ul className="list alert-list">
+        {alerts.map((a) => {
+          const n = notes.get(a.id);
+          return (
+            <li key={a.id}>
+              <button className="alert-row" onClick={() => onPick(a)}>
+                <span className={`pill ${severityClass(a.severity)}`}>{a.severity}</span>
+                <span className="text">
+                  <b>{a.name}</b>
+                  {(n?.summary || n?.description) && <span className="summary">{n.summary || n.description}</span>}
+                  <small>
+                    {a.node_name ?? 'Not on a node'}
+                    {a.active_since && <span title={fmtTime(a.active_since)}> · for {fmtSince(a.active_since)}</span>}
+                  </small>
+                </span>
+                <ChevronRight size={15} />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section>
@@ -152,11 +207,10 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-function NodePanel({ node, nodes, canEdit, lens, onOpen }: Props & { node: Node }) {
+function NodePanel({ node, nodes, edges, canEdit, lens, onOpen, onSelect }: Props & { node: Node }) {
   const detail = useQuery({ ...getNodeOptions({ path: { id: node.node_id } }), refetchOnMount: 'always' });
   const d = detail.data;
   const [alert, setAlert] = useState<Alert>();
-  const name = (id: string) => nodes.find((n) => n.node_id === id)?.name ?? (id === node.node_id ? node.name : 'elsewhere');
   if (alert) {
     return (
       <>
@@ -218,20 +272,7 @@ function NodePanel({ node, nodes, canEdit, lens, onOpen }: Props & { node: Node 
           )}
           {(d.edges?.length ?? 0) > 0 && (
             <Section title="Links">
-              <ul className="list">
-                {d.edges!.map((e) => (
-                  <li key={e.id} className="link-row">
-                    <span>
-                      {name(e.from_node_id)} <ArrowRight size={12} /> {name(e.to_node_id)}
-                    </span>
-                    <small>
-                      {e.proto}
-                      {e.port != null && `/${e.port}`} ·{' '}
-                      {e.proto === 'unix' ? plural(e.connections, 'connection') : fmtRate(e.rate_bps)}
-                    </small>
-                  </li>
-                ))}
-              </ul>
+              <LinkGroups node={node} links={d.edges!} nodes={nodes} edges={edges} onSelect={onSelect} />
             </Section>
           )}
           <Section title="Discovered">
@@ -248,6 +289,80 @@ function NodePanel({ node, nodes, canEdit, lens, onOpen }: Props & { node: Node 
             />
           </Section>
         </>
+      )}
+    </>
+  );
+}
+
+// LinkGroups lists a node's links by direction, then by the node at the
+// other end, each peer with its total and a chip per port. A peer on the map
+// selects it; a chip selects the map link that carries it.
+function LinkGroups(p: { node: Node; links: EdgeLink[]; nodes: Node[]; edges: Edge[]; onSelect: (s: Selection) => void }) {
+  const onMap = (id: string) => p.nodes.find((n) => n.node_id === id && n.type !== 'stub');
+  const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
+  const groups = (['out', 'in'] as const).map((dir) => {
+    const peers = new Map<string, { id: string; name: string; links: EdgeLink[]; rate: number; conns: number; unix: boolean }>();
+    for (const l of p.links) {
+      const [self, other] = dir === 'out' ? [l.from, l.to] : [l.to, l.from];
+      if (self.node_id !== p.node.node_id || other.node_id === p.node.node_id) continue;
+      const peer = peers.get(other.node_id) ?? { id: other.node_id, name: other.name, links: [], rate: 0, conns: 0, unix: true };
+      peer.links.push(l);
+      peer.rate += l.rate_bps;
+      peer.conns += l.connections;
+      peer.unix &&= l.proto === 'unix';
+      peers.set(other.node_id, peer);
+    }
+    return { dir, peers: [...peers.values()].sort((a, b) => b.rate - a.rate || b.conns - a.conns || a.name.localeCompare(b.name)) };
+  });
+  return (
+    <>
+      {groups.map(
+        (g) =>
+          g.peers.length > 0 && (
+            <div key={g.dir} className="link-group">
+              <h4>
+                {g.dir === 'out' ? 'Outbound' : 'Inbound'} <small>{plural(g.peers.length, 'peer')}</small>
+              </h4>
+              <ul className="peers">
+                {g.peers.map((peer) => {
+                  const n = onMap(peer.id);
+                  const Icon = g.dir === 'out' ? ArrowUpRight : ArrowDownLeft;
+                  return (
+                    <li key={peer.id} className="peer">
+                      <div className="peer-head">
+                        <Icon size={14} aria-label={g.dir === 'out' ? 'to' : 'from'} />
+                        {n ? (
+                          <button className="link name" title={`${peer.name}: show it on the map`} onClick={() => p.onSelect({ kind: 'node', id: n.id })}>
+                            {shortName(peer.name)}
+                          </button>
+                        ) : (
+                          <span className="name" title={peer.name}>
+                            {shortName(peer.name)}
+                          </span>
+                        )}
+                        <small>{linkAmount({ proto: peer.unix ? 'unix' : 'tcp', rate_bps: peer.rate, connections: peer.conns })}</small>
+                      </div>
+                      <div className="chips">
+                        {peer.links.map((l) => {
+                          const e = carrier(l.id);
+                          const text = `${l.proto}${l.port != null ? `/${l.port}` : ''}${peer.links.length > 1 ? ` · ${linkAmount(l)}` : ''}`;
+                          return e ? (
+                            <button key={l.id} className="link-chip" title="Show this link" onClick={() => p.onSelect({ kind: 'edge', id: e.id })}>
+                              {text}
+                            </button>
+                          ) : (
+                            <span key={l.id} className="link-chip">
+                              {text}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ),
       )}
     </>
   );
@@ -423,14 +538,21 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
             <Section title="Links">
               <ul className="list">
                 {links.map((l) => (
-                  <li key={l.id} className="link-row">
-                    <span>
-                      {l.from.name} <ArrowRight size={12} /> {l.to.name}
-                    </span>
-                    <small>
-                      {l.proto}
-                      {l.port != null && `/${l.port}`} · {linkAmount(l)}
-                    </small>
+                  <li key={l.id}>
+                    <button
+                      className={`link-row pick ${l.id === id ? 'on' : ''}`}
+                      title={`${l.from.name} to ${l.to.name}: details for this link`}
+                      aria-pressed={l.id === id}
+                      onClick={() => setPick(Math.max(0, ids.indexOf(l.id)))}
+                    >
+                      <span>
+                        {shortName(l.from.name, 26)} <ArrowRight size={12} /> {shortName(l.to.name, 26)}
+                      </span>
+                      <small>
+                        {l.proto}
+                        {l.port != null && `/${l.port}`} · {linkAmount(l)}
+                      </small>
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -470,8 +592,8 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
                   const l = p.edges.length === 1 ? linkOf.get(p.edges[0]) : undefined;
                   return (
                     <li key={p.key} className="link-row">
-                      <span>
-                        {p.from} <ArrowRight size={12} /> {p.to}
+                      <span title={`${p.from} to ${p.to}`}>
+                        {shortName(p.from, 26)} <ArrowRight size={12} /> {shortName(p.to, 26)}
                       </span>
                       <small>
                         {p.edges.length > 1

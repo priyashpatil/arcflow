@@ -9,9 +9,9 @@ import {
   type Node as FlowNode,
   type NodeProps,
 } from '@xyflow/react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { BellRing, ChevronDown, ChevronRight } from 'lucide-react';
 import type { Edge, Node } from '../api';
-import { fmtRate, midTrim, NodeIcon, plural } from '../components/ui';
+import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
 import { isUnix, portChips, stubLabel, type Route, type XY } from './layout';
 
@@ -182,6 +182,21 @@ function trimToFit(s: string, lead: string, fits: (s: string) => boolean) {
   return lead + midTrim(s, 2);
 }
 
+// AlertBadge counts the firing alerts on a node, and inside it while it is
+// closed, in the colour of the most severe.
+function AlertBadge({ n }: { n: Node }) {
+  if (!n.alert_count) return null;
+  return (
+    <span className={`alert-badge ${severityClass(n.alert_severity)}`} title={alertsText(n)}>
+      <BellRing size={11} />
+      {n.alert_count}
+    </span>
+  );
+}
+
+export const alertsText = (n: Node) =>
+  `${plural(n.alert_count, 'firing alert')}${n.alert_severity ? `, most severe ${n.alert_severity}` : ''}`;
+
 const kind = (n: Node, lens: Lens) => (n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : n.type);
 
 export function CardNode({ data, selected }: NodeProps<MapNode>) {
@@ -201,6 +216,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <small>{kind(n, data.lens)}</small>
       </span>
       <i className="dot" title={n.status} />
+      <AlertBadge n={n} />
     </div>
   );
 }
@@ -216,6 +232,7 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
         <b>{n.name}</b>
         <small>{n.type}</small>
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
+        <AlertBadge n={n} />
         {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}
       </div>
     </div>

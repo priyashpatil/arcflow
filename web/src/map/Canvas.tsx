@@ -39,7 +39,7 @@ import {
   type RefObject,
 } from 'react';
 import { useAuth } from 'react-oidc-context';
-import type { Edge, Node, Topology } from '../api';
+import type { Edge, MapAlert, Node, Topology } from '../api';
 import { whoAmIOptions } from '../api/@tanstack/react-query.gen';
 import { signout } from '../auth';
 import { Empty, errorText, Menu } from '../components/ui';
@@ -47,7 +47,7 @@ import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import { edgeLabel, layout, liftExternals, nodeSize, placeStubs, systemServices, type Box, type Layout, type XY } from './layout';
-import { canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
+import { alertsText, canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { ReplayBar, replayWindow, useReplay, type ReplayWindow } from './Replay';
 
 // expand holds stored node IDs, comma-separated, opened in place. replay is
@@ -62,7 +62,8 @@ export type MapSearch = {
   to?: string;
   at?: string;
 };
-export type Selection = { kind: 'node' | 'edge' | 'alert'; id: string } | null;
+// alerts: the list of the view's firing alerts, id ''.
+export type Selection = { kind: 'node' | 'edge' | 'alert' | 'alerts'; id: string } | null;
 // Anchor is a node just opened or closed in place, held still on screen
 // until a layout shows it so or until passes. fit: refit the map instead,
 // as opening a network changes what the view is about. focus: its toggle
@@ -201,7 +202,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     const s = sel;
     setSel(null);
     const opener =
-      s?.kind === 'alert' ? '.alerts-chip' : s && `.react-flow__${s.kind}[data-id="${CSS.escape(s.id)}"]`;
+      s?.kind === 'alert' || s?.kind === 'alerts' ? '.alerts-chip' : s && `.react-flow__${s.kind}[data-id="${CSS.escape(s.id)}"]`;
     if (opener) requestAnimationFrame(() => focusQuietly(document.querySelector<HTMLElement>(opener)));
   };
 
@@ -216,10 +217,44 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const selAlert = sel?.kind === 'alert' ? alerts.find((a) => a.id === sel.id) : undefined;
   // A selection whose node, link, or alert left the map, such as a card in
   // a host closed by Back, ends, so nothing stays dimmed around it.
-  const gone = !!sel && !!data && !selNode && !selEdge && !selAlert;
+  const selAlerts = sel?.kind === 'alerts' && alerts.length > 0;
+  const gone = !!sel && !!data && !selNode && !selEdge && !selAlert && !selAlerts;
   useEffect(() => {
     if (gone) setSel(null);
   }, [gone]);
+
+  // Picking an alert on a node opens the nodes on the way to it in place,
+  // holding the outermost still, then selects the node once it is drawn,
+  // or the nearest shown node on the way when it can't be, such as a
+  // hidden system service. reveal asks the canvas to bring it into view.
+  const pending = useRef<{ path: string[]; until: number }>(undefined);
+  const reveal = useRef<string>(undefined);
+  const reach = () => {
+    const p = pending.current;
+    if (!p || !drawn) return;
+    const shown = (id: string) => drawn.nodes?.find((n) => n.node_id === id && n.type !== 'stub');
+    const target = shown(p.path.at(-1)!);
+    const shut = p.path.slice(0, -1).some((id) => shown(id)?.collapsed);
+    if (!target && shut && Date.now() < p.until) return;
+    pending.current = undefined;
+    const hit = target ?? p.path.map(shown).filter(Boolean).at(-1);
+    if (hit) {
+      reveal.current = hit.id;
+      setSel({ kind: 'node', id: hit.id });
+    }
+  };
+  useEffect(reach, [drawn]);
+  const pickAlert = (a: MapAlert) => {
+    if (!a.node_id || !a.path?.length) return setSel({ kind: 'alert', id: a.id });
+    const nodes = data?.nodes ?? [];
+    const shut = a.path.slice(0, -1).filter((id) => !nodes.some((n) => n.node_id === id && n.type !== 'stub' && !n.collapsed));
+    pending.current = { path: a.path, until: Date.now() + 10_000 };
+    if (!shut.length) return reach();
+    const outer = nodes.find((n) => n.node_id === shut[0] && n.type !== 'stub');
+    if (outer) anchor.current = { id: outer.id, open: true, until: Date.now() + 10_000, fit: outer.type === 'network', focus: false };
+    const next = [...new Set([...expand, ...shut])].sort();
+    navigate({ to: '.', search: (old) => ({ ...old, expand: next.join(',') }) });
+  };
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
   return (
@@ -257,32 +292,16 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             ))}
           </div>
           {alerts.length > 0 && (
-            <Menu
-              title="Firing alerts not on a node"
-              buttonClass="btn icon-btn alerts-chip"
-              button={
-                <>
-                  <BellRing size={15} />
-                  {alerts.length}
-                  <span className="hide-sm">firing</span>
-                </>
-              }
+            <button
+              className="btn icon-btn alerts-chip"
+              title="Firing alerts in this view"
+              aria-pressed={sel?.kind === 'alerts'}
+              onClick={() => setSel(sel?.kind === 'alerts' ? null : { kind: 'alerts', id: '' })}
             >
-              {(close) =>
-                alerts.map((a) => (
-                  <button
-                    key={a.id}
-                    onClick={() => {
-                      setSel({ kind: 'alert', id: a.id });
-                      close();
-                    }}
-                  >
-                    <span className="pill down">{a.severity}</span>
-                    {a.name}
-                  </button>
-                ))
-              }
-            </Menu>
+              <BellRing size={15} />
+              {alerts.length}
+              <span className="hide-sm">firing</span>
+            </button>
           )}
           <ViewMenu
             depth={depth}
@@ -351,18 +370,26 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 setSel={setSel}
                 onToggle={toggle}
                 anchor={anchor}
+                reveal={reveal}
                 silent={silent}
                 hidden={hiddenIn}
               />
             )}
           </ReactFlowProvider>
           {replay && <ReplayBar rp={rp} win={replay} setWin={setReplay} />}
-          {(selNode || selEdge || selAlert) && data && (
+          {(selNode || selEdge || selAlert || selAlerts) && data && (
             <DetailPanel
               node={selNode}
               edge={selEdge}
               alert={selAlert}
-              nodes={data.nodes ?? []}
+              alerts={selAlerts ? alerts : undefined}
+              onPickAlert={pickAlert}
+              nodes={drawn?.nodes ?? []}
+              edges={drawn?.edges ?? []}
+              onSelect={(s) => {
+                if (s?.kind === 'node') reveal.current = s.id;
+                setSel(s);
+              }}
               canEdit={canEdit && !replay}
               live={!replay}
               lens={lens}
@@ -522,10 +549,11 @@ function Canvas(props: {
   setSel: (s: Selection) => void;
   onToggle: (n: Node) => void;
   anchor: RefObject<Anchor | undefined>;
+  reveal: RefObject<string | undefined>;
   silent: Set<string>;
   hidden: Map<string, number>;
 }) {
-  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, silent, hidden } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, reveal, silent, hidden } = props;
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(
@@ -682,7 +710,7 @@ function Canvas(props: {
 
   // A selection dims everything not linked to it.
   const lit = useMemo(() => {
-    if (!sel) return null;
+    if (sel?.kind !== 'node' && sel?.kind !== 'edge') return null;
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const keep = new Set<string>();
     if (sel.kind === 'node') {
@@ -693,7 +721,7 @@ function Canvas(props: {
       }
       for (const n of nodes) if (n.parent_id === sel.id) keep.add(n.id);
     } else {
-      const e = edges.find((x) => x.id === sel.id);
+      const e = edges.find((x) => x.id === sel!.id);
       if (e) keep.add(e.source).add(e.target);
     }
     for (const id of [...keep]) for (let p = byId.get(id)?.parent_id; p; p = byId.get(p)?.parent_id) keep.add(p);
@@ -740,7 +768,10 @@ function Canvas(props: {
             label: labels.get(n.id),
             hidden: hidden.get(n.id),
           },
-          ariaLabel: n.type === 'stub' ? `${n.name}, outside this view` : `${n.name}, ${n.type}, ${n.status}`,
+          ariaLabel:
+            n.type === 'stub'
+              ? `${n.name}, outside this view`
+              : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}`,
           draggable: false,
           deletable: false,
           selected: sel?.kind === 'node' && sel.id === n.id,
@@ -826,6 +857,46 @@ function Canvas(props: {
     const page = [...root.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex], .react-flow__node[tabindex], .react-flow__node button')];
     return { cards, links, order: [...cards, ...links], first: page[0], last: page.at(-1) };
   };
+  // showBox pans the least that shows a box on the canvas, or centers it
+  // at a readable zoom, in the part the detail panel leaves uncovered: left
+  // of it beside the map, above it as a bottom sheet.
+  const showBox = (b: Box, center = false) => {
+    const el = wrap.current;
+    if (!el) return;
+    const { x, y, zoom } = flow.getViewport();
+    const m = 24;
+    const r = el.getBoundingClientRect();
+    const p = el.parentElement?.querySelector('.panel')?.getBoundingClientRect();
+    const width = p && p.left > r.left + 200 ? Math.min(el.clientWidth, p.left - r.left) : el.clientWidth;
+    const height = p && p.left <= r.left + 10 && p.top > r.top + 100 ? Math.min(el.clientHeight, p.top - r.top) : el.clientHeight;
+    if (center) {
+      const z = Math.max(zoom, 0.75);
+      const at = { x: width / 2 - (b.x + b.width / 2) * z, y: height / 2 - (b.y + b.height / 2) * z, zoom: z };
+      flow.setViewport(at, { duration: 320 });
+      return;
+    }
+    // How far to move a span so it shows, its start first when it is
+    // larger than the canvas, as a frame's head is.
+    const into = (lo: number, len: number, span: number) => {
+      const shown = Math.min(len, span - 2 * m);
+      return lo < m ? m - lo : lo + shown > span - m ? span - m - lo - shown : 0;
+    };
+    const dx = into(b.x * zoom + x, b.width * zoom, width);
+    const dy = into(b.y * zoom + y, b.height * zoom, height);
+    if (dx || dy) flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 240 });
+  };
+  // A node picked from elsewhere, such as an alert, is brought into view
+  // once a layout has it: centered when the map was refitting or is too far
+  // out to read, else by the least pan.
+  useEffect(() => {
+    const id = reveal.current;
+    if (!id || !gen?.boxes.has(id)) return;
+    reveal.current = undefined;
+    const fitting = refit.current;
+    refit.current = false;
+    showBox(absolute(gen, id)!, fitting || flow.getZoom() < 0.5);
+  }, [gen, sel]);
+
   // Keyboard focus that comes into the map from outside it starts at the
   // first card, or the last link going back, wherever the browser would
   // have started, such as after a click on the empty canvas. Focus the code
@@ -846,19 +917,7 @@ function Canvas(props: {
     const label = id && el.classList.contains('react-flow__edge') && gen?.routes.get(id)?.label;
     const b =
       gen && id && keyboard && (el.classList.contains('react-flow__node') ? absolute(gen, id) : label && { x: label.x - 80, y: label.y - 16, width: 160, height: 32 });
-    if (b && wrap.current) {
-      const { x, y, zoom } = flow.getViewport();
-      const m = 24;
-      // How far to move a span so it shows, its start first when it is
-      // larger than the canvas, as a frame's head is.
-      const into = (lo: number, len: number, span: number) => {
-        const shown = Math.min(len, span - 2 * m);
-        return lo < m ? m - lo : lo + shown > span - m ? span - m - lo - shown : 0;
-      };
-      const dx = into(b.x * zoom + x, b.width * zoom, wrap.current.clientWidth);
-      const dy = into(b.y * zoom + y, b.height * zoom, wrap.current.clientHeight);
-      if (dx || dy) flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 240 });
-    }
+    if (b) showBox(b);
     setFocusEdge(el.classList.contains('react-flow__edge') && keyboard ? id : null);
   };
   // React Flow's keyboard selection changes only its own store; Enter or

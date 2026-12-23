@@ -136,6 +136,10 @@ export function fmtRate(bps: number | null | undefined): string {
   return `${n >= 100 ? n.toFixed(0) : n.toFixed(1).replace(/\.0$/, '')} ${units[i]}`;
 }
 
+// severityClass colours an alert severity label as a status: critical as
+// down, warning as degraded, others plain.
+export const severityClass = (s?: string) => (s === 'critical' || s === 'error' ? 'down' : s === 'warning' ? 'degraded' : '');
+
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // midTrim keeps a long name's start and end, which tell similar names apart.
@@ -144,6 +148,11 @@ export function midTrim(s: string, max: number) {
   const head = Math.ceil((max - 1) / 2);
   return `${s.slice(0, head)}…${s.slice(s.length - (max - 1 - head))}`;
 }
+
+// shortName shortens a long name for a list: a long hex hash in it, such as
+// a deploy's commit, keeps its first 7 characters, and then the name keeps
+// its start and end within max.
+export const shortName = (s: string, max = 44) => midTrim(s.replace(/([0-9a-f]{7})[0-9a-f]{9,}/gi, '$1…'), max);
 
 // fmtSince says how long ago s was, such as "2 h 5 min".
 export function fmtSince(s: string, now = Date.now()): string {
