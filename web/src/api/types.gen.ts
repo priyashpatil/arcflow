@@ -86,6 +86,10 @@ export type ChangesNode = {
 export type ClientConfig = {
     icon_base: string;
     oidc: OidcConfig;
+    /**
+     * IANA time zone the web app shows times in; null for each viewer's own
+     */
+    time_zone: string | null;
     version: string;
 };
 

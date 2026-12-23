@@ -43,6 +43,7 @@ type Config struct {
 	DefaultDirection string
 	TrustedProxies   []netip.Prefix // whose X-Forwarded-For names the client
 	Retention        time.Duration  // how far back a past view may reach
+	TimeZone         string         // IANA zone the web app shows times in; "" for the viewer's
 }
 
 // Server holds the API's dependencies.

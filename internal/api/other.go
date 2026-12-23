@@ -18,6 +18,7 @@ type ClientConfig struct {
 	OIDC     OIDCConfig `json:"oidc"`
 	IconBase string     `json:"icon_base"`
 	Version  string     `json:"version"`
+	TimeZone *string    `json:"time_zone" doc:"IANA time zone the web app shows times in; null for each viewer's own"`
 }
 
 // OIDCConfig is the public sign-in setup.
@@ -63,12 +64,16 @@ type Health struct {
 }
 
 func (s *Server) registerOther() {
-	cfg := op(http.MethodGet, "/config", "getConfig", public, "Sign-in settings for the web app")
+	cfg := op(http.MethodGet, "/config", "getConfig", public, "Sign-in and display settings for the web app")
 	huma.Register(s.api, cfg, func(ctx context.Context, _ *struct{}) (*struct{ Body ClientConfig }, error) {
-		return &struct{ Body ClientConfig }{ClientConfig{
+		c := ClientConfig{
 			OIDC:     OIDCConfig{Issuer: s.cfg.OIDCIssuer, ClientID: s.cfg.OIDCClientID, Scopes: s.cfg.OIDCScopes},
 			IconBase: s.cfg.IconBase, Version: s.cfg.Version,
-		}}, nil
+		}
+		if s.cfg.TimeZone != "" {
+			c.TimeZone = &s.cfg.TimeZone
+		}
+		return &struct{ Body ClientConfig }{c}, nil
 	})
 
 	huma.Register(s.api, op(http.MethodGet, "/whoami", "whoAmI", auth.Viewer, "The caller"),

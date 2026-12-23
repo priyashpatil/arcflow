@@ -209,6 +209,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_RETENTION`            | `2160h`              | delete archived rows    |
 | `ARCFLOW_AUDIT_RETENTION`      | `8760h`              | delete audit events     |
 | `ARCFLOW_DEFAULT_DIRECTION`    | `right`              | map flow at the root    |
+| `ARCFLOW_TIMEZONE`             | viewer's own         | IANA zone times show in |
 | `ARCFLOW_ICON_CDN`             | dashboard-icons      | icon base URL; empty: off |
 | `ARCFLOW_ICON_ORIGINS`         | none                 | more icon URL origins   |
 | `ARCFLOW_CONFIG_FILE`          | none                 | file of settings        |
@@ -221,6 +222,8 @@ durations, such as `90s`, `2m`, or `24h`.
   `ARCFLOW_OPENBAO_TOKEN_FILE` to its path.
 - `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval.
   `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`.
+  `ARCFLOW_TIMEZONE` is a name such as `UTC` or `Asia/Kolkata`; Settings
+  can override it per browser.
 - With `openbao`, the token needs `encrypt`, `decrypt`, and `rewrap` on the
   Transit key. Prefer AppRole: set `ARCFLOW_OPENBAO_ROLE_ID` and
   `ARCFLOW_OPENBAO_SECRET_ID_FILE`, and `ARCFLOW_OPENBAO_APPROLE_MOUNT`

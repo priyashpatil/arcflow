@@ -249,6 +249,13 @@
           "oidc": {
             "$ref": "#/components/schemas/OIDCConfig"
           },
+          "time_zone": {
+            "description": "IANA time zone the web app shows times in; null for each viewer's own",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "type": "string"
           }
@@ -256,7 +263,8 @@
         "required": [
           "oidc",
           "icon_base",
-          "version"
+          "version",
+          "time_zone"
         ],
         "type": "object"
       },
@@ -2313,7 +2321,7 @@
             "description": "Error"
           }
         },
-        "summary": "Sign-in settings for the web app"
+        "summary": "Sign-in and display settings for the web app"
       }
     },
     "/api/v1alpha1/datasources": {

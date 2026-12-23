@@ -259,6 +259,12 @@ func run(log *slog.Logger) error {
 	if !strings.Contains(" right down left up ", " "+direction+" ") {
 		return fmt.Errorf("ARCFLOW_DEFAULT_DIRECTION %q: want right, down, left, or up", direction)
 	}
+	// Only the web app shows times in this zone; everything stored and sent
+	// is an instant.
+	timeZone := os.Getenv("ARCFLOW_TIMEZONE")
+	if _, err := time.LoadLocation(timeZone); err != nil || timeZone == "Local" {
+		return fmt.Errorf("ARCFLOW_TIMEZONE %q: want an IANA time zone such as UTC or Europe/Berlin", timeZone)
+	}
 	iconBase := iconCDN()
 	iconOrigins, err := origins(iconBase, list(os.Getenv("ARCFLOW_ICON_ORIGINS")))
 	if err != nil {
@@ -342,6 +348,7 @@ func run(log *slog.Logger) error {
 		DefaultDirection: direction,
 		TrustedProxies:   proxies,
 		Retention:        retention,
+		TimeZone:         timeZone,
 	}, log)
 	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER"), iconOrigins))
 

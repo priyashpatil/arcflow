@@ -142,7 +142,8 @@ func setup(t *testing.T) *env {
 	}
 	mux := http.NewServeMux()
 	h := New(mux, pool, polls, sec, v, Config{Version: "test", OIDCIssuer: is.srv.URL, OIDCClientID: "web",
-		IconBase: "https://cdn/svg", IconOrigins: []string{"https://cdn"}, DefaultDirection: "right", Retention: 24 * time.Hour}, log)
+		IconBase: "https://cdn/svg", IconOrigins: []string{"https://cdn"}, DefaultDirection: "right", Retention: 24 * time.Hour,
+		TimeZone: "Asia/Kolkata"}, log)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return &env{srv: srv, is: is, q: q, polls: polls, logs: logs}
@@ -193,7 +194,8 @@ func TestAuthAndRoles(t *testing.T) {
 	if b := e.want(t, 200, "GET", "/api/openapi.json", viewer, "", ""); !strings.Contains(string(b), `"getTopology"`) {
 		t.Error("openapi lacks getTopology")
 	}
-	if b := e.want(t, 200, "GET", "/api/v1alpha1/config", "", "", ""); !strings.Contains(string(b), `"client_id":"web"`) {
+	if b := e.want(t, 200, "GET", "/api/v1alpha1/config", "", "", ""); !strings.Contains(string(b), `"client_id":"web"`) ||
+		!strings.Contains(string(b), `"time_zone":"Asia/Kolkata"`) {
 		t.Errorf("config: %s", b)
 	}
 	e.want(t, 200, "GET", "/healthz", "", "", "")

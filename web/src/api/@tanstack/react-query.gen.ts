@@ -137,7 +137,7 @@ export const listAuditEventsInfiniteOptions = (options?: Options<ListAuditEvents
 export const getConfigQueryKey = (options?: Options<GetConfigData>) => createQueryKey('getConfig', options);
 
 /**
- * Sign-in settings for the web app
+ * Sign-in and display settings for the web app
  */
 export const getConfigOptions = (options?: Options<GetConfigData>) => queryOptions<GetConfigResponse, GetConfigError, GetConfigResponse, ReturnType<typeof getConfigQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
