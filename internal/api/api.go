@@ -159,6 +159,7 @@ func newServer(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec 
 	s.registerTopology()
 	s.registerNodes()
 	s.registerDatasources()
+	s.registerAlerts()
 	s.registerOther()
 	return s
 }

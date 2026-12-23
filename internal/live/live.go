@@ -5,10 +5,14 @@ package live
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,10 +37,34 @@ type Traffic struct {
 
 // Alert is one firing alert.
 type Alert struct {
-	Name     string            `json:"name"`
-	Severity string            `json:"severity"`
-	Labels   map[string]string `json:"labels"`
-	Network  string            `json:"network,omitempty"`
+	ID           string            `json:"id" doc:"Stable while the alert fires: a hash of its datasource and labels"`
+	Name         string            `json:"name"`
+	Severity     string            `json:"severity"`
+	Labels       map[string]string `json:"labels"`
+	Network      string            `json:"network,omitempty"`
+	DatasourceID uuid.UUID         `json:"datasource_id"`
+	Datasource   string            `json:"datasource" doc:"The datasource's name"`
+	ActiveSince  *time.Time        `json:"active_since" doc:"When the alert became active, from ALERTS_FOR_STATE; null when the ruler does not write it"`
+}
+
+// Source is the datasource a poll reads, which its alerts carry.
+type Source struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// AlertID is an alert's stable ID: a short hash of its datasource and
+// labels.
+func AlertID(ds uuid.UUID, labels map[string]string) string {
+	h := sha256.New()
+	h.Write(ds[:])
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		h.Write([]byte{0})
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write([]byte(labels[k]))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // Snapshot is the live state from one poll of one datasource, or several
@@ -52,46 +80,92 @@ type Snapshot struct {
 // The live queries: small, outbound traffic only plus inbound from clients
 // without exporters, flows summed, idle links dropped, and duplicates from
 // paired scrapers taken once (max) before summing. up and ALERTS come from
-// the scraper and the ruler, not from targets, so sel does not apply to them.
+// the scraper and the ruler, not from targets, so sel does not apply to them;
+// alertSel does, and without a severity matcher of its own, alerts labelled
+// severity="none", such as Watchdog, are left out. rateWindow is the traffic
+// rate's window; connection counts take their peak over it too, since a
+// sample sees only the connections open at that instant.
 const connLabels = "network, host, workload, proto, direction, peer, peer_host, port"
 
-func liveQueries(sel string) map[string]string {
+func liveQueries(sel, alertSel string, rateWindow time.Duration) map[string]string {
+	alerts := alertSel
+	if !slices.Contains(matcherLabels(alertSel), "severity") {
+		alerts = strings.Trim(alerts+`, severity!="none"`, ", ")
+	}
+	window := `[` + strconv.Itoa(int(rateWindow.Seconds())) + `s]`
 	return map[string]string{
 		"traffic": `sum by (` + connLabels + `) (max by (` + connLabels + `, flow) (rate(` +
-			topology.Series(contract.ConnectionBytes, sel) + `[2m]))) > 0`,
-		"conns":  `max by (` + connLabels + `) (` + topology.Series(contract.Connections, sel) + `) > 0`,
-		"unix":   `max by (network, host, workload, peer) (` + topology.Series(contract.UnixConnections, sel) + `) > 0`,
-		"hosts":  `count by (network, host, instance) (` + topology.Series(contract.ExporterInfo, sel) + `)`,
-		"up":     `max by (instance) (up)`,
-		"alerts": `ALERTS{alertstate="firing"}`,
+			topology.Series(contract.ConnectionBytes, sel) + window + `))) > 0`,
+		"conns":     `max by (` + connLabels + `) (max_over_time(` + topology.Series(contract.Connections, sel) + window + `)) > 0`,
+		"unix":      `max by (network, host, workload, peer) (` + topology.Series(contract.UnixConnections, sel) + `) > 0`,
+		"hosts":     `count by (network, host, instance) (` + topology.Series(contract.ExporterInfo, sel) + `)`,
+		"up":        `max by (instance) (up)`,
+		"alerts":    `ALERTS{alertstate="firing", ` + alerts + `}`,
+		"for_state": `ALERTS_FOR_STATE{` + alerts + `}`,
 	}
 }
+
+// matcherRE is one label matcher of a checked selector; its value is
+// consumed whole, so a comma inside it does not split.
+var matcherRE = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=~|!~|!=|=)\s*"(?:[^"\\]|\\.)*"`)
+
+// matcherLabels returns the label names a checked selector matches on.
+func matcherLabels(sel string) []string {
+	var out []string
+	for _, m := range matcherRE.FindAllStringSubmatch(sel, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// rateWindow is the traffic rate's window at the live poll.
+const rateWindow = 2 * time.Minute
 
 // Querier runs instant and range queries; *promql.Client implements it.
 type Querier interface {
 	Query(ctx context.Context, expr string, t time.Time) ([]promql.Sample, error)
 	QueryRange(ctx context.Context, expr string, start, end time.Time, step time.Duration) ([]promql.Series, error)
 	Selector() string
+	AlertSelector() string
 }
 
-// Poll runs the live queries at t. links maps connection series to edges.
-func Poll(ctx context.Context, q Querier, links []store.Link, t time.Time) (Snapshot, error) {
+// Poll runs the live queries at t against src. links maps connection
+// series to edges.
+func Poll(ctx context.Context, q Querier, src Source, links []store.Link, t time.Time) (Snapshot, error) {
 	res := map[string][]promql.Sample{}
-	for name, expr := range liveQueries(q.Selector()) {
+	for name, expr := range liveQueries(q.Selector(), q.AlertSelector(), rateWindow) {
 		s, err := q.Query(ctx, expr, t)
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("live query %s: %w", name, err)
 		}
 		res[name] = s
 	}
-	return decode(res, linkIndex(links), t), nil
+	return decode(res, linkIndex(links), src, t), nil
 }
 
-// PollRange runs the live queries over a window and returns one snapshot per
-// step, for replay.
-func PollRange(ctx context.Context, q Querier, links []store.Link, start, end time.Time, step time.Duration) ([]Snapshot, error) {
+// Align returns the first multiple of step, counted from the Unix epoch, at
+// or after start; or the last one before it when that would pass end. Range
+// queries from an aligned start get the same timestamps from Prometheus,
+// which steps from start, and VictoriaMetrics, which aligns start to step.
+func Align(start, end time.Time, step time.Duration) time.Time {
+	ms := step.Milliseconds()
+	if ms <= 0 {
+		return start
+	}
+	floor := time.UnixMilli(start.UnixMilli() / ms * ms)
+	if floor.Before(start) && !floor.Add(step).After(end) {
+		return floor.Add(step)
+	}
+	return floor
+}
+
+// PollRange runs the live queries against src over a window and returns one
+// snapshot per step from Align(start, end, step), for replay. The traffic
+// rate's window grows with the step, so no traffic falls between frames.
+func PollRange(ctx context.Context, q Querier, src Source, links []store.Link, start, end time.Time, step time.Duration) ([]Snapshot, error) {
+	start = Align(start, end, step)
 	series := map[string][]promql.Series{}
-	for name, expr := range liveQueries(q.Selector()) {
+	for name, expr := range liveQueries(q.Selector(), q.AlertSelector(), max(rateWindow, step)) {
 		s, err := q.QueryRange(ctx, expr, start, end, step)
 		if err != nil {
 			return nil, fmt.Errorf("live range query %s: %w", name, err)
@@ -104,17 +178,28 @@ func PollRange(ctx context.Context, q Querier, links []store.Link, start, end ti
 		res := map[string][]promql.Sample{}
 		for name, ss := range series {
 			for _, s := range ss {
-				for _, p := range s.Points {
-					if p.T.Equal(t) {
-						res[name] = append(res[name], promql.Sample{Labels: s.Labels, Value: p.V})
-						break
-					}
+				if v, ok := pointAt(s.Points, t, step); ok {
+					res[name] = append(res[name], promql.Sample{Labels: s.Labels, Value: v})
 				}
 			}
 		}
-		out = append(out, decode(res, idx, t))
+		out = append(out, decode(res, idx, src, t))
 	}
 	return out, nil
+}
+
+// pointAt returns the value of the latest point at or before t and within
+// one step of it, so a backend that steps from another origin still lands
+// one point on each frame.
+func pointAt(ps []promql.Point, t time.Time, step time.Duration) (float64, bool) {
+	i, _ := slices.BinarySearchFunc(ps, t, func(p promql.Point, t time.Time) int { return p.T.Compare(t) })
+	if i < len(ps) && ps[i].T.Equal(t) {
+		return ps[i].V, true
+	}
+	if i > 0 && ps[i-1].T.After(t.Add(-step)) {
+		return ps[i-1].V, true
+	}
+	return 0, false
 }
 
 type connID struct {
@@ -132,7 +217,7 @@ func linkIndex(links []store.Link) map[connID][]Pair {
 	return idx
 }
 
-func decode(res map[string][]promql.Sample, idx map[connID][]Pair, t time.Time) Snapshot {
+func decode(res map[string][]promql.Sample, idx map[connID][]Pair, src Source, t time.Time) Snapshot {
 	s := Snapshot{At: t, Pairs: map[Pair]Traffic{}, Hosts: map[string]bool{}, Instances: map[string]bool{}}
 	conn := func(l map[string]string) connID {
 		port, _ := strconv.Atoi(l[contract.LabelPort])
@@ -167,21 +252,35 @@ func decode(res map[string][]promql.Sample, idx map[connID][]Pair, t time.Time) 
 	for _, r := range res["up"] {
 		s.Instances[r.Labels["instance"]] = r.Value == 1
 	}
+	// ALERTS_FOR_STATE has an active alert's labels without alertstate, and
+	// the Unix time it became active as its value.
+	since := map[string]time.Time{}
+	for _, r := range res["for_state"] {
+		l := maps.Clone(r.Labels)
+		delete(l, "__name__")
+		since[fmt.Sprint(l)] = time.Unix(int64(r.Value), 0).UTC()
+	}
 	for _, r := range res["alerts"] {
 		l := maps.Clone(r.Labels)
 		delete(l, "__name__")
 		delete(l, "alertstate")
-		s.Alerts = append(s.Alerts, Alert{Name: l["alertname"], Severity: l["severity"], Labels: l, Network: l["network"]})
+		a := Alert{ID: AlertID(src.ID, l), Name: l["alertname"], Severity: l["severity"], Labels: l, Network: l["network"],
+			DatasourceID: src.ID, Datasource: src.Name}
+		if at, ok := since[fmt.Sprint(l)]; ok {
+			a.ActiveSince = &at
+		}
+		s.Alerts = append(s.Alerts, a)
 	}
 	slices.SortFunc(s.Alerts, func(a, b Alert) int { return compareAlerts(a, b) })
 	return s
 }
 
 // Merge combines snapshots from several datasources. A pair two datasources
-// both report is taken once, at its larger rate.
+// both report is taken once, at its larger rate; an alert with the same
+// labels, once, from the datasource with the smaller alert ID.
 func Merge(snaps ...Snapshot) Snapshot {
 	m := Snapshot{Pairs: map[Pair]Traffic{}, Hosts: map[string]bool{}, Instances: map[string]bool{}}
-	seenAlert := map[string]bool{}
+	seenAlert := map[string]int{}
 	for _, s := range snaps {
 		if s.At.After(m.At) {
 			m.At = s.At
@@ -198,14 +297,47 @@ func Merge(snaps ...Snapshot) Snapshot {
 			m.Instances[i] = m.Instances[i] || up
 		}
 		for _, a := range s.Alerts {
-			if k := fmt.Sprint(a.Labels); !seenAlert[k] {
-				seenAlert[k] = true
+			k := fmt.Sprint(a.Labels)
+			i, ok := seenAlert[k]
+			switch {
+			case !ok:
+				seenAlert[k] = len(m.Alerts)
 				m.Alerts = append(m.Alerts, a)
+			case a.ID < m.Alerts[i].ID:
+				m.Alerts[i] = a
 			}
 		}
 	}
 	slices.SortFunc(m.Alerts, compareAlerts)
 	return m
+}
+
+// Annotations finds an alert in an alerts API's list by its labels, and
+// returns its annotations. When none has exactly its labels, the one alert
+// whose labels hold all of the other's, or are all held by them, matches,
+// since a ruler may add external labels on one side only.
+func Annotations(a Alert, list []promql.ActiveAlert) (map[string]string, bool) {
+	within := func(small, big map[string]string) bool {
+		for k, v := range small {
+			if big[k] != v {
+				return false
+			}
+		}
+		return true
+	}
+	var near []promql.ActiveAlert
+	for _, x := range list {
+		if maps.Equal(x.Labels, a.Labels) {
+			return x.Annotations, true
+		}
+		if x.Labels["alertname"] == a.Name && (within(x.Labels, a.Labels) || within(a.Labels, x.Labels)) {
+			near = append(near, x)
+		}
+	}
+	if len(near) == 1 {
+		return near[0].Annotations, true
+	}
+	return nil, false
 }
 
 func compareAlerts(a, b Alert) int {

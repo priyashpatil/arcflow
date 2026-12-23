@@ -36,15 +36,17 @@ type file struct {
 }
 
 type source struct {
-	Name         string            `yaml:"name"`
-	Kind         string            `yaml:"kind"`
-	URL          string            `yaml:"url"`
-	Auth         authFiles         `yaml:"auth"`
-	TLS          tlsFiles          `yaml:"tls"`
-	Headers      map[string]string `yaml:"headers"`
-	Selector     string            `yaml:"selector"`
-	PollInterval time.Duration     `yaml:"poll_interval"`
-	Enabled      *bool             `yaml:"enabled"`
+	Name          string            `yaml:"name"`
+	Kind          string            `yaml:"kind"`
+	URL           string            `yaml:"url"`
+	Auth          authFiles         `yaml:"auth"`
+	TLS           tlsFiles          `yaml:"tls"`
+	Headers       map[string]string `yaml:"headers"`
+	Selector      string            `yaml:"selector"`
+	AlertSelector string            `yaml:"alert_selector"`
+	AlertsURL     string            `yaml:"alerts_url"`
+	PollInterval  time.Duration     `yaml:"poll_interval"`
+	Enabled       *bool             `yaml:"enabled"`
 }
 
 type authFiles struct {
@@ -63,20 +65,23 @@ type tlsFiles struct {
 
 // Datasource is one checked entry of the file, with the files it names read.
 type Datasource struct {
-	Name        string
-	Kind        string
-	URL         string
-	AuthType    string
-	Username    *string
-	Secret      string // password or bearer token; empty without auth
-	Headers     map[string]string
-	Selector    string
-	CAPEM       *string
-	CertPEM     *string
-	Key         string // TLS client key; empty without a client certificate
-	SkipVerify  bool
-	PollSeconds int32
-	Enabled     bool
+	Name     string
+	Kind     string
+	URL      string
+	AuthType string
+	Username *string
+	Secret   string // password or bearer token; empty without auth
+	Headers  map[string]string
+	Selector string
+	// AlertSelector and AlertsURL are nil when unset.
+	AlertSelector *string
+	AlertsURL     *string
+	CAPEM         *string
+	CertPEM       *string
+	Key           string // TLS client key; empty without a client certificate
+	SkipVerify    bool
+	PollSeconds   int32
+	Enabled       bool
 }
 
 // Load reads the file at path and checks every entry. Paths in it are
@@ -126,14 +131,14 @@ func check(s source, dir string) (Datasource, error) {
 	if d.Kind != "prometheus" && d.Kind != "victoriametrics" {
 		return d, fmt.Errorf("kind %q: want prometheus or victoriametrics", d.Kind)
 	}
-	// The URL is not echoed: it may hold a password.
-	u, err := url.Parse(d.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(d.URL) > 2048 ||
-		strings.ContainsFunc(d.URL, unicode.IsSpace) || strings.ContainsAny(d.URL, "?#") {
-		return d, errors.New("url: want an http:// or https:// URL without spaces, a query, or a fragment")
+	if err := checkURL("url", d.URL); err != nil {
+		return d, err
 	}
-	if u.User != nil {
-		return d, errors.New("url must not carry credentials; use auth")
+	if s.AlertsURL != "" {
+		if err := checkURL("alerts_url", s.AlertsURL); err != nil {
+			return d, err
+		}
+		d.AlertsURL = &s.AlertsURL
 	}
 	if err := CheckHeaders(d.Headers); err != nil {
 		return d, err
@@ -141,6 +146,13 @@ func check(s source, dir string) (Datasource, error) {
 	if err := CheckSelector(d.Selector); err != nil {
 		return d, err
 	}
+	if s.AlertSelector != "" {
+		if err := CheckSelector(s.AlertSelector); err != nil {
+			return d, fmt.Errorf("alert_%w", err)
+		}
+		d.AlertSelector = &s.AlertSelector
+	}
+	var err error
 	read := func(field, p string, trim bool) (string, error) {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(dir, p)
@@ -212,7 +224,7 @@ func check(s source, dir string) (Datasource, error) {
 	}
 	d.PollSeconds = int32(poll / time.Second)
 	// Only the URL and TLS settings can fail to build a client.
-	cfg := promql.Config{URL: d.URL, TLSClientKeyPEM: d.Key, TLSSkipVerify: d.SkipVerify}
+	cfg := promql.Config{URL: d.URL, AlertsURL: s.AlertsURL, TLSClientKeyPEM: d.Key, TLSSkipVerify: d.SkipVerify}
 	if d.CAPEM != nil {
 		cfg.TLSCAPEM = *d.CAPEM
 	}
@@ -223,6 +235,20 @@ func check(s source, dir string) (Datasource, error) {
 		return d, err
 	}
 	return d, nil
+}
+
+// checkURL checks a URL from the file, without echoing it: it may hold a
+// password.
+func checkURL(field, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(raw) > 2048 ||
+		strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsAny(raw, "?#") {
+		return errors.New(field + ": want an http:// or https:// URL without spaces, a query, or a fragment")
+	}
+	if u.User != nil {
+		return errors.New(field + " must not carry credentials; use auth")
+	}
+	return nil
 }
 
 // CheckHeaders checks a datasource's extra headers, which are stored
@@ -403,14 +429,14 @@ func put(ctx context.Context, q *db.Queries, sec *secrets.Store, old *db.Datasou
 		saved, err = q.InsertDatasource(ctx, db.InsertDatasourceParams{ID: id, Name: d.Name, Kind: d.Kind, Url: d.URL, AuthType: d.AuthType,
 			BasicUsername: d.Username, AuthSecretID: authID, Headers: hb, TlsCaPem: d.CAPEM, TlsClientCertPem: d.CertPEM,
 			TlsClientKeySecretID: keyID, TlsSkipVerify: d.SkipVerify, PollIntervalSeconds: d.PollSeconds, Enabled: d.Enabled,
-			Provisioned: true, Selector: d.Selector})
+			Provisioned: true, Selector: d.Selector, AlertSelector: d.AlertSelector, AlertsUrl: d.AlertsURL})
 	case !authChanged && !keyChanged && same(*old, d, headers):
 		return "", old.ID, nil
 	default:
 		saved, err = q.UpdateDatasource(ctx, db.UpdateDatasourceParams{ID: old.ID, Name: d.Name, Kind: d.Kind, Url: d.URL, AuthType: d.AuthType,
 			BasicUsername: d.Username, AuthSecretID: authID, Headers: hb, TlsCaPem: d.CAPEM, TlsClientCertPem: d.CertPEM,
 			TlsClientKeySecretID: keyID, TlsSkipVerify: d.SkipVerify, PollIntervalSeconds: d.PollSeconds, Enabled: d.Enabled,
-			Provisioned: true, Selector: d.Selector})
+			Provisioned: true, Selector: d.Selector, AlertSelector: d.AlertSelector, AlertsUrl: d.AlertsURL})
 	}
 	if err != nil {
 		return "", uuid.Nil, err
@@ -434,5 +460,6 @@ func same(row db.Datasource, d Datasource, headers map[string]string) bool {
 	return row.Provisioned && row.Kind == d.Kind && row.Url == d.URL && row.AuthType == d.AuthType &&
 		eq(row.BasicUsername, d.Username) && maps.Equal(stored, headers) && eq(row.TlsCaPem, d.CAPEM) &&
 		eq(row.TlsClientCertPem, d.CertPEM) && row.TlsSkipVerify == d.SkipVerify &&
-		row.PollIntervalSeconds == d.PollSeconds && row.Enabled == d.Enabled && row.Selector == d.Selector
+		row.PollIntervalSeconds == d.PollSeconds && row.Enabled == d.Enabled && row.Selector == d.Selector &&
+		eq(row.AlertSelector, d.AlertSelector) && eq(row.AlertsUrl, d.AlertsURL)
 }

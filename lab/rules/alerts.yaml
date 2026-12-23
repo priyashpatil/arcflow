@@ -3,6 +3,13 @@ groups:
   - name: lab
     interval: 15s
     rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: Always firing, to show that alerting works end to end.
+
       - alert: ExporterDown
         expr: up{job="arcflow-exporter"} == 0
         for: 30s

@@ -45,6 +45,8 @@ type Datasource struct {
 	UpdatedAt            time.Time
 	Provisioned          bool
 	Selector             string
+	AlertSelector        *string
+	AlertsUrl            *string
 }
 
 type Edge struct {

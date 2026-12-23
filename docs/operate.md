@@ -74,10 +74,16 @@ remove the setting.
        tls: { ca_file: ca.pem }           # also cert_file, key_file, skip_verify
        headers: { X-Scope-OrgID: prod }
        selector: 'job="arcflow-exporter"' # optional: only these series shape the map
+       alert_selector: 'team="net"'       # optional: only these alerts show
+       alerts_url: https://vmalert.internal:8880 # optional: alerts API with annotations
        poll_interval: 30s
    ```
 
    For basic auth, set `type: basic`, `username`, and `password_file`.
+   Alert annotations come from `<alerts_url>/api/v1/alerts` (Prometheus,
+   vmalert), by default the datasource URL; VictoriaMetrics serves it only
+   with `-vmalert.proxyURL`. The datasource's auth, TLS, and headers go to
+   `alerts_url` too, so give it `https://` when the datasource has it.
 2. Let the container's user read it, mount it under `arcflow` in
    `compose.yaml`, add the setting to `arcflow.env`, and restart:
 

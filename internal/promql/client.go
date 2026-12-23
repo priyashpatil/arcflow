@@ -33,6 +33,12 @@ type Config struct {
 	// Selector holds label matchers, such as job="arcflow-exporter", that
 	// every query for ArcFlow's own metrics adds; empty matches all.
 	Selector string
+	// AlertSelector holds label matchers the ALERTS queries add; empty
+	// matches every alert but severity="none".
+	AlertSelector string
+	// AlertsURL is the base URL of a Prometheus-compatible alerts API, such
+	// as vmalert's; empty uses URL.
+	AlertsURL string
 }
 
 // maxResponse is the largest response body read; a larger one fails.
@@ -40,9 +46,10 @@ const maxResponse = 32 << 20
 
 // Client runs queries against one datasource.
 type Client struct {
-	cfg  Config
-	base *url.URL
-	http *http.Client
+	cfg    Config
+	base   *url.URL
+	alerts *url.URL // base of the alerts API
+	http   *http.Client
 }
 
 // Sample is one series of an instant vector.
@@ -72,6 +79,19 @@ func New(cfg Config) (*Client, error) {
 	if strings.ContainsAny(cfg.URL, "?#") {
 		return nil, errors.New("datasource URL must not have a query or fragment")
 	}
+	alerts := base
+	if cfg.AlertsURL != "" {
+		alerts, err = url.Parse(strings.TrimRight(cfg.AlertsURL, "/"))
+		if err != nil || (alerts.Scheme != "http" && alerts.Scheme != "https") || alerts.Host == "" {
+			return nil, fmt.Errorf("invalid alerts URL %q", cfg.AlertsURL)
+		}
+		if strings.ContainsAny(cfg.AlertsURL, "?#") {
+			return nil, errors.New("alerts URL must not have a query or fragment")
+		}
+		if alerts.User != nil {
+			return nil, errors.New("alerts URL must not carry credentials; the datasource's auth applies to it")
+		}
+	}
 	tc := &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify} //nolint:gosec // an explicit admin choice
 	if cfg.TLSCAPEM != "" {
 		pool := x509.NewCertPool()
@@ -97,11 +117,38 @@ func New(cfg Config) (*Client, error) {
 	// datasource to another scheme, host, or port.
 	hc := &http.Client{Transport: tr, Timeout: cfg.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{cfg: cfg, base: base, http: hc}, nil
+	return &Client{cfg: cfg, base: base, alerts: alerts, http: hc}, nil
 }
 
 // Selector returns the label matchers queries for ArcFlow's metrics add.
 func (c *Client) Selector() string { return c.cfg.Selector }
+
+// AlertSelector returns the label matchers the ALERTS queries add.
+func (c *Client) AlertSelector() string { return c.cfg.AlertSelector }
+
+// ActiveAlert is one alert from an alerts API.
+type ActiveAlert struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	State       string            `json:"state"`
+}
+
+// Alerts reads the active alerts, with their annotations, from the alerts
+// API: GET <alerts URL>/api/v1/alerts, which Prometheus, vmalert, and
+// rulers like them serve.
+func (c *Client) Alerts(ctx context.Context) ([]ActiveAlert, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.alerts.String()+"/api/v1/alerts", nil)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Alerts []ActiveAlert `json:"alerts"`
+	}
+	if err := c.do(req, &data); err != nil {
+		return nil, err
+	}
+	return data.Alerts, nil
+}
 
 // Query runs an instant query at t.
 func (c *Client) Query(ctx context.Context, expr string, t time.Time) ([]Sample, error) {
@@ -170,6 +217,12 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, data an
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return c.do(req, data)
+}
+
+// do sends req with the datasource's headers and auth and decodes the data
+// of a Prometheus API response into data.
+func (c *Client) do(req *http.Request, data any) error {
 	req.Header.Set("Accept", "application/json")
 	for k, v := range c.cfg.Headers {
 		req.Header.Set(k, v)

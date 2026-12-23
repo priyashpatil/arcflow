@@ -36,6 +36,8 @@ type DatasourceForm struct {
 	BearerToken         *string           `json:"bearer_token,omitempty" nullable:"true" writeOnly:"true" doc:"write-only"`
 	Headers             map[string]string `json:"headers,omitempty" doc:"Non-secret headers, such as X-Scope-OrgID"`
 	Selector            string            `json:"selector,omitempty" maxLength:"1000" doc:"Label matchers every query for ArcFlow's metrics adds, such as job=\"arcflow-exporter\"; empty matches all"`
+	AlertSelector       *string           `json:"alert_selector,omitempty" nullable:"true" maxLength:"1000" doc:"Label matchers the ALERTS queries add, such as team=\"net\"; unset or empty shows every alert but severity=\"none\""`
+	AlertsURL           *string           `json:"alerts_url,omitempty" nullable:"true" maxLength:"2048" pattern:"^(https?://[^\\s]+)?$" doc:"Base URL of a Prometheus-compatible alerts API (GET <alerts_url>/api/v1/alerts), such as vmalert's; unset or empty uses url"`
 	TLSCAPEM            *string           `json:"tls_ca_pem,omitempty" nullable:"true"`
 	TLSClientCertPEM    *string           `json:"tls_client_cert_pem,omitempty" nullable:"true"`
 	TLSClientKey        *string           `json:"tls_client_key,omitempty" nullable:"true" writeOnly:"true" doc:"PEM; write-only"`
@@ -56,6 +58,8 @@ type DatasourcePatch struct {
 	BearerToken         *string            `json:"bearer_token,omitempty" nullable:"true" writeOnly:"true"`
 	Headers             *map[string]string `json:"headers,omitempty"`
 	Selector            *string            `json:"selector,omitempty" maxLength:"1000"`
+	AlertSelector       *string            `json:"alert_selector,omitempty" nullable:"true" maxLength:"1000"`
+	AlertsURL           *string            `json:"alerts_url,omitempty" nullable:"true" maxLength:"2048" pattern:"^(https?://[^\\s]+)?$"`
 	TLSCAPEM            *string            `json:"tls_ca_pem,omitempty" nullable:"true"`
 	TLSClientCertPEM    *string            `json:"tls_client_cert_pem,omitempty" nullable:"true"`
 	TLSClientKey        *string            `json:"tls_client_key,omitempty" nullable:"true" writeOnly:"true"`
@@ -82,6 +86,8 @@ type Datasource struct {
 	BearerToken         *SecretState      `json:"bearer_token,omitempty"`
 	Headers             map[string]string `json:"headers"`
 	Selector            string            `json:"selector"`
+	AlertSelector       *string           `json:"alert_selector"`
+	AlertsURL           *string           `json:"alerts_url"`
 	TLSCAPEM            *string           `json:"tls_ca_pem"`
 	TLSClientCertPEM    *string           `json:"tls_client_cert_pem"`
 	TLSClientKey        *SecretState      `json:"tls_client_key,omitempty"`
@@ -121,7 +127,7 @@ type secretChange struct {
 
 func (s *Server) datasource(ctx context.Context, q *db.Queries, ds db.Datasource) (Datasource, error) {
 	d := Datasource{ID: ds.ID, Name: ds.Name, Kind: ds.Kind, URL: ds.Url, AuthType: ds.AuthType, BasicUsername: ds.BasicUsername,
-		Headers: map[string]string{}, Selector: ds.Selector, TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
+		Headers: map[string]string{}, Selector: ds.Selector, AlertSelector: ds.AlertSelector, AlertsURL: ds.AlertsUrl, TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
 		PollIntervalSeconds: int(ds.PollIntervalSeconds), Enabled: ds.Enabled, Provisioned: ds.Provisioned, CreatedBy: ds.CreatedBy, CreatedAt: ds.CreatedAt, UpdatedAt: ds.UpdatedAt}
 	_ = json.Unmarshal(ds.Headers, &d.Headers)
 	state := func(id uuid.NullUUID) (*SecretState, error) {
@@ -151,7 +157,7 @@ func (s *Server) datasource(ctx context.Context, q *db.Queries, ds db.Datasource
 // form turns a stored datasource back into its form, without secrets.
 func form(ds db.Datasource) DatasourceForm {
 	f := DatasourceForm{Name: ds.Name, Kind: ds.Kind, URL: ds.Url, AuthType: ds.AuthType, BasicUsername: ds.BasicUsername, Selector: ds.Selector,
-		TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
+		AlertSelector: ds.AlertSelector, AlertsURL: ds.AlertsUrl, TLSCAPEM: ds.TlsCaPem, TLSClientCertPEM: ds.TlsClientCertPem, TLSSkipVerify: ds.TlsSkipVerify,
 		PollIntervalSeconds: int(ds.PollIntervalSeconds), Enabled: &ds.Enabled}
 	_ = json.Unmarshal(ds.Headers, &f.Headers)
 	return f
@@ -166,6 +172,7 @@ func clientConfig(f DatasourceForm) promql.Config {
 		}
 		return *p
 	}
+	c.AlertSelector, c.AlertsURL = str(f.AlertSelector), str(f.AlertsURL)
 	switch f.AuthType {
 	case "basic":
 		c.Username, c.Password = str(f.BasicUsername), str(f.Password)
@@ -202,6 +209,17 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 	}
 	if err := provision.CheckSelector(f.Selector); err != nil {
 		return db.Datasource{}, huma.Error422UnprocessableEntity(err.Error())
+	}
+	if f.AlertSelector != nil && *f.AlertSelector == "" {
+		f.AlertSelector = nil
+	}
+	if f.AlertSelector != nil {
+		if err := provision.CheckSelector(*f.AlertSelector); err != nil {
+			return db.Datasource{}, huma.Error422UnprocessableEntity("alert_" + err.Error())
+		}
+	}
+	if f.AlertsURL != nil && *f.AlertsURL == "" {
+		f.AlertsURL = nil
 	}
 	if _, err := promql.New(clientConfig(f)); err != nil {
 		return db.Datasource{}, huma.Error422UnprocessableEntity(err.Error())
@@ -244,7 +262,8 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 		}
 		sameAuth := existing != nil && existing.AuthType == f.AuthType
 		// Stored credentials never follow the datasource to another server.
-		moved := existing != nil && origin(existing.Url) != origin(f.URL)
+		moved := existing != nil && (origin(existing.Url) != origin(f.URL) ||
+			origin(alertsBase(existing.Url, existing.AlertsUrl)) != origin(alertsBase(f.URL, f.AlertsURL)))
 		authField := map[string]string{"basic": "password", "bearer": "bearer_token"}[f.AuthType]
 		switch {
 		case f.AuthType == "none":
@@ -284,11 +303,12 @@ func (s *Server) save(ctx context.Context, existing *db.Datasource, f Datasource
 			saved, err = q.InsertDatasource(ctx, db.InsertDatasourceParams{ID: id, Name: f.Name, Kind: f.Kind, Url: f.URL, AuthType: f.AuthType,
 				BasicUsername: f.BasicUsername, AuthSecretID: authID, Headers: headers, TlsCaPem: f.TLSCAPEM, TlsClientCertPem: f.TLSClientCertPEM,
 				TlsClientKeySecretID: keyID, TlsSkipVerify: f.TLSSkipVerify, PollIntervalSeconds: int32(f.PollIntervalSeconds), Enabled: enabled,
-				CreatedBy: &principal(ctx).Subject, Selector: f.Selector})
+				CreatedBy: &principal(ctx).Subject, Selector: f.Selector, AlertSelector: f.AlertSelector, AlertsUrl: f.AlertsURL})
 		} else {
 			saved, err = q.UpdateDatasource(ctx, db.UpdateDatasourceParams{ID: existing.ID, Name: f.Name, Kind: f.Kind, Url: f.URL, AuthType: f.AuthType,
 				BasicUsername: f.BasicUsername, AuthSecretID: authID, Headers: headers, TlsCaPem: f.TLSCAPEM, TlsClientCertPem: f.TLSClientCertPEM,
-				TlsClientKeySecretID: keyID, TlsSkipVerify: f.TLSSkipVerify, PollIntervalSeconds: int32(f.PollIntervalSeconds), Enabled: enabled, Selector: f.Selector})
+				TlsClientKeySecretID: keyID, TlsSkipVerify: f.TLSSkipVerify, PollIntervalSeconds: int32(f.PollIntervalSeconds), Enabled: enabled, Selector: f.Selector,
+				AlertSelector: f.AlertSelector, AlertsUrl: f.AlertsURL})
 		}
 		if err != nil {
 			return err
@@ -334,6 +354,15 @@ func origin(raw string) string {
 		return raw
 	}
 	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
+// alertsBase is where a datasource's alerts API is, which also gets its
+// credentials.
+func alertsBase(dsURL string, alertsURL *string) string {
+	if alertsURL != nil {
+		return *alertsURL
+	}
+	return dsURL
 }
 
 func (s *Server) test(ctx context.Context, cfg promql.Config) TestResult {

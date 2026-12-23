@@ -16,7 +16,7 @@ import (
 const archiveClaimedExternals = `-- name: ArchiveClaimedExternals :exec
 WITH gone AS (
     UPDATE nodes SET archived_at = $1::timestamptz
-    WHERE type = 'external' AND key NOT LIKE '%/public' AND archived_at IS NULL
+    WHERE type IN ('external', 'device') AND key NOT LIKE '%/public' AND archived_at IS NULL
       AND cardinality(endpoints) = 0
     RETURNING id
 )
@@ -25,8 +25,8 @@ WHERE archived_at IS NULL
   AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone))
 `
 
-// An external whose address another node now owns leaves the map, with its
-// edges.
+// A device or external whose address another node now owns leaves the map,
+// with its edges.
 func (q *Queries) ArchiveClaimedExternals(ctx context.Context, now time.Time) error {
 	_, err := q.db.Exec(ctx, archiveClaimedExternals, now)
 	return err

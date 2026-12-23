@@ -31,11 +31,11 @@ FROM nodes n
 WHERE n.key = ANY(sqlc.arg(keys)::text[]) AND o.id <> n.id AND o.endpoints && n.endpoints;
 
 -- name: ArchiveClaimedExternals :exec
--- An external whose address another node now owns leaves the map, with its
--- edges.
+-- A device or external whose address another node now owns leaves the map,
+-- with its edges.
 WITH gone AS (
     UPDATE nodes SET archived_at = sqlc.arg(now)::timestamptz
-    WHERE type = 'external' AND key NOT LIKE '%/public' AND archived_at IS NULL
+    WHERE type IN ('external', 'device') AND key NOT LIKE '%/public' AND archived_at IS NULL
       AND cardinality(endpoints) = 0
     RETURNING id
 )

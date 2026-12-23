@@ -158,6 +158,12 @@ func (m *Manager) Sync(ctx context.Context) error {
 // secrets in memory.
 func (m *Manager) ClientConfig(ctx context.Context, ds db.Datasource) (promql.Config, error) {
 	cfg := promql.Config{URL: ds.Url, TLSSkipVerify: ds.TlsSkipVerify, Selector: ds.Selector}
+	if ds.AlertSelector != nil {
+		cfg.AlertSelector = *ds.AlertSelector
+	}
+	if ds.AlertsUrl != nil {
+		cfg.AlertsURL = *ds.AlertsUrl
+	}
 	if err := json.Unmarshal(ds.Headers, &cfg.Headers); err != nil && len(ds.Headers) > 0 {
 		return cfg, fmt.Errorf("headers: %w", err)
 	}
@@ -283,7 +289,7 @@ func (m *Manager) live(ctx context.Context, r *runner, interval time.Duration) {
 	r.mu.Lock()
 	links := r.links
 	r.mu.Unlock()
-	snap, err := live.Poll(ctx, r.client, links, t)
+	snap, err := live.Poll(ctx, r.client, r.source(), links, t)
 	if err != nil {
 		r.fail(err) // keeps the last snapshot; its hosts age out below
 	}
@@ -308,6 +314,8 @@ func (m *Manager) live(ctx context.Context, r *runner, interval time.Duration) {
 	r.mu.Unlock()
 	m.publish()
 }
+
+func (r *runner) source() live.Source { return live.Source{ID: r.ds.ID, Name: r.ds.Name} }
 
 func (r *runner) fail(err error) {
 	if errors.Is(err, context.Canceled) {
@@ -367,6 +375,46 @@ func (m *Manager) Clients() []*promql.Client {
 	return out
 }
 
+type source struct {
+	live.Source
+	client *promql.Client
+}
+
+// sources returns the running datasources with their clients.
+func (m *Manager) sources() []source {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []source
+	for _, r := range m.runners {
+		r.mu.Lock()
+		if r.client != nil {
+			out = append(out, source{r.source(), r.client})
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
+// Alert returns a firing alert by ID, as of its datasource's last live
+// poll, and that datasource's client.
+func (m *Manager) Alert(id string) (live.Alert, *promql.Client, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runners {
+		r.mu.Lock()
+		if r.snap != nil && r.client != nil {
+			for _, a := range r.snap.Alerts {
+				if a.ID == id {
+					r.mu.Unlock()
+					return a, r.client, true
+				}
+			}
+		}
+		r.mu.Unlock()
+	}
+	return live.Alert{}, nil, false
+}
+
 // LinksOf returns the current connection series that carry an edge.
 func (m *Manager) LinksOf(edge uuid.UUID) []store.Link {
 	m.mu.Lock()
@@ -384,24 +432,21 @@ func (m *Manager) LinksOf(edge uuid.UUID) []store.Link {
 	return out
 }
 
-// replayWindow is how recently a row must have been seen to be on a past map.
-const replayWindow = 10 * time.Minute
-
 // At returns the stored graph and health as they were at t: structure from
-// the rows seen around t, presence, traffic, and alerts from instant
+// the rows seen within ArchiveAfter before t, as the live map has, presence, traffic, and alerts from instant
 // queries at t.
 func (m *Manager) At(ctx context.Context, t time.Time) (State, error) {
-	g, err := view.Load(ctx, m.q, t, replayWindow)
+	g, err := view.Load(ctx, m.q, t, m.cfg.ArchiveAfter)
 	if err != nil {
 		return State{}, err
 	}
 	var snaps []live.Snapshot
-	for _, c := range m.Clients() {
-		links, err := m.pastLinks(ctx, c, t)
+	for _, src := range m.sources() {
+		links, err := m.pastLinks(ctx, src.client, t)
 		if err != nil {
 			return State{}, err
 		}
-		s, err := live.Poll(ctx, c, links, t)
+		s, err := live.Poll(ctx, src.client, src.Source, links, t)
 		if err != nil {
 			return State{}, err
 		}
@@ -418,21 +463,22 @@ var ErrTooLarge = errors.New("replay window too large")
 
 // Frames returns the graph over [from, to] and one health per step.
 func (m *Manager) Frames(ctx context.Context, from, to time.Time, step time.Duration) (*view.Graph, []*view.Health, error) {
-	g, err := view.Load(ctx, m.q, to, to.Sub(from)+replayWindow)
+	g, err := view.Load(ctx, m.q, to, to.Sub(from)+m.cfg.ArchiveAfter)
 	if err != nil {
 		return nil, nil, err
 	}
-	frames := int(to.Sub(from)/step) + 1
+	start := live.Align(from, to, step)
+	frames := int(to.Sub(start)/step) + 1
 	var perSource [][]live.Snapshot
-	for _, c := range m.Clients() {
-		links, err := m.pastLinks(ctx, c, from, to)
+	for _, src := range m.sources() {
+		links, err := m.pastLinks(ctx, src.client, from, to)
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(links)*frames > MaxFramePoints {
 			return nil, nil, ErrTooLarge
 		}
-		snaps, err := live.PollRange(ctx, c, links, from, to, step)
+		snaps, err := live.PollRange(ctx, src.client, src.Source, links, start, to, step)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -447,7 +493,7 @@ func (m *Manager) Frames(ctx context.Context, from, to time.Time, step time.Dura
 			}
 		}
 		merged := live.Merge(at...)
-		merged.At = from.Add(time.Duration(i) * step)
+		merged.At = start.Add(time.Duration(i) * step)
 		out[i] = view.Evaluate(g, merged)
 	}
 	return g, out, nil

@@ -87,11 +87,11 @@ SELECT * FROM datasources WHERE id = sqlc.arg(id);
 INSERT INTO datasources (
     id, name, kind, url, auth_type, basic_username, auth_secret_id, headers,
     tls_ca_pem, tls_client_cert_pem, tls_client_key_secret_id, tls_skip_verify,
-    poll_interval_seconds, enabled, created_by, provisioned, selector
+    poll_interval_seconds, enabled, created_by, provisioned, selector, alert_selector, alerts_url
 ) VALUES (
     sqlc.arg(id), sqlc.arg(name), sqlc.arg(kind), sqlc.arg(url), sqlc.arg(auth_type), sqlc.arg(basic_username), sqlc.arg(auth_secret_id), sqlc.arg(headers),
     sqlc.arg(tls_ca_pem), sqlc.arg(tls_client_cert_pem), sqlc.arg(tls_client_key_secret_id), sqlc.arg(tls_skip_verify),
-    sqlc.arg(poll_interval_seconds), sqlc.arg(enabled), sqlc.arg(created_by), sqlc.arg(provisioned), sqlc.arg(selector)
+    sqlc.arg(poll_interval_seconds), sqlc.arg(enabled), sqlc.arg(created_by), sqlc.arg(provisioned), sqlc.arg(selector), sqlc.arg(alert_selector), sqlc.arg(alerts_url)
 ) RETURNING *;
 
 -- name: UpdateDatasource :one
@@ -101,7 +101,8 @@ UPDATE datasources SET
     tls_ca_pem = sqlc.arg(tls_ca_pem), tls_client_cert_pem = sqlc.arg(tls_client_cert_pem),
     tls_client_key_secret_id = sqlc.arg(tls_client_key_secret_id), tls_skip_verify = sqlc.arg(tls_skip_verify),
     poll_interval_seconds = sqlc.arg(poll_interval_seconds), enabled = sqlc.arg(enabled),
-    provisioned = sqlc.arg(provisioned), selector = sqlc.arg(selector), updated_at = now()
+    provisioned = sqlc.arg(provisioned), selector = sqlc.arg(selector),
+    alert_selector = sqlc.arg(alert_selector), alerts_url = sqlc.arg(alerts_url), updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING *;
 

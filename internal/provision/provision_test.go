@@ -47,6 +47,9 @@ func TestLoadRefusesABadFile(t *testing.T) {
 		"bare selector":  {"datasources: [{name: m, kind: prometheus, url: 'http://x', selector: job}]", "selector"},
 		"braced":         {`datasources: [{name: m, kind: prometheus, url: 'http://x', selector: '{job="a"}'}]`, "selector"},
 		"injection":      {`datasources: [{name: m, kind: prometheus, url: 'http://x', selector: 'job="a"} or vector(1) or up{a="b"'}]`, "selector"},
+		"alert selector": {`datasources: [{name: m, kind: prometheus, url: 'http://x', alert_selector: 'team="a"} or vector(1'}]`, "alert_selector"},
+		"alerts url":     {"datasources: [{name: m, kind: prometheus, url: 'http://x', alerts_url: 'http://x/?a=b'}]", "alerts_url"},
+		"alerts creds":   {"datasources: [{name: m, kind: prometheus, url: 'http://x', alerts_url: 'http://u:hunter2@x'}]", "alerts_url must not carry credentials"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := write(t, map[string]string{"ds.yaml": tc.yaml})
@@ -67,6 +70,8 @@ func TestLoadReadsSecretFilesBesideIt(t *testing.T) {
     auth: {type: basic, username: arcflow, password_file: password}
     headers: {X-Scope-OrgID: prod}
     selector: 'job="arcflow-exporter",env=~"prod.*"'
+    alert_selector: 'team="net"'
+    alerts_url: http://vmalert:8880
     poll_interval: 1m
     enabled: false
 `,
@@ -78,7 +83,7 @@ func TestLoadReadsSecretFilesBesideIt(t *testing.T) {
 	}
 	d := got[0]
 	if d.Secret != "s3cr3t" || *d.Username != "arcflow" || d.PollSeconds != 60 || d.Enabled || d.Headers["X-Scope-OrgID"] != "prod" ||
-		d.Selector != `job="arcflow-exporter",env=~"prod.*"` {
+		d.Selector != `job="arcflow-exporter",env=~"prod.*"` || *d.AlertSelector != `team="net"` || *d.AlertsURL != "http://vmalert:8880" {
 		t.Errorf("loaded %+v", d)
 	}
 }
@@ -182,6 +187,14 @@ func TestApplyMatchesTheFile(t *testing.T) {
 		t.Error("a changed selector was not written")
 	}
 
+	alertSel, alertsURL := `team="net"`, "http://vmalert:8880"
+	vm.AlertSelector, vm.AlertsURL = &alertSel, &alertsURL
+	apply(Result{Updated: 1, Unchanged: 1}, vm, prom)
+	if r := byName()["vm"]; *r.AlertSelector != alertSel || *r.AlertsUrl != alertsURL {
+		t.Error("a changed alert selector or alerts URL was not written")
+	}
+	apply(Result{Unchanged: 2}, vm, prom)
+
 	// Dropping prom from the file deletes it; the API's datasource stays.
 	apply(Result{Deleted: 1, Unchanged: 1}, vm)
 	if m := byName(); len(m) != 2 || m["ui"].Provisioned {
@@ -205,7 +218,7 @@ func TestApplyMatchesTheFile(t *testing.T) {
 	}
 	var n int
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE actor_type = 'system' AND action LIKE 'datasource.%'`).Scan(&n)
-	if n != 10 {
-		t.Errorf("audit events: %d, want 10", n)
+	if n != 11 {
+		t.Errorf("audit events: %d, want 11", n)
 	}
 }
