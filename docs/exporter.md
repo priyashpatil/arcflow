@@ -230,6 +230,7 @@ never hidden this way. Workload keys are listed in the
 | `--path.procfs`                 | `/proc`            | procfs mount             |
 | `--sample.interval`             | `5s`               | how often to read        |
 | `--peer.public-addresses`       | off                | keep public peer IPs     |
+| `--peer.public-prefixes`        | off                | keep them as /24 or /48  |
 | `--filter.port-exclude`         | `53`               | ports or ranges to drop  |
 | `--filter.address-include`      | all                | CIDRs to publish         |
 | `--filter.address-exclude`      | none               | CIDRs to drop            |
@@ -247,7 +248,13 @@ never hidden this way. Workload keys are listed in the
 
 Turn a collector off with `--no-collector.<name>`, such as
 `--no-collector.unix`. Outbound public addresses show as one `public` node
-unless `--peer.public-addresses` is set.
+unless `--peer.public-addresses` or `--peer.public-prefixes` is set; the
+server then names those it finds in providers' published ranges, such as
+"AWS S3 ap-south-1". Prefer `--peer.public-prefixes` where peers change
+addresses often, as object storage does: it keeps one series per network.
+It wins over `--peer.public-addresses`, needs server v0.1.19 or later,
+which earlier servers drop, and a network never resolves to one of your
+own hosts' public addresses: keep addresses where hosts talk over them.
 
 ## Upgrade
 

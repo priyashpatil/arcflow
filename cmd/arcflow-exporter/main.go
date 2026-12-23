@@ -38,6 +38,7 @@ func main() {
 		docker      = flag.String("docker.socket", "/var/run/docker.sock", "Docker API socket; empty disables container names")
 		interval    = flag.Duration("sample.interval", 5*time.Second, "how often to read sockets")
 		publicPeers = flag.Bool("peer.public-addresses", false, "keep outbound public addresses instead of collapsing them to public")
+		publicNets  = flag.Bool("peer.public-prefixes", false, "keep outbound public addresses as their /24 (IPv4) or /48 (IPv6) network instead of collapsing them to public; wins over --peer.public-addresses; needs server v0.1.19 or later")
 		portExclude = flag.String("filter.port-exclude", "53", "listening ports or ranges to drop, comma-separated")
 		addrInclude = flag.String("filter.address-include", "", "CIDRs to publish, local and peer addresses; empty is all")
 		addrExclude = flag.String("filter.address-exclude", "", "CIDRs to drop, local and peer addresses")
@@ -88,7 +89,7 @@ func main() {
 
 	reg := registry.New(registry.Options{
 		Host: *host, Network: *network, Version: version,
-		PublicPeers: *publicPeers, Filter: set,
+		PublicPeers: *publicPeers, PublicPrefixes: *publicNets, Filter: set,
 		MaxSeries: *maxSeries, MaxPeers: *maxPeers,
 		EphemeralLow: ephemeralLow(*procRoot),
 	})

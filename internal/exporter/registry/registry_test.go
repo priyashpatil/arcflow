@@ -115,6 +115,17 @@ func TestUpdateClassifiesAndAccumulates(t *testing.T) {
 	}, []string{`port="53"`, "dockerd"})
 }
 
+// With public prefixes, an outbound public peer is its /24 network, and an
+// inbound one stays public.
+func TestPublicPrefixes(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns(), PublicPrefixes: true})
+	r.Update(snapshot(1000), resolve)
+	expect(t, scrape(r), []string{
+		`arcflow_connections{direction="outbound",` + common + `,peer="1.1.1.0/24",peer_host="",port="443",proto="tcp",workload="compose/shop/api"} 1`,
+		`arcflow_connection_bytes_total{direction="inbound",flow="sent",` + common + `,peer="public",peer_host="",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 900`,
+	}, []string{`peer="1.1.1.1"`})
+}
+
 func TestFilters(t *testing.T) {
 	set := dns()
 	set.WorkloadExclude, _ = filter.ParseRegexp("/cache$")

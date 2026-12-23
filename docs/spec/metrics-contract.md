@@ -82,7 +82,7 @@ per exporter, so carrying it everywhere adds no series.
 - **direction**: `inbound` or `outbound`.
 - **port**: always the listening side's port: the local port for a listener
   or an inbound connection, the peer's port for an outbound one.
-- **peer**: the other end, in one of three forms:
+- **peer**: the other end, in one of four forms:
   - a workload key, when the exporter can resolve it: any address on this
     host, loopback included, resolves to the local listener's workload;
     Kubernetes pod and Service IPs resolve through a read-only watch of pods
@@ -91,6 +91,11 @@ per exporter, so carrying it everywhere adds no series.
   - `public`, for any unicast address outside private ranges, inbound or
     outbound.
     `--peer.public-addresses` keeps outbound public addresses instead.
+  - a public network, `/24` for IPv4 and `/48` for IPv6, such as
+    `52.219.64.0/24`, for an outbound public address when
+    `--peer.public-prefixes` is set, which wins over
+    `--peer.public-addresses`. It is masked and written as IPv4 for an
+    IPv4-mapped address.
 - **peer_host**: the host a workload-key peer runs on, when the exporter
   knows it (Kubernetes `nodeName`, this host); empty otherwise.
 - **flow**: `sent` or `received`.
@@ -121,6 +126,7 @@ in `arcflow_exporter_filtered_total`.
 --collector.<name> / --no-collector.<name>   tcp, udp, unix, conntrack
 --network=<name>                             the network label
 --peer.public-addresses                      keep outbound public IPs
+--peer.public-prefixes                       keep them as their /24 or /48
 --filter.address-include=<cidr>,...          local and peer addresses
 --filter.address-exclude=<cidr>,...
 --filter.interface-include=<regex>
@@ -183,7 +189,8 @@ scaling.
 ## Cardinality rules
 
 - Labels hold stable values only: never pod IPs, container IDs, PIDs,
-  ephemeral ports, or public addresses (unless `--peer.public-addresses`).
+  ephemeral ports, or public addresses (unless `--peer.public-addresses`
+  or `--peer.public-prefixes`).
 - Connections aggregate per workload, peer, and port, never per connection.
 - At most 2,000 series per host and 100 peers per workload by default. Above
   a cap, half the series are kept for connections, whose lowest-traffic

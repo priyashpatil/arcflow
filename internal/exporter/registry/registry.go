@@ -29,6 +29,7 @@ import (
 type Options struct {
 	Host, Network, Version string
 	PublicPeers            bool // keep outbound public addresses
+	PublicPrefixes         bool // keep outbound public addresses as their /24 or /48
 	Filter                 filter.Set
 	MaxSeries, MaxPeers    int    // per host and per workload; zero is unlimited
 	EphemeralLow           uint16 // start of the ephemeral port range; zero is Linux's default
@@ -347,8 +348,16 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		if _, local := nsOf(ns, ip); local || recent || ip.IsMulticast() || ip == broadcast {
 			return "", false
 		}
-		if ip.IsPrivate() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) || (outbound && r.opt.PublicPeers) {
+		if ip.IsPrivate() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) || (outbound && r.opt.PublicPeers && !r.opt.PublicPrefixes) {
 			return ip.String(), true
+		}
+		if outbound && r.opt.PublicPrefixes {
+			ip = ip.Unmap()
+			bits := 24
+			if ip.Is6() {
+				bits = 48
+			}
+			return netip.PrefixFrom(ip, bits).Masked().String(), true
 		}
 		return contract.PeerPublic, true
 	}

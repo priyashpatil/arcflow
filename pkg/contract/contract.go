@@ -77,7 +77,8 @@ const (
 	ProtoTCP = "tcp"
 	ProtoUDP = "udp"
 
-	// PeerPublic stands for every address outside private ranges.
+	// PeerPublic stands for every address outside private ranges, unless
+	// the exporter keeps outbound ones as addresses or /24 and /48 networks.
 	PeerPublic = "public"
 
 	KindCompose   = "compose"
