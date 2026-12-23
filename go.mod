@@ -2,6 +2,8 @@ module github.com/priyashpatil/arcflow
 
 go 1.26.10
 
+toolchain go1.27.5
+
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
