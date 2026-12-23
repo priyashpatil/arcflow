@@ -491,16 +491,14 @@ func (b *builder) name(n *GNode) string {
 
 // reported says the host whose exporter counts a host pair's traffic had a
 // sample: the sender's, or the receiver's for a client without an exporter,
-// whose from end is an external or device. A pair of unknown hosts counts.
+// whose from end is an external or device. An edge no host has seen lately
+// has no pair, and no host that counts it.
 func (b *builder) reported(p HostPair) bool {
-	if p.From == uuid.Nil {
-		return true
-	}
 	h := b.g.Nodes[p.From]
 	if h != nil && h.Type != "host" {
 		h = b.g.Nodes[p.To]
 	}
-	return h == nil || b.h.Live.Hosts[h.Key]
+	return h != nil && h.Type == "host" && b.h.Live.Hosts[h.Key]
 }
 
 // status is a view node's health: a container's is the worst of its own and

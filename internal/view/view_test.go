@@ -192,16 +192,32 @@ func TestBuildHostLens(t *testing.T) {
 	}
 }
 
-// A link has data when the host that counts its traffic reported: web-1
-// reported and db-1 did not, so web's links have data and backup's do not.
+// A link has data when the host that counts its traffic reported: with only
+// web-1 reporting, web's links have data and backup's on db-1 do not. With
+// no host reporting, or once a link's host pairs aged out, none do.
 func TestEdgeReported(t *testing.T) {
 	g, links := setup(t)
 	s := snapshot(g, links)
-	for _, both := range []bool{false, true} {
-		if both {
-			s.Hosts["host:lab/db-1"] = true
+	for _, c := range []struct {
+		name        string
+		hosts       []string
+		agedOut     bool
+		web, backup bool
+	}{
+		{"web-1 only", []string{"host:lab/web-1"}, false, true, false},
+		{"both", []string{"host:lab/web-1", "host:lab/db-1"}, false, true, true},
+		{"none", nil, false, false, false},
+		{"pairs aged out", []string{"host:lab/web-1", "host:lab/db-1"}, true, false, false},
+	} {
+		s.Hosts = map[string]bool{}
+		for _, h := range c.hosts {
+			s.Hosts[h] = true
 		}
-		top, err := Build(g, Evaluate(g, s), Request{Lens: LensService, Depth: 3})
+		gc := *g
+		if c.agedOut {
+			gc.Pairs = map[uuid.UUID][]HostPair{}
+		}
+		top, err := Build(&gc, Evaluate(&gc, s), Request{Lens: LensService, Depth: 3})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,13 +226,13 @@ func TestEdgeReported(t *testing.T) {
 		for _, e := range top.Edges {
 			if e.Source == web || e.Source == backup {
 				seen++
-				if want := e.Source == web || both; e.Reported != want {
-					t.Errorf("db-1 reported %v: edge from %s reported %v, want %v", both, e.Source, e.Reported, want)
+				if want := (e.Source == web && c.web) || (e.Source == backup && c.backup); e.Reported != want {
+					t.Errorf("%s: edge from %s reported %v, want %v", c.name, e.Source, e.Reported, want)
 				}
 			}
 		}
 		if seen < 3 {
-			t.Errorf("found %d edges from web and backup:\n%s", seen, top.Text())
+			t.Errorf("%s: found %d edges from web and backup:\n%s", c.name, seen, top.Text())
 		}
 	}
 }
