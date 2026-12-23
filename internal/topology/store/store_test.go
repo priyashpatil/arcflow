@@ -210,13 +210,14 @@ func TestProviderExternals(t *testing.T) {
 	for name, body := range map[string]string{
 		"fastly.json": `{"addresses":["151.101.0.0/16"]}`,
 		"aws.json":    `{"prefixes":[{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"S3"}]}`,
+		"github.json": `{"api":["20.207.73.82/32"]}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s := New(pool, win, ipranges.New(ipranges.Config{Dir: dir}))
-	st.Conns = append(st.Conns, conn("151.101.2.2", 443), conn("52.219.64.0/24", 443), conn("198.51.100.0/24", 443))
+	st.Conns = append(st.Conns, conn("151.101.2.2", 443), conn("52.219.64.0/24", 443), conn("198.51.100.0/24", 443), conn("20.207.73.0/24", 443))
 	for i := range 2 {
 		if _, err := s.Apply(ctx, st, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
 			t.Fatal(err)
@@ -238,6 +239,7 @@ func TestProviderExternals(t *testing.T) {
 		"external:lab/198.51.100.0/24 198.51.100.0/24",
 		"external:lab/ranges/aws/s3/ap-south-1 AWS S3 ap-south-1",
 		"external:lab/ranges/fastly/-/- Fastly",
+		"external:lab/ranges/github/api/-/likely Likely GitHub API",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("peers:\n got  %q\n want %q", got, want)
@@ -252,7 +254,7 @@ func TestProviderExternals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(links) != 4 {
-		t.Errorf("replay resolved %d of 4 connections", len(links))
+	if len(links) != 5 {
+		t.Errorf("replay resolved %d of 5 connections", len(links))
 	}
 }

@@ -105,8 +105,13 @@ func rangeNode(ranges *ipranges.Ranges, network, peer string) (nodeRow, bool) {
 		return nodeRow{}, false
 	}
 	k := "external:" + network + "/ranges/" + slug(rg.Provider) + "/" + slug(rg.Service) + "/" + slug(rg.Region)
+	match := "range"
+	if rg.Likely {
+		k += "/likely"
+		match = "likely"
+	}
 	return nodeRow{key: k, typ: "external", parent: "network:" + network, name: rg.Label(),
-		attrs: map[string]string{"provider": rg.Provider, "service": rg.Service, "region": rg.Region}}, true
+		attrs: map[string]string{"provider": rg.Provider, "service": rg.Service, "region": rg.Region, "match": match}}, true
 }
 
 // slug keeps a key segment to [a-z0-9._-]; "-" stands for an empty one.

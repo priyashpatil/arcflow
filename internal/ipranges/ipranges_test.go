@@ -36,12 +36,14 @@ const (
 		{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"AMAZON"},
 		{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"EC2"},
 		{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"S3"},
-		{"ip_prefix":"13.32.0.0/15","region":"GLOBAL","service":"CLOUDFRONT"}],
+		{"ip_prefix":"13.32.0.0/15","region":"GLOBAL","service":"CLOUDFRONT"},
+		{"ip_prefix":"198.18.0.5/32","region":"us-east-1","service":"AMAZON"}],
 		"ipv6_prefixes":[{"ipv6_prefix":"2600:1f18::/36","region":"us-east-1","service":"EC2"}]}`
 	googFeed  = `{"prefixes":[{"ipv4Prefix":"34.0.0.0/9"},{"ipv6Prefix":"2600:1900::/28"}]}`
 	cloudFeed = `{"prefixes":[{"ipv4Prefix":"34.35.0.0/16","service":"Google Cloud","scope":"africa-south1"}]}`
 	ghFeed    = `{"verifiable_password_authentication":false,"ssh_keys":["ssh-ed25519 AAAA"],
-		"web":["140.82.112.0/20"],"api":["140.82.112.0/20"],"actions":["4.148.0.0/16"],"domains":{"website":["*.github.com"]}}`
+		"web":["140.82.112.0/20","20.207.73.85/32"],"api":["140.82.112.0/20","20.207.73.82/32"],"actions":["4.148.0.0/16"],
+		"git":["198.18.0.9/32"],"domains":{"website":["*.github.com"]}}`
 	azureFeed = `{"values":[
 		{"name":"AzureCloud.westeurope","properties":{"region":"westeurope","systemService":"","addressPrefixes":["20.50.0.0/16"]}},
 		{"name":"Storage.WestEurope","properties":{"region":"westeurope","systemService":"AzureStorage","addressPrefixes":["20.50.0.0/18"]}}]}`
@@ -95,6 +97,10 @@ func TestLookup(t *testing.T) {
 		"2400:cb00:1::/48":  "Cloudflare",
 		"151.101.65.1":      "Fastly",
 		"5.101.97.1":        "DigitalOcean Amsterdam",
+		"20.207.73.0/24":    "Likely GitHub",
+		"20.207.73.82":      "GitHub API",
+		"20.207.74.0/24":    "",
+		"198.18.0.0/24":     "",
 		"1.1.1.1":           "",
 		"10.0.0.1":          "",
 		"compose/shop/api":  "",

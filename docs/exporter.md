@@ -255,6 +255,8 @@ addresses often, as object storage does: it keeps one series per network.
 It wins over `--peer.public-addresses`, needs server v0.1.19 or later,
 which earlier servers drop, and a network never resolves to one of your
 own hosts' public addresses: keep addresses where hosts talk over them.
+A network that no range holds but that holds ranges of only one provider,
+such as GitHub's single addresses, is named "Likely GitHub".
 
 ## Upgrade
 

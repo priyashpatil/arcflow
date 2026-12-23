@@ -248,8 +248,9 @@ durations, such as `90s`, `2m`, or `24h`.
   GitHub, Cloudflare, Fastly, and DigitalOcean on the first such peer and
   daily after. `ARCFLOW_IP_RANGES_DIR` caches them; a file there named like
   `aws.json` is used instead of the download, and `azure.json`, a Service
-  Tags file from Microsoft, adds Azure. For an offline install, fill the
-  folder and set `ARCFLOW_IP_RANGES_DOWNLOAD=false`.
+  Tags file from Microsoft, adds Azure. Offline, fill the folder and set
+  `ARCFLOW_IP_RANGES_DOWNLOAD=false`. The daily downloads show on the map as
+  the server's own links to those providers.
 - For a PostgreSQL server of your own, add `sslmode=verify-full` and
   `sslrootcert=<CA file>` to the URL, and connect as a role that owns the
   database: migrations run on every start. Behind PgBouncer, use 1.21 or

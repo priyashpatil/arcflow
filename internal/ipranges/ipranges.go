@@ -21,14 +21,21 @@ import (
 )
 
 // Range is what a published range says about its addresses. Service and
-// Region are empty when the file doesn't say.
+// Region are empty when the file doesn't say. Likely marks a network that
+// no range holds but that holds ranges of only this provider, such as a /24
+// around GitHub's single-address ranges.
 type Range struct {
 	Provider, Service, Region string
+	Likely                    bool
 }
 
 // Label is the range as a node name: provider, service, and region.
 func (r Range) Label() string {
-	return strings.Join(strings.Fields(r.Provider+" "+r.Service+" "+r.Region), " ")
+	l := strings.Join(strings.Fields(r.Provider+" "+r.Service+" "+r.Region), " ")
+	if r.Likely {
+		l = "Likely " + l
+	}
+	return l
 }
 
 // score orders ranges of the same size: one naming a service says more than
@@ -47,7 +54,20 @@ func (r Range) score() int {
 // Table finds the published range holding an address.
 type Table struct {
 	byBits [129]map[netip.Prefix]Range
+	// inside is what the ranges within each /24 (IPv4) or /48 (IPv6) share,
+	// for the networks an exporter keeps; mixed marks one whose ranges are
+	// from more than one provider.
+	inside map[netip.Prefix]Range
+	mixed  map[netip.Prefix]bool
 	n      int
+}
+
+// peerBits is the network size of a peer kept by --peer.public-prefixes.
+func peerBits(a netip.Addr) int {
+	if a.Is4() {
+		return 24
+	}
+	return 48
 }
 
 // add records a range. Of two for the same prefix, the more specific wins;
@@ -55,6 +75,9 @@ type Table struct {
 // they share, and between providers the first added stays.
 func (t *Table) add(p netip.Prefix, r Range) {
 	p = p.Masked()
+	if b := peerBits(p.Addr()); p.Bits() > b {
+		t.addInside(netip.PrefixFrom(p.Addr(), b).Masked(), r)
+	}
 	m := t.byBits[p.Bits()]
 	if m == nil {
 		m = map[netip.Prefix]Range{}
@@ -76,12 +99,36 @@ func (t *Table) add(p netip.Prefix, r Range) {
 	}
 }
 
+func (t *Table) addInside(n netip.Prefix, r Range) {
+	if t.inside == nil {
+		t.inside, t.mixed = map[netip.Prefix]Range{}, map[netip.Prefix]bool{}
+	}
+	old, ok := t.inside[n]
+	switch {
+	case t.mixed[n]:
+	case !ok:
+		t.inside[n] = r
+	case old.Provider != r.Provider:
+		t.mixed[n] = true
+		delete(t.inside, n)
+	default:
+		if old.Service != r.Service {
+			old.Service = ""
+		}
+		if old.Region != r.Region {
+			old.Region = ""
+		}
+		t.inside[n] = old
+	}
+}
+
 // Len is the number of prefixes in the table.
 func (t *Table) Len() int { return t.n }
 
 // Lookup returns the most specific range holding peer, an address or a
-// network such as 52.219.4.0/24; a network matches only a range that holds
-// all of it.
+// network such as 52.219.4.0/24. A network matches a range that holds all of
+// it, else, when it is a /24 or /48, a Likely range from the one provider
+// whose ranges it holds.
 func (t *Table) Lookup(peer string) (Range, bool) {
 	var p netip.Prefix
 	if a, err := netip.ParseAddr(peer); err == nil {
@@ -95,6 +142,12 @@ func (t *Table) Lookup(peer string) (Range, bool) {
 			if r, ok := m[netip.PrefixFrom(p.Addr(), bits).Masked()]; ok {
 				return r, true
 			}
+		}
+	}
+	if p.Bits() == peerBits(p.Addr()) && p.Bits() < p.Addr().BitLen() {
+		if r, ok := t.inside[p.Masked()]; ok {
+			r.Likely = true
+			return r, true
 		}
 	}
 	return Range{}, false
