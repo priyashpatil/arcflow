@@ -5,6 +5,7 @@ package keys
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -169,10 +170,12 @@ type OpenBao struct {
 // Auth is how the provider gets its token, in this order: Token as given;
 // TokenFile, reread when OpenBao refuses the token, so an agent can replace
 // it; or an AppRole login with RoleID and the secret ID read from
-// SecretIDFile, repeated when OpenBao refuses the token.
+// SecretIDFile, repeated when OpenBao refuses the token. AppRoleMount is
+// where the AppRole auth method is enabled, "approle" when empty.
 type Auth struct {
 	Token, TokenFile     string
 	RoleID, SecretIDFile string
+	AppRoleMount         string
 }
 
 // NewOpenBao returns a Transit provider; mount defaults to "transit".
@@ -187,7 +190,10 @@ func NewOpenBao(addr string, auth Auth, mount, key string) (*OpenBao, error) {
 	case auth.TokenFile != "":
 		o.refresh = func(context.Context) (string, error) { return readTrimmed(auth.TokenFile) }
 	case auth.RoleID != "" && auth.SecretIDFile != "":
-		o.refresh = func(ctx context.Context) (string, error) { return o.login(ctx, auth.RoleID, auth.SecretIDFile) }
+		mount := cmp.Or(strings.Trim(auth.AppRoleMount, "/"), "approle")
+		o.refresh = func(ctx context.Context) (string, error) {
+			return o.login(ctx, mount, auth.RoleID, auth.SecretIDFile)
+		}
 	default:
 		return nil, errors.New("openbao needs a token, a token file, or an AppRole role ID and secret ID")
 	}
@@ -212,15 +218,15 @@ func readTrimmed(path string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-// login gets a token from the AppRole auth method mounted at approle. The
+// login gets a token from the AppRole auth method enabled at mount. The
 // secret ID is read on each login, so a rotated one is picked up.
-func (o *OpenBao) login(ctx context.Context, roleID, secretIDFile string) (string, error) {
+func (o *OpenBao) login(ctx context.Context, mount, roleID, secretIDFile string) (string, error) {
 	secretID, err := readTrimmed(secretIDFile)
 	if err != nil {
 		return "", err
 	}
 	b, _ := json.Marshal(map[string]string{"role_id": roleID, "secret_id": secretID})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/auth/approle/login", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/auth/"+mount+"/login", bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -61,13 +62,20 @@ func TestOpenBaoRereadsTokenFileWhenRefused(t *testing.T) {
 
 // An AppRole login gives the token; when OpenBao refuses it, such as after
 // it expired, the provider logs in again with the secret ID file's value.
+// AppRole is enabled at apps here, not at its default path.
 func TestOpenBaoLogsInAgainWithAppRole(t *testing.T) {
 	var issued, logins atomic.Int32
+	var loginPath atomic.Value
 	valid := func() string { return fmt.Sprintf("t%d", issued.Load()) }
 	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		if r.URL.Path == "/v1/auth/approle/login" {
+		if strings.HasSuffix(r.URL.Path, "/login") {
+			loginPath.Store(r.URL.Path)
+			if r.URL.Path != "/v1/auth/apps/login" {
+				http.Error(w, `{"errors":["no handler for route"]}`, http.StatusNotFound)
+				return
+			}
 			if in["role_id"] != "role" || in["secret_id"] != "sid" {
 				http.Error(w, `{"errors":["invalid role or secret ID"]}`, http.StatusBadRequest)
 				return
@@ -89,7 +97,7 @@ func TestOpenBaoLogsInAgainWithAppRole(t *testing.T) {
 	if err := os.WriteFile(sid, []byte("sid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o, err := NewOpenBao(bao.URL, Auth{RoleID: "role", SecretIDFile: sid}, "", "arcflow")
+	o, err := NewOpenBao(bao.URL, Auth{RoleID: "role", SecretIDFile: sid, AppRoleMount: "apps"}, "", "arcflow")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +109,10 @@ func TestOpenBaoLogsInAgainWithAppRole(t *testing.T) {
 	if _, _, _, err := o.Wrap(ctx, []byte("dek"), nil); err != nil || logins.Load() != 2 {
 		t.Fatalf("after expiry: %v, %d logins", err, logins.Load())
 	}
-	if _, err := NewOpenBao(bao.URL, Auth{RoleID: "other", SecretIDFile: sid}, "", "arcflow"); err == nil {
+	if _, err := NewOpenBao(bao.URL, Auth{RoleID: "other", SecretIDFile: sid, AppRoleMount: "apps"}, "", "arcflow"); err == nil {
 		t.Error("a refused login gave a provider")
+	}
+	if _, err := NewOpenBao(bao.URL, Auth{RoleID: "role", SecretIDFile: sid}, "", "arcflow"); err == nil || loginPath.Load() != "/v1/auth/approle/login" {
+		t.Errorf("default mount: %v, logged in at %v", err, loginPath.Load())
 	}
 }

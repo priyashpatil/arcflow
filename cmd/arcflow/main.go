@@ -169,6 +169,7 @@ func keyProvider() (keys.Provider, error) {
 			TokenFile:    os.Getenv("ARCFLOW_OPENBAO_TOKEN_FILE"),
 			RoleID:       os.Getenv("ARCFLOW_OPENBAO_ROLE_ID"),
 			SecretIDFile: os.Getenv("ARCFLOW_OPENBAO_SECRET_ID_FILE"),
+			AppRoleMount: os.Getenv("ARCFLOW_OPENBAO_APPROLE_MOUNT"),
 		}, os.Getenv("ARCFLOW_OPENBAO_MOUNT"), os.Getenv("ARCFLOW_OPENBAO_KEY"))
 	default:
 		return nil, fmt.Errorf("ARCFLOW_SECRETS_PROVIDER %q: want local or openbao", p)
