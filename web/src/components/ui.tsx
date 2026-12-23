@@ -1,7 +1,7 @@
 import { useNavigate } from '@tanstack/react-router';
-import { Box, Cloud, Database, Globe, Layers, Network, Router, Server, Share2, X } from 'lucide-react';
+import { ArrowLeftRight, Box, Cloud, Cog, Database, Gauge, Globe, Layers, Network, Router, Server, Share2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { SparkPoint } from '../api';
+import type { Node, SparkPoint } from '../api';
 
 export type Health = 'healthy' | 'degraded' | 'down' | 'stale';
 
@@ -96,16 +96,23 @@ const typeIcons = {
   stub: Share2,
 } as const;
 
-export function TypeIcon({ type, size = 18 }: { type: string; size?: number }) {
-  const Icon = (typeIcons as Record<string, typeof Box>)[type] ?? (type === 'database' ? Database : Globe);
+// A workload's category picks a more fitting shape than the plain box.
+const categoryIcons = { database: Database, proxy: ArrowLeftRight, exporter: Gauge, system: Cog } as const;
+
+export function TypeIcon({ type, category, size = 18 }: { type: string; category?: Node['category']; size?: number }) {
+  const Icon =
+    (category && categoryIcons[category]) ??
+    (typeIcons as Record<string, typeof Box>)[type] ??
+    (type === 'database' ? Database : Globe);
   return <Icon size={size} strokeWidth={1.75} />;
 }
 
 // NodeIcon shows the node's icon URL through <img> only, falling back to a
-// generic shape by type when it is missing or fails to load.
-export function NodeIcon({ url, type, size = 20 }: { url?: string | null; type: string; size?: number }) {
+// generic shape by category or type when it is missing or fails to load.
+export function NodeIcon({ node, size = 20 }: { node: Pick<Node, 'icon_url' | 'type' | 'category'>; size?: number }) {
   const [failed, setFailed] = useState<string | null>(null);
-  if (!url || failed === url) return <TypeIcon type={type} size={size} />;
+  const url = node.icon_url;
+  if (!url || failed === url) return <TypeIcon type={node.type} category={node.category} size={size} />;
   return (
     <img
       src={url}

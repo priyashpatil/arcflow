@@ -72,8 +72,9 @@ level alone exceeds it, the response holds its first 500 nodes by key with
   and patches.
 - `name` and `icon_url` already include overrides; the discovered values are
   on the node detail. Without an icon override, the server guesses a
-  dashboard-icons name from the image or unit name; the client shows a
-  generic shape when the URL fails.
+  dashboard-icons name from the image or unit name. A workload's `category`
+  (database, proxy, exporter, system) picks the generic shape the client
+  shows when there is no icon or the URL fails.
 - There is one response edge per ordered pair of response nodes: the stored
   edges between them, or, between frames, beneath them (`aggregate: true`),
   with their ports listed and their traffic summed. In the host lens, edges

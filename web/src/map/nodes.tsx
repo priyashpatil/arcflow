@@ -182,7 +182,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
     <div className={`card ${n.status} ${stack ? 'stack' : ''} ${selected ? 'selected' : ''}`}>
       <Handles dir={data.dir} />
       <span className="icon">
-        <NodeIcon url={n.icon_url} type={n.type} />
+        <NodeIcon node={n} />
       </span>
       <span className="text">
         <b title={n.name} className={data.label?.small ? 'small' : undefined}>
@@ -202,7 +202,7 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
     <div className={`frame ${n.status} ${selected ? 'selected' : ''}`}>
       <Handles dir={data.dir} />
       <div className="frame-head">
-        <NodeIcon url={n.icon_url} type={n.type} size={16} />
+        <NodeIcon node={n} size={16} />
         <b>{n.name}</b>
         <small>{n.type}</small>
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}

@@ -159,7 +159,7 @@ function NodePanel({ node, nodes, canEdit, lens, onOpen }: Props & { node: Node 
     <>
       <header className="panel-head">
         <span className="icon">
-          <NodeIcon url={node.icon_url} type={node.type} size={28} />
+          <NodeIcon node={node} size={28} />
         </span>
         <div>
           <h2>{node.name}</h2>

@@ -84,6 +84,7 @@ type Node struct {
 	ParentID   *string           `json:"parent_id"`
 	Name       string            `json:"name"`
 	IconURL    *string           `json:"icon_url"`
+	Category   string            `json:"category,omitempty" enum:"database,proxy,exporter,system" doc:"A workload's broad kind, for a generic icon when it has none"`
 	Status     string            `json:"status" enum:"healthy,degraded,down,stale"`
 	Collapsed  bool              `json:"collapsed"`
 	ChildCount int               `json:"child_count"`
@@ -469,7 +470,7 @@ func (b *builder) node(v *vnode) Node {
 	n := Node{
 		ID: v.id, NodeID: v.g.ID, Key: v.g.Key, Type: v.g.Type, Name: b.name(v.g),
 		Status: b.status(v), ChildCount: len(b.lensChildren(v)), Attributes: v.g.Attrs,
-		IconURL: b.icon(v.g),
+		IconURL: b.icon(v.g), Category: category(v.g),
 	}
 	if v.stub {
 		n.Type, n.ChildCount = "stub", 0
@@ -533,33 +534,13 @@ func (b *builder) icon(n *GNode) *string {
 		return &name
 	}
 	if name == "" && n.Type == "workload" {
-		if s := guessIcon(n.Attrs["image"], n.Name); iconNames[s] {
-			name = s
-		}
+		name = iconName(n.Attrs["image"], n.Name)
 	}
 	if name == "" || b.req.IconBase == "" {
 		return nil
 	}
 	u := strings.TrimRight(b.req.IconBase, "/") + "/" + name + ".svg"
 	return &u
-}
-
-// guessIcon picks a dashboard-icons name from an image ("postgres:17" ->
-// postgres) or a unit name ("nginx.service" -> nginx); the caller keeps it
-// only when the icon exists.
-func guessIcon(image, name string) string {
-	s := image
-	if s == "" {
-		s = name
-	}
-	if i := strings.LastIndexByte(s, '/'); i >= 0 {
-		s = s[i+1:]
-	}
-	s, _, _ = strings.Cut(s, ":")
-	s, _, _ = strings.Cut(s, "@")
-	s = strings.TrimSuffix(s, ".service")
-	s = strings.ToLower(strings.ReplaceAll(s, "_", "-"))
-	return s
 }
 
 func setOf(ids []uuid.UUID) map[uuid.UUID]bool {

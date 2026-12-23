@@ -60,8 +60,8 @@ Go server embeds the built files and serves them.
   view depth are view preferences kept in the browser and the URL, so links
   reproduce the same view.
 - Icons load from `icon_url` only through `<img>`, under a CSP that allows
-  the icon CDN and image URLs only; a few generic shapes from `lucide-react`
-  (server, database, cloud, router) stand in when none is set or it fails to
+  the icon CDN and image URLs only; generic shapes from `lucide-react`, by
+  node type or workload category, stand in when none is set or it fails to
   load.
 - A patch whose `previous_revision` does not match the last revision seen
   triggers a snapshot reload; the stream reconnects with a fresh token when

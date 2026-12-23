@@ -1295,6 +1295,16 @@
             },
             "type": "object"
           },
+          "category": {
+            "description": "A workload's broad kind, for a generic icon when it has none",
+            "enum": [
+              "database",
+              "proxy",
+              "exporter",
+              "system"
+            ],
+            "type": "string"
+          },
           "child_count": {
             "format": "int64",
             "type": "integer"

@@ -372,3 +372,42 @@ func TestHostAddressReplacesDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestIconName(t *testing.T) {
+	for _, c := range []struct{ image, name, want string }{
+		{"postgres:17", "db", "postgres"},
+		{"", "postgresql@18-main.service", "postgresql"},
+		{"", "redis-server.service", "redis"},
+		{"", "mysqld", "mysql"},
+		{"ghcr.io/acme/nginx-1.27:latest", "web", "nginx"},
+		{"registry.local:5000/grafana-0a1b2c3d4e5f", "", "grafana"},
+		{"", "shop-api-0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", ""},
+		{"", "node_exporter.service", ""},
+	} {
+		if got := iconName(c.image, c.name); got != c.want {
+			t.Errorf("iconName(%q, %q) = %q, want %q", c.image, c.name, got, c.want)
+		}
+	}
+}
+
+func TestCategory(t *testing.T) {
+	for _, c := range []struct {
+		name, image string
+		endpoints   []string
+		want        string
+	}{
+		{"postgres_exporter.service", "", nil, "exporter"},
+		{"systemd-journal-upload.service", "", nil, "system"},
+		{"getty@tty1.service", "", nil, "system"},
+		{"pgbouncer.service", "", nil, "database"},
+		{"orders-db", "", []string{"lab/10.0.0.5/tcp/5432"}, "database"},
+		{"deploy-proxy", "", nil, "proxy"},
+		{"edge", "envoyproxy/envoy:v1.31", nil, "proxy"},
+		{"shop-api", "", []string{"lab/10.0.0.5/tcp/3000"}, ""},
+	} {
+		n := &GNode{Type: "workload", Name: c.name, Attrs: map[string]string{"image": c.image}, Endpoints: c.endpoints}
+		if got := category(n); got != c.want {
+			t.Errorf("category(%q) = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

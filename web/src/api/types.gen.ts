@@ -357,6 +357,10 @@ export type Node = {
     attributes?: {
         [key: string]: string;
     };
+    /**
+     * A workload's broad kind, for a generic icon when it has none
+     */
+    category?: 'database' | 'proxy' | 'exporter' | 'system';
     child_count: number;
     collapsed: boolean;
     icon_url: string | null;
