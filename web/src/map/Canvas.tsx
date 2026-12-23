@@ -219,18 +219,18 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   return (
     <>
       <header className="topbar">
-        <Link to="/" search={(s) => ({ ...s, parent: undefined })} className="brand">
+        <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined })} className="brand">
           <span className="logo" />
           <b>ArcFlow</b>
         </Link>
         <nav className="crumbs" aria-label="Where you are">
-          <Link to="/" search={(s) => ({ ...s, parent: undefined })}>
+          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined })}>
             All networks
           </Link>
           {(data?.path ?? []).map((p) => (
             <Fragment key={p.node_id}>
               <ChevronRight size={14} className="sep" />
-              <Link to="/" search={(s) => ({ ...s, parent: p.node_id })}>
+              <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined })}>
                 {p.name}
                 <span className="level">{p.type}</span>
               </Link>
