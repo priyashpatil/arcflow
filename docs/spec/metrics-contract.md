@@ -133,7 +133,8 @@ in `arcflow_exporter_filtered_total`.
 
 - An empty include means everything; an exclude always wins.
 - DNS (port 53) is excluded by default, because every workload talks to the
-  resolver; `--filter.port-exclude=` with no value shows it.
+  resolver; `--filter.port-exclude=` with no value shows it. Docker's
+  embedded resolver (`127.0.0.11`) counts as port 53 whatever port it binds.
 - A connection is dropped when either end is filtered, so an excluded network
   shows up nowhere, not even as a peer.
 - Filters apply before the series caps, so filtered data never counts
