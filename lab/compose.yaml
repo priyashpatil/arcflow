@@ -1,5 +1,6 @@
 # The ArcFlow lab; see docs/architecture/lab.md.
 # Run from the repository root: docker compose -f lab/compose.yaml up -d --build
+# Every password and key here is public; run the lab only on a trusted machine.
 name: arcflow-lab
 
 services:
@@ -48,14 +49,16 @@ services:
 
   # A published port: cache-client dials the bridge gateway on 6380, which
   # Docker maps to cache's 6379, so the exporter must resolve it to cache.
+  # The gateway needs a port on all interfaces, so it takes a password.
   cache:
     image: redis:8-alpine
+    command: ["redis-server", "--requirepass", "lab"]
     ports:
       - "6380:6379"
 
   cache-client:
     image: redis:8-alpine
-    entrypoint: ["sh", "-c", "exec redis-cli -h $$(ip route | awk '/default/ {print $$3}') -p 6380 -r -1 -i 1 PING"]
+    entrypoint: ["sh", "-c", "exec redis-cli --no-auth-warning -a lab -h $$(ip route | awk '/default/ {print $$3}') -p 6380 -r -1 -i 1 PING"]
     depends_on: [cache]
 
   # A UDP pair for the conntrack collector: one long-lived client socket

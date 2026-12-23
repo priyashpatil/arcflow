@@ -67,3 +67,5 @@ exporters; everything from the metrics database onward is the real thing.
 - The simulator never reads the kernel; only the real exporter does, on
   containers with real traffic.
 - Lab services stay out of the ArcFlow image and its runtime dependencies.
+- Lab credentials are fixed and public: the lab runs only on a developer's
+  machine, with ports bound to `127.0.0.1` unless a part needs otherwise.
