@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/priyashpatil/arcflow/internal/exporter/collect"
@@ -30,13 +31,36 @@ func main() {
 		interval    = flag.Duration("sample.interval", 5*time.Second, "how often to read sockets")
 		publicPeers = flag.Bool("peer.public-addresses", false, "keep outbound public addresses instead of collapsing them to public")
 		portExclude = flag.String("filter.port-exclude", "53", "listening ports or ranges to drop, comma-separated")
+		addrInclude = flag.String("filter.address-include", "", "CIDRs to publish, local and peer addresses; empty is all")
+		addrExclude = flag.String("filter.address-exclude", "", "CIDRs to drop, local and peer addresses")
+		ifInclude   = flag.String("filter.interface-include", "", "regexp of host interfaces whose addresses to publish; empty is all")
+		ifExclude   = flag.String("filter.interface-exclude", "", "regexp of host interfaces whose addresses to drop")
+		wlInclude   = flag.String("filter.workload-include", "", "regexp of workload keys to publish; empty is all")
+		wlExclude   = flag.String("filter.workload-exclude", "", "regexp of workload keys to drop")
+		maxSeries   = flag.Int("limit.series", 2000, "most series to publish")
+		maxPeers    = flag.Int("limit.peers-per-workload", 100, "most peers to publish per workload")
+		collectors  collect.Collectors
 	)
-	flag.Parse()
+	flag.BoolVar(&collectors.TCP, "collector.tcp", true, "collect TCP sockets; --no-collector.tcp disables")
+	flag.BoolVar(&collectors.UDP, "collector.udp", true, "collect UDP sockets; --no-collector.udp disables")
+	flag.BoolVar(&collectors.Unix, "collector.unix", true, "collect Unix sockets; --no-collector.unix disables")
+	flag.BoolVar(&collectors.Conntrack, "collector.conntrack", true, "collect UDP flows from conntrack; --no-collector.conntrack disables")
+	flag.CommandLine.Parse(negatedFlags(os.Args[1:]))
 
-	ports, err := filter.ParsePorts(*portExclude)
-	if err != nil {
-		slog.Error("Invalid --filter.port-exclude", "err", err)
-		os.Exit(2)
+	var set filter.Set
+	for _, err := range []error{
+		parse(&set.Ports, filter.ParsePorts, *portExclude),
+		parse(&set.AddressInclude, filter.ParsePrefixes, *addrInclude),
+		parse(&set.AddressExclude, filter.ParsePrefixes, *addrExclude),
+		parse(&set.InterfaceInclude, filter.ParseRegexp, *ifInclude),
+		parse(&set.InterfaceExclude, filter.ParseRegexp, *ifExclude),
+		parse(&set.WorkloadInclude, filter.ParseRegexp, *wlInclude),
+		parse(&set.WorkloadExclude, filter.ParseRegexp, *wlExclude),
+	} {
+		if err != nil {
+			slog.Error("Invalid filter flag", "err", err)
+			os.Exit(2)
+		}
 	}
 	if _, err := os.Stat(*docker); *docker != "" && err != nil {
 		slog.Warn("Docker socket unavailable; containers are named as processes", "socket", *docker, "err", err)
@@ -45,16 +69,17 @@ func main() {
 
 	reg := registry.New(registry.Options{
 		Host: *host, Network: *network, Version: version,
-		PublicPeers: *publicPeers, ExcludePorts: ports,
+		PublicPeers: *publicPeers, Filter: set,
+		MaxSeries: *maxSeries, MaxPeers: *maxPeers,
 	})
 	res := workload.New(*host, *procRoot, *docker)
 	sample := func() {
-		snap, err := collect.Sample(*procRoot, func(err error) {
-			reg.Error("tcp")
-			slog.Debug("Namespace skipped", "err", err)
+		snap, err := collect.Sample(*procRoot, collectors, func(collector string, err error) {
+			reg.Error(collector)
+			slog.Debug("Collector failed in a namespace", "collector", collector, "err", err)
 		})
 		if err != nil {
-			reg.Error("tcp")
+			reg.Error(collect.TCP)
 			slog.Error("Sample failed", "err", err)
 			return
 		}
@@ -77,4 +102,23 @@ func main() {
 		slog.Error("Server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+func parse[T any](dst *T, parse func(string) (T, error), s string) (err error) {
+	*dst, err = parse(s)
+	return err
+}
+
+// negatedFlags rewrites --no-collector.<name> as --collector.<name>=false,
+// in the style of node_exporter.
+func negatedFlags(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		name := strings.TrimLeft(a, "-")
+		if strings.HasPrefix(a, "-") && strings.HasPrefix(name, "no-collector.") {
+			a = "--" + strings.TrimPrefix(name, "no-") + "=false"
+		}
+		out[i] = a
+	}
+	return out
 }

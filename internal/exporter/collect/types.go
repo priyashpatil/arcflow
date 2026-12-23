@@ -1,15 +1,31 @@
 // Package collect reads the kernel's view of this host: every network
-// namespace, its addresses, and its TCP sockets with byte counters, plus
-// which process owns each socket. It reports facts only; naming workloads
-// and aggregating happen in the registry.
+// namespace, its addresses, its TCP sockets with byte counters, UDP sockets
+// and conntrack flows, and Unix sockets, plus which process owns each
+// socket. It reports facts only; naming workloads and aggregating happen in
+// the registry.
 package collect
 
 import "net/netip"
 
-// TCP states from include/net/tcp_states.h.
+// States from include/net/tcp_states.h, which UDP and Unix sockets share.
 const (
 	StateEstablished = 1
+	StateClose       = 7 // an unconnected UDP socket
 	StateListen      = 10
+)
+
+// Collectors selects what Sample reads.
+type Collectors struct {
+	TCP, UDP, Unix bool
+	Conntrack      bool // UDP flows; needs UDP
+}
+
+// Collector names for errors and health counters.
+const (
+	TCP       = "tcp"
+	UDP       = "udp"
+	Unix      = "unix"
+	Conntrack = "conntrack"
 )
 
 // Snapshot is one sample of the host.
@@ -24,7 +40,26 @@ type Namespace struct {
 	Inode   uint64
 	Host    bool // the host's own namespace, PID 1's
 	Addrs   []Addr
-	Sockets []Socket
+	Sockets []Socket // TCP
+	UDP     []Socket
+	Flows   []Flow // conntrack UDP entries
+	Unix    []UnixSocket
+}
+
+// Flow is one conntrack entry. Orig is the first packet's direction; Reply
+// is the answer's, whose source is the real destination after DNAT. Byte
+// counts are zero without conntrack accounting.
+type Flow struct {
+	OrigSrc, OrigDst, ReplySrc netip.AddrPort
+	BytesOrig, BytesReply      uint64
+}
+
+// UnixSocket is one Unix socket. Peer is the other end's inode, Name the
+// bound path, or @name for an abstract socket; both may be empty.
+type UnixSocket struct {
+	Inode, Peer uint32
+	State       uint8
+	Name        string
 }
 
 // Addr is an address assigned to an interface.
@@ -33,7 +68,7 @@ type Addr struct {
 	IP        netip.Addr
 }
 
-// Socket is one TCP socket.
+// Socket is one TCP or UDP socket. UDP sockets have no byte counters.
 type Socket struct {
 	Cookie        uint64
 	State         uint8

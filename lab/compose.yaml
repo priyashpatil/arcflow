@@ -34,6 +34,29 @@ services:
     command: ["redis-cli", "-h", "redis", "-r", "-1", "-i", "1", "PING"]
     depends_on: [redis]
 
+  # A published port: cache-client dials the bridge gateway on 6380, which
+  # Docker maps to cache's 6379, so the exporter must resolve it to cache.
+  cache:
+    image: redis:8-alpine
+    ports:
+      - "6380:6379"
+
+  cache-client:
+    image: redis:8-alpine
+    entrypoint: ["sh", "-c", "exec redis-cli -h $$(ip route | awk '/default/ {print $$3}') -p 6380 -r -1 -i 1 PING"]
+    depends_on: [cache]
+
+  # A UDP pair for the conntrack collector: one long-lived client socket
+  # sending to an unconnected server socket.
+  udp-echo:
+    image: alpine/socat
+    command: ["UDP4-RECVFROM:9999,fork", "EXEC:cat"]
+
+  udp-client:
+    image: alpine/socat
+    entrypoint: ["sh", "-c", "while true; do echo ping; sleep 1; done | socat - UDP4:udp-echo:9999"]
+    depends_on: [udp-echo]
+
   victoriametrics:
     image: victoriametrics/victoria-metrics:v1.159.0
     command:

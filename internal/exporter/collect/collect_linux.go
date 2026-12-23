@@ -1,6 +1,8 @@
 package collect
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -11,14 +13,15 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 )
 
 // Sample reads every network namespace found through /proc. procRoot is
-// normally /proc; errs receives per-namespace failures, which do not stop
-// the sample.
-func Sample(procRoot string, errs func(error)) (Snapshot, error) {
+// normally /proc; errs receives per-namespace failures with the collector
+// they concern, which do not stop the sample.
+func Sample(procRoot string, c Collectors, errs func(collector string, err error)) (Snapshot, error) {
 	hostIno, err := nsInode(filepath.Join(procRoot, "1/ns/net"))
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read host network namespace: %w", err)
@@ -37,9 +40,9 @@ func Sample(procRoot string, errs func(error)) (Snapshot, error) {
 			continue // the process exited, or the namespace is done
 		}
 		seen[ino] = true
-		ns, err := readNamespace(path)
+		ns, err := readNamespace(path, c, errs)
 		if err != nil {
-			errs(fmt.Errorf("namespace %d of pid %d: %w", ino, pid, err))
+			errs(TCP, fmt.Errorf("namespace %d of pid %d: %w", ino, pid, err))
 			continue
 		}
 		ns.Inode, ns.Host = ino, ino == hostIno
@@ -51,13 +54,14 @@ func Sample(procRoot string, errs func(error)) (Snapshot, error) {
 	return snap, nil
 }
 
-func readNamespace(path string) (Namespace, error) {
+func readNamespace(path string, c Collectors, errs func(string, error)) (Namespace, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Namespace{}, err
 	}
 	defer f.Close()
-	h, err := netlink.NewHandleAt(netns.NsHandle(f.Fd()), unix.NETLINK_ROUTE, unix.NETLINK_INET_DIAG)
+	nsh := netns.NsHandle(f.Fd())
+	h, err := netlink.NewHandleAt(nsh, unix.NETLINK_ROUTE, unix.NETLINK_INET_DIAG)
 	if err != nil {
 		return Namespace{}, err
 	}
@@ -85,30 +89,158 @@ func readNamespace(path string) (Namespace, error) {
 	}
 
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
+		if !c.TCP {
+			break
+		}
 		resp, err := h.SocketDiagTCPInfo(family)
 		if err != nil && resp == nil {
 			return ns, fmt.Errorf("dump TCP sockets: %w", err)
 		}
 		for _, r := range resp {
-			ns.Sockets = append(ns.Sockets, socket(r))
+			s := socket(r.InetDiagMsg)
+			if r.TCPInfo != nil {
+				s.BytesSent, s.BytesReceived = r.TCPInfo.Bytes_acked, r.TCPInfo.Bytes_received
+			}
+			ns.Sockets = append(ns.Sockets, s)
 		}
+	}
+	if c.UDP {
+		for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
+			resp, err := h.SocketDiagUDP(family)
+			if err != nil && resp == nil {
+				errs(UDP, fmt.Errorf("dump UDP sockets: %w", err))
+				break
+			}
+			for _, r := range resp {
+				ns.UDP = append(ns.UDP, socket(r))
+			}
+		}
+	}
+	if c.UDP && c.Conntrack {
+		flows, err := conntrack(nsh)
+		if err != nil {
+			errs(Conntrack, err)
+		}
+		ns.Flows = flows
+	}
+	if c.Unix {
+		socks, err := unixSockets(nsh)
+		if err != nil {
+			errs(Unix, err)
+		}
+		ns.Unix = socks
 	}
 	return ns, nil
 }
 
-func socket(r *netlink.InetDiagTCPInfoResp) Socket {
-	m := r.InetDiagMsg
-	s := Socket{
+// unixSockets dumps the namespace's Unix sockets. netlink v1.3.1's
+// UnixSocketDiagInfo reads the family and type bytes swapped, so it stops at
+// the first datagram socket, and reads names four bytes too long; the
+// request is built here instead.
+func unixSockets(nsh netns.NsHandle) ([]UnixSocket, error) {
+	s, err := nl.GetNetlinkSocketAt(nsh, netns.None(), unix.NETLINK_INET_DIAG)
+	if err != nil {
+		return nil, fmt.Errorf("open sock_diag: %w", err)
+	}
+	defer s.Close()
+	req := nl.NewNetlinkRequest(nl.SOCK_DIAG_BY_FAMILY, unix.NLM_F_DUMP)
+	req.AddData(unixDiagRequest{})
+	req.Sockets = map[int]*nl.SocketHandle{unix.NETLINK_INET_DIAG: {Socket: s}}
+	msgs, err := req.Execute(unix.NETLINK_INET_DIAG, nl.SOCK_DIAG_BY_FAMILY)
+	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
+		return nil, fmt.Errorf("dump Unix sockets: %w", err)
+	}
+	var socks []UnixSocket
+	for _, m := range msgs {
+		// struct unix_diag_msg: family, type, state, pad, inode, cookie[2].
+		if len(m) < 16 || m[0] != unix.AF_UNIX {
+			continue
+		}
+		u := UnixSocket{State: m[2], Inode: binary.NativeEndian.Uint32(m[4:8])}
+		attrs, err := nl.ParseRouteAttr(m[16:])
+		if err != nil {
+			continue
+		}
+		for _, a := range attrs {
+			switch a.Attr.Type {
+			case netlink.UNIX_DIAG_NAME:
+				u.Name = unixName(a.Value)
+			case netlink.UNIX_DIAG_PEER:
+				if len(a.Value) >= 4 {
+					u.Peer = binary.NativeEndian.Uint32(a.Value)
+				}
+			}
+		}
+		socks = append(socks, u)
+	}
+	return socks, nil
+}
+
+// unixDiagRequest is struct unix_diag_req asking for every state with names
+// and peers.
+type unixDiagRequest struct{}
+
+func (unixDiagRequest) Len() int { return 24 }
+
+func (unixDiagRequest) Serialize() []byte {
+	b := make([]byte, 24)
+	b[0] = unix.AF_UNIX
+	binary.NativeEndian.PutUint32(b[4:], ^uint32(0)) // states
+	binary.NativeEndian.PutUint32(b[12:], 1<<netlink.UNIX_DIAG_NAME|1<<netlink.UNIX_DIAG_PEER)
+	return b
+}
+
+// conntrack lists the namespace's UDP flows, on a handle of its own so a
+// kernel without conntrack costs only this collector.
+func conntrack(nsh netns.NsHandle) ([]Flow, error) {
+	h, err := netlink.NewHandleAt(nsh, unix.NETLINK_NETFILTER)
+	if err != nil {
+		return nil, fmt.Errorf("open conntrack: %w", err)
+	}
+	defer h.Close()
+	var flows []Flow
+	for _, family := range []netlink.InetFamily{unix.AF_INET, unix.AF_INET6} {
+		resp, err := h.ConntrackTableList(netlink.ConntrackTable, family)
+		if err != nil && resp == nil {
+			return flows, fmt.Errorf("dump conntrack: %w", err)
+		}
+		for _, f := range resp {
+			if f.Forward.Protocol != unix.IPPROTO_UDP {
+				continue
+			}
+			flows = append(flows, Flow{
+				OrigSrc:    addrPort(f.Forward.SrcIP, f.Forward.SrcPort),
+				OrigDst:    addrPort(f.Forward.DstIP, f.Forward.DstPort),
+				ReplySrc:   addrPort(f.Reverse.SrcIP, f.Reverse.SrcPort),
+				BytesOrig:  f.Forward.Bytes,
+				BytesReply: f.Reverse.Bytes,
+			})
+		}
+	}
+	return flows, nil
+}
+
+func socket(m *netlink.Socket) Socket {
+	return Socket{
 		Cookie: uint64(m.ID.Cookie[1])<<32 | uint64(m.ID.Cookie[0]),
 		State:  m.State,
 		Local:  addrPort(m.ID.Source, m.ID.SourcePort),
 		Remote: addrPort(m.ID.Destination, m.ID.DestinationPort),
 		Inode:  m.INode,
 	}
-	if r.TCPInfo != nil {
-		s.BytesSent, s.BytesReceived = r.TCPInfo.Bytes_acked, r.TCPInfo.Bytes_received
+}
+
+// unixName turns UNIX_DIAG_NAME into a path, which ends at its NUL, or an
+// abstract name, whose NULs read as @, as ss shows them.
+func unixName(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
 	}
-	return s
+	if raw[0] != 0 {
+		name, _, _ := strings.Cut(string(raw), "\x00")
+		return name
+	}
+	return strings.ReplaceAll(string(raw), "\x00", "@")
 }
 
 func addrPort(ip []byte, port uint16) netip.AddrPort {

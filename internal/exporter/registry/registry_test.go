@@ -4,9 +4,11 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/priyashpatil/arcflow/internal/exporter/collect"
 	"github.com/priyashpatil/arcflow/internal/exporter/filter"
+	"github.com/priyashpatil/arcflow/internal/exporter/ports"
 	"github.com/priyashpatil/arcflow/internal/exporter/workload"
 )
 
@@ -59,17 +61,42 @@ func resolve(pid int) (workload.Workload, error) {
 	}[pid], nil
 }
 
+const common = `host="h1",network="lab"`
+
+func dns() filter.Set {
+	p, _ := filter.ParsePorts("53")
+	return filter.Set{Ports: p}
+}
+
+func scrape(r *Registry) string {
+	var out strings.Builder
+	r.WriteTo(&out)
+	return out.String()
+}
+
+func expect(t *testing.T, got string, want, absent []string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(got, w+"\n") {
+			t.Errorf("missing %s", w)
+		}
+	}
+	for _, a := range absent {
+		if strings.Contains(got, a) {
+			t.Errorf("unexpected %s", a)
+		}
+	}
+	if t.Failed() {
+		t.Log(got)
+	}
+}
+
 func TestUpdateClassifiesAndAccumulates(t *testing.T) {
-	ports, _ := filter.ParsePorts("53")
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", ExcludePorts: ports})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
 	r.Update(snapshot(1000), resolve)
 	r.Update(snapshot(1500), resolve) // same sockets, 500 more bytes
 
-	var out strings.Builder
-	r.WriteTo(&out)
-	got := out.String()
-	const common = `host="h1",network="lab"`
-	for _, want := range []string{
+	expect(t, scrape(r), []string{
 		// Container to container resolves to the listener's workload, both ways.
 		`arcflow_connection_bytes_total{direction="outbound",flow="sent",` + common + `,peer="compose/shop/cache",peer_host="h1",port="6379",proto="tcp",workload="compose/shop/api"} 1500`,
 		`arcflow_connection_bytes_total{direction="inbound",flow="received",` + common + `,peer="compose/shop/api",peer_host="h1",port="6379",proto="tcp",workload="compose/shop/cache"} 1500`,
@@ -82,15 +109,194 @@ func TestUpdateClassifiesAndAccumulates(t *testing.T) {
 		`arcflow_host_address{address="10.0.0.5",host="h1",interface="eth0",network="lab",scope="network"} 1`,
 		// DNS, Docker's resolver included, is dropped and counted.
 		`arcflow_exporter_filtered_total{collector="tcp",` + common + `} 4`,
-	} {
-		if !strings.Contains(got, want+"\n") {
-			t.Errorf("missing %s", want)
+	}, []string{`port="53"`, "dockerd"})
+}
+
+func TestFilters(t *testing.T) {
+	set := dns()
+	set.WorkloadExclude, _ = filter.ParseRegexp("/cache$")
+	set.AddressExclude, _ = filter.ParsePrefixes("1.1.1.1")
+	set.InterfaceExclude, _ = filter.ParseRegexp("^eth0$")
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: set})
+	r.Update(snapshot(1000), resolve)
+
+	expect(t, scrape(r), []string{
+		// cache's listener and both ends of api to cache; api to 1.1.1.1;
+		// nginx's connection on the excluded eth0 address; DNS twice.
+		`arcflow_exporter_filtered_total{collector="tcp",` + common + `} 7`,
+		`arcflow_exporter_filtered_total{collector="addresses",` + common + `} 1`,
+		`arcflow_listener{address="0.0.0.0",host="h1",netns="host",network="lab",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 1`,
+	}, []string{"compose/shop/cache", "10.0.0.5", `port="443"`})
+}
+
+// A host whose web container publishes 8080 -> 80 through a proxy process,
+// and an api container that dials the bridge gateway on 8080.
+func mappedSnapshot() collect.Snapshot {
+	host := collect.Namespace{Inode: 1, Host: true,
+		Addrs: []collect.Addr{{Interface: "br-1", IP: netip.MustParseAddr("172.18.0.1")}},
+		Sockets: []collect.Socket{
+			{State: collect.StateListen, Local: ap("0.0.0.0:8080"), Inode: 10},
+			{Cookie: 1, State: collect.StateEstablished, Local: ap("172.18.0.1:8080"), Remote: ap("172.18.0.3:40000"), Inode: 11},
+			{Cookie: 2, State: collect.StateEstablished, Local: ap("172.18.0.1:50000"), Remote: ap("172.18.0.4:80"), Inode: 12},
+		},
+	}
+	web := collect.Namespace{Inode: 2,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("172.18.0.4")}},
+		Sockets: []collect.Socket{
+			{State: collect.StateListen, Local: ap("0.0.0.0:80"), Inode: 20},
+			{Cookie: 3, State: collect.StateEstablished, Local: ap("172.18.0.4:80"), Remote: ap("172.18.0.1:50000"), Inode: 21},
+		},
+	}
+	api := collect.Namespace{Inode: 3,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("172.18.0.3")}},
+		Sockets: []collect.Socket{
+			{Cookie: 4, State: collect.StateEstablished, Local: ap("172.18.0.3:40000"), Remote: ap("172.18.0.1:8080"), Inode: 30, BytesSent: 10, BytesReceived: 20},
+		},
+	}
+	return collect.Snapshot{
+		Namespaces: []collect.Namespace{host, web, api},
+		Owners:     map[uint32]int{10: 500, 11: 500, 12: 500, 20: 600, 21: 600, 30: 300},
+	}
+}
+
+func TestPortMapping(t *testing.T) {
+	published := ports.FromDocker(ports.Docker{"80/tcp": {{HostIp: "0.0.0.0", HostPort: "8080"}}}, "compose/shop/web")
+	resolve := func(pid int) (workload.Workload, error) {
+		return map[int]workload.Workload{
+			300: {Key: "compose/shop/api", Kind: "compose", Name: "api"},
+			500: {Key: "process/h1/docker-proxy", Kind: "process", Name: "docker-proxy"},
+			600: {Key: "compose/shop/web", Kind: "compose", Name: "web", Ports: published},
+		}[pid], nil
+	}
+	r := New(Options{Host: "h1", Network: "lab", Version: "test"})
+	r.Update(mappedSnapshot(), resolve)
+
+	expect(t, scrape(r), []string{
+		`arcflow_port_mapping{container_port="80",host="h1",host_address="0.0.0.0",host_port="8080",network="lab",proto="tcp",workload="compose/shop/web"} 1`,
+		// The client dialed the host; its peer is the container behind it.
+		`arcflow_connections{direction="outbound",` + common + `,peer="compose/shop/web",peer_host="h1",port="80",proto="tcp",workload="compose/shop/api"} 1`,
+		`arcflow_listener{address="0.0.0.0",host="h1",netns="private",network="lab",port="80",proto="tcp",workload="compose/shop/web"} 1`,
+	}, []string{"docker-proxy", `port="8080",proto`, `direction="inbound"`})
+}
+
+// api talks to three databases; each argument is the cumulative byte count
+// it has sent to one.
+func peersSnapshot(a, b, c uint64) collect.Snapshot {
+	ns := collect.Namespace{Inode: 1, Host: true, Sockets: []collect.Socket{
+		{Cookie: 1, State: collect.StateEstablished, Local: ap("10.0.0.9:40001"), Remote: ap("10.0.0.1:5432"), Inode: 1, BytesSent: a},
+		{Cookie: 2, State: collect.StateEstablished, Local: ap("10.0.0.9:40002"), Remote: ap("10.0.0.2:5432"), Inode: 2, BytesSent: b},
+		{Cookie: 3, State: collect.StateEstablished, Local: ap("10.0.0.9:40003"), Remote: ap("10.0.0.3:5432"), Inode: 3, BytesSent: c},
+	}}
+	return collect.Snapshot{Namespaces: []collect.Namespace{ns}, Owners: map[uint32]int{1: 300, 2: 300, 3: 300}}
+}
+
+func TestPeerCapHysteresis(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", MaxPeers: 2})
+	kept := func(peer string) bool {
+		return strings.Contains(scrape(r), `arcflow_connections{direction="outbound",`+common+`,peer="`+peer+`"`)
+	}
+	truncated := func() string { return valueOf(scrape(r), `arcflow_exporter_truncated_total{collector="tcp",`) }
+
+	r.Update(peersSnapshot(1000, 500, 100), resolve)
+	if !kept("10.0.0.1") || !kept("10.0.0.2") || kept("10.0.0.3") || truncated() != "1" {
+		t.Fatalf("first sample: want .1 and .2 kept, one truncated\n%s", scrape(r))
+	}
+	// .3 now sends more than .2, but not 20% more: membership holds.
+	r.Update(peersSnapshot(2000, 1000, 700), resolve)
+	r.Update(peersSnapshot(3000, 1500, 1400), resolve)
+	if !kept("10.0.0.2") || kept("10.0.0.3") {
+		t.Fatalf("a slightly busier peer displaced a kept one\n%s", scrape(r))
+	}
+	// Far busier: .3 returns, .2 is dropped.
+	r.Update(peersSnapshot(4000, 2000, 3400), resolve)
+	if kept("10.0.0.2") || !kept("10.0.0.3") || truncated() != "2" {
+		t.Fatalf("a much busier peer stayed dropped\n%s", scrape(r))
+	}
+
+	// A series cap too small for any connection drops them all.
+	r = New(Options{Host: "h1", Network: "lab", Version: "test", MaxSeries: 1})
+	r.Update(peersSnapshot(1000, 500, 100), resolve)
+	if got := scrape(r); strings.Contains(got, "arcflow_connections{") || truncated() != "3" {
+		t.Fatalf("series cap not applied\n%s", got)
+	}
+}
+
+func TestStaleKeysExpire(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test"})
+	now := time.Unix(0, 0)
+	r.now = func() time.Time { return now }
+	r.Update(peersSnapshot(1000, 500, 100), resolve)
+	now = now.Add(30 * time.Minute)
+	r.Update(collect.Snapshot{}, resolve)
+	if !strings.Contains(scrape(r), `peer="10.0.0.1"`) {
+		t.Fatal("key expired before an hour idle")
+	}
+	now = now.Add(time.Hour)
+	r.Update(collect.Snapshot{}, resolve)
+	if got := scrape(r); strings.Contains(got, "arcflow_connection") || strings.Contains(got, "arcflow_workload_info{") {
+		t.Fatalf("idle keys did not expire\n%s", got)
+	}
+}
+
+func TestUnixPeers(t *testing.T) {
+	host := collect.Namespace{Inode: 1, Host: true, Unix: []collect.UnixSocket{
+		{Inode: 50, State: collect.StateListen, Name: "/var/run/docker.sock"},
+		{Inode: 51, State: collect.StateEstablished, Name: "/var/run/docker.sock", Peer: 52},
+		{Inode: 53, State: collect.StateEstablished, Peer: 54}, // a socketpair
+		{Inode: 54, State: collect.StateEstablished, Peer: 53},
+		{Inode: 55, State: collect.StateClose, Name: "@0001a"},
+		{Inode: 56, State: collect.StateListen, Name: "@/containerd-shim/0123456789abcdef0123.sock"},
+	}}
+	api := collect.Namespace{Inode: 3, Unix: []collect.UnixSocket{
+		{Inode: 52, State: collect.StateEstablished, Peer: 51},
+	}}
+	r := New(Options{Host: "h1", Network: "lab", Version: "test"})
+	r.Update(collect.Snapshot{
+		Namespaces: []collect.Namespace{host, api},
+		Owners:     map[uint32]int{50: 400, 51: 400, 52: 300, 53: 400, 54: 400, 55: 400, 56: 400},
+	}, resolve)
+
+	got := scrape(r)
+	expect(t, got, []string{
+		`arcflow_unix_listener{` + common + `,path="/var/run/docker.sock",workload="process/h1/dockerd"} 1`,
+		`arcflow_unix_connections{` + common + `,path="/var/run/docker.sock",peer="process/h1/dockerd",workload="compose/shop/api"} 1`,
+	}, []string{"@", `path=""`})
+	if n := strings.Count(got, "arcflow_unix_connections{"); n != 1 {
+		t.Errorf("want only the dialing end reported, got %d series", n)
+	}
+}
+
+func TestUDPFlows(t *testing.T) {
+	flow := collect.Flow{OrigSrc: ap("172.18.0.3:45000"), OrigDst: ap("172.18.0.2:8125"), ReplySrc: ap("172.18.0.2:8125")}
+	cache := collect.Namespace{Inode: 2,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("172.18.0.2")}},
+		UDP:   []collect.Socket{{State: collect.StateClose, Local: ap("0.0.0.0:8125"), Inode: 20}},
+		Flows: []collect.Flow{flow},
+	}
+	api := collect.Namespace{Inode: 3,
+		Addrs: []collect.Addr{{Interface: "eth0", IP: netip.MustParseAddr("172.18.0.3")}},
+		UDP: []collect.Socket{
+			{State: collect.StateEstablished, Local: ap("172.18.0.3:45000"), Remote: ap("172.18.0.2:8125"), Inode: 30},
+			{State: collect.StateClose, Local: ap("0.0.0.0:51000"), Inode: 31}, // an idle ephemeral socket
+		},
+		Flows: []collect.Flow{flow},
+	}
+	r := New(Options{Host: "h1", Network: "lab", Version: "test"})
+	r.Update(collect.Snapshot{Namespaces: []collect.Namespace{cache, api}, Owners: map[uint32]int{20: 200, 30: 300, 31: 300}}, resolve)
+
+	expect(t, scrape(r), []string{
+		`arcflow_listener{address="0.0.0.0",host="h1",netns="private",network="lab",port="8125",proto="udp",workload="compose/shop/cache"} 1`,
+		`arcflow_connections{direction="outbound",` + common + `,peer="compose/shop/cache",peer_host="h1",port="8125",proto="udp",workload="compose/shop/api"} 1`,
+		`arcflow_connections{direction="inbound",` + common + `,peer="compose/shop/api",peer_host="h1",port="8125",proto="udp",workload="compose/shop/cache"} 1`,
+	}, []string{"51000", "arcflow_connection_bytes_total"}) // no conntrack accounting, no byte counters
+}
+
+// valueOf returns the value on the first line starting with prefix.
+func valueOf(out, prefix string) string {
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(line[strings.LastIndexByte(line, ' '):])
 		}
 	}
-	if strings.Contains(got, `port="53"`) || strings.Contains(got, "dockerd") {
-		t.Error("DNS was published")
-	}
-	if t.Failed() {
-		t.Log(got)
-	}
+	return ""
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/priyashpatil/arcflow/internal/exporter/ports"
 	"github.com/priyashpatil/arcflow/pkg/contract"
 )
 
@@ -23,6 +24,7 @@ import (
 type Workload struct {
 	Key, Kind, Group, Role, Name, Image string
 	Started                             time.Time // orders instances; zero when unknown
+	Ports                               []ports.Mapping
 }
 
 var containerID = regexp.MustCompile(`[0-9a-f]{64}`)
@@ -100,7 +102,8 @@ func (r *Resolver) container(id string) (Workload, error) {
 			Image  string
 			Labels map[string]string
 		}
-		State struct{ StartedAt time.Time }
+		State           struct{ StartedAt time.Time }
+		NetworkSettings struct{ Ports ports.Docker }
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
 		return Workload{}, fmt.Errorf("decode container: %w", err)
@@ -122,6 +125,7 @@ func (r *Resolver) container(id string) (Workload, error) {
 		name := strings.TrimPrefix(c.Name, "/")
 		w.Key, w.Kind, w.Name = "container/"+r.host+"/"+name, contract.KindContainer, name
 	}
+	w.Ports = ports.FromDocker(c.NetworkSettings.Ports, w.Key)
 	r.cache[id] = w
 	return w, nil
 }
