@@ -190,6 +190,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
   return (
     <div className={`card ${n.status} ${stack ? 'stack' : ''} ${selected ? 'selected' : ''}`}>
       <Handles dir={data.dir} />
+      <ToggleButton data={data} />
       <span className="icon">
         <NodeIcon node={n} />
       </span>
@@ -200,7 +201,6 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <small>{kind(n, data.lens)}</small>
       </span>
       <i className="dot" title={n.status} />
-      <ToggleButton data={data} />
     </div>
   );
 }
@@ -211,12 +211,12 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
     <div className={`frame ${n.status} ${selected ? 'selected' : ''}`}>
       <Handles dir={data.dir} />
       <div className="frame-head">
+        <ToggleButton data={data} close />
         <NodeIcon node={n} size={16} />
         <b>{n.name}</b>
         <small>{n.type}</small>
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
         {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}
-        <ToggleButton data={data} close />
       </div>
     </div>
   );

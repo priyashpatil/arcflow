@@ -738,12 +738,14 @@ label.check small {
 .react-flow__node-frame {
   pointer-events: none !important;
 }
+/* The close button sits where the card's open button was, so a frame
+   opened in place has it under the pointer. */
 .frame-head {
   pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 12px 12px 14px;
+  padding: 17px 12px 11px 10px;
   color: var(--muted);
 }
 .frame-head b {
@@ -759,9 +761,6 @@ label.check small {
   text-transform: none;
   letter-spacing: 0;
   font-size: 11px;
-}
-.frame-head .expand {
-  margin-left: auto;
 }
 .stub {
   width: 100%;

@@ -63,9 +63,11 @@ export type MapSearch = {
   at?: string;
 };
 export type Selection = { kind: 'node' | 'edge' | 'alert'; id: string } | null;
-// Anchor is a node just opened or closed in place, kept in view until a
-// layout shows it so or until passes.
-type Anchor = { id: string; open: boolean; until: number };
+// Anchor is a node just opened or closed in place, held still on screen
+// until a layout shows it so or until passes. fit: refit the map instead,
+// as opening a network changes what the view is about. focus: its toggle
+// button had focus, and gets it back once the node is redrawn.
+type Anchor = { id: string; open: boolean; until: number; fit: boolean; focus: boolean };
 
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
@@ -177,7 +179,8 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     (n: Node) => {
       const open = !expand.includes(n.node_id);
       const next = open ? [...expand, n.node_id] : expand.filter((id) => id !== n.node_id);
-      anchor.current = { id: n.id, open, until: Date.now() + 10_000 };
+      const focus = !!document.activeElement?.closest(`.react-flow__node[data-id="${CSS.escape(n.id)}"]`);
+      anchor.current = { id: n.id, open, until: Date.now() + 10_000, fit: n.type === 'network', focus };
       navigate({ to: '.', search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined }) });
     },
     [expand, navigate],
@@ -555,20 +558,17 @@ function Canvas(props: {
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
   // place moves a new layout of the same view by the map's shift, and after
-  // an expand or collapse changes the shift so most top-level cards keep
-  // their place: the median move is none. The camera stays put; only the
-  // toggled card and the cards its new size pushes aside move.
+  // an expand or collapse changes the shift so the toggled node's top-left
+  // stays where it was on screen, under the pointer. The camera stays put;
+  // the cards its new size pushes aside move.
   const shift = useRef({ x: 0, y: 0 });
   const place = (g: Gen): Gen => {
+    const held = anchor.current;
     if (fitted.current !== `${g.scope}|${direction}`) shift.current = { x: 0, y: 0 };
-    else if (anchor.current && prev.current) {
-      const was = prev.current;
-      const moves = [...g.boxes].flatMap(([id, b]) => {
-        const a = !g.parents.get(id) && !was.parents.get(id) && was.boxes.get(id);
-        return a ? [{ x: a.x - b.x, y: a.y - b.y }] : [];
-      });
-      const median = (xs: number[]) => xs.sort((p, q) => p - q)[Math.floor(xs.length / 2)];
-      if (moves.length) shift.current = { x: median(moves.map((m) => m.x)), y: median(moves.map((m) => m.y)) };
+    else if (held && !held.fit && prev.current) {
+      const a = absolute(prev.current, held.id);
+      const b = absolute(g, held.id);
+      if (a && b) shift.current = { x: a.x - b.x, y: a.y - b.y };
     }
     const { x: dx, y: dy } = shift.current;
     if (!dx && !dy) return g;
@@ -597,12 +597,17 @@ function Canvas(props: {
     const toggled = anchor.current;
     const landed = !toggled || gen.frames.has(toggled.id) === toggled.open || Date.now() > toggled.until;
     if (landed) anchor.current = undefined;
-    if (toggled) refit.current = false;
+    if (toggled) refit.current = !!toggled.fit;
     if (fitted.current !== view) {
       fitted.current = view;
       refit.current = true;
       fit(gen);
     } else if (refit.current) fit(gen);
+    // The toggle button is redrawn with the node, so focus moves to the new one.
+    if (toggled?.focus && landed)
+      requestAnimationFrame(() =>
+        wrap.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(toggled.id)}"] button.expand`)?.focus(),
+      );
     if (!old) return;
     setSettling(true);
     const t = setTimeout(() => setSettling(false), 340);
