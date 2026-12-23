@@ -18,10 +18,19 @@ import { isUnix, portChips, stubLabel, type Route, type XY } from './layout';
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
 // label is the card's name as shown, when it differs from the name.
-export type NodeData = { node: Node; dir: Direction; lens: Lens; open?: boolean; onToggle?: (n: Node) => void; label?: Label };
+// hidden counts the system services left out of an open frame.
+export type NodeData = {
+  node: Node;
+  dir: Direction;
+  lens: Lens;
+  open?: boolean;
+  onToggle?: (n: Node) => void;
+  label?: Label;
+  hidden?: number;
+};
 // noData: a replayed moment when the exporter that counts the link's
-// traffic had not reported.
-export type EdgeData = { edge: Edge; route?: Route; noData?: boolean };
+// traffic had not reported. focused: the link has keyboard focus.
+export type EdgeData = { edge: Edge; route?: Route; noData?: boolean; focused?: boolean };
 export type MapNode = FlowNode<NodeData>;
 export type MapEdge = FlowEdge<EdgeData>;
 
@@ -258,7 +267,7 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
   const amount = data!.noData ? 'no data' : unix ? plural(e.connections, 'connection') : fmtRate(rate);
   return (
     <>
-      <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status}`} />
+      <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status} ${data!.focused ? 'focused' : ''}`} />
       {moving && (
         <path
           d={path}
@@ -268,7 +277,7 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
       )}
       <EdgeLabelRenderer>
         <div
-          className={`edge-label nopan ${selected ? 'selected' : ''}`}
+          className={`edge-label nopan ${selected ? 'selected' : ''} ${data!.focused ? 'focused' : ''}`}
           style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
           title={`${ports.join(', ')}\n${unix || (e.connections === 0 && rate > 0) ? amount : `${amount}, ${plural(e.connections, 'connection')}`}`}
         >

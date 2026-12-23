@@ -290,6 +290,10 @@ button.link {
 .seg button + button {
   border-left: 1px solid var(--border);
 }
+/* The group clips its corners, so the ring goes inside the button. */
+.seg button:focus-visible {
+  outline-offset: -3px;
+}
 .seg button.on {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -658,10 +662,6 @@ label.check small {
 .react-flow__edge:focus-visible {
   outline: none;
 }
-.react-flow__edge:focus-visible .flow-line {
-  stroke: var(--accent-text);
-  stroke-opacity: 1;
-}
 .card .icon,
 .panel-head .icon {
   width: 36px;
@@ -791,6 +791,12 @@ label.check small {
 .react-flow__edge:hover .flow-line {
   stroke-opacity: 0.6;
 }
+.react-flow__edge:focus-visible .flow-line,
+.flow-line.focused {
+  stroke: var(--accent-text);
+  stroke-opacity: 1;
+  stroke-width: 2.5;
+}
 .flow-dash {
   fill: none;
   stroke: var(--flow);
@@ -839,6 +845,11 @@ label.check small {
 }
 .edge-label.selected {
   border-color: var(--accent);
+}
+.edge-label.focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  color: var(--text);
 }
 
 .replay {

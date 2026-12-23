@@ -33,6 +33,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -175,6 +176,15 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     [expand, navigate],
   );
   useEffect(() => setSel(null), [scope]);
+  // Closing a panel puts focus back on what opened it: the card, the link,
+  // or the alerts button.
+  const closePanel = () => {
+    const s = sel;
+    setSel(null);
+    const opener =
+      s?.kind === 'alert' ? '.alerts-chip' : s && `.react-flow__${s.kind}[data-id="${CSS.escape(s.id)}"]`;
+    if (opener) requestAnimationFrame(() => document.querySelector<HTMLElement>(opener)?.focus());
+  };
 
   const alerts = data?.alerts ?? [];
   const selNode = sel?.kind === 'node' ? data?.nodes?.find((n) => n.id === sel.id) : undefined;
@@ -211,7 +221,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
         <div className="tools">
           <div className="seg" role="group" aria-label="Lens">
             {(['service', 'host'] as const).map((l) => (
-              <button key={l} className={lens === l ? 'on' : ''} onClick={() => set({ lens: l, parent: data?.path?.[0]?.node_id })}>
+              <button
+                key={l}
+                className={lens === l ? 'on' : ''}
+                aria-pressed={lens === l}
+                onClick={() => set({ lens: l, parent: data?.path?.[0]?.node_id })}
+              >
                 {l === 'service' ? 'Services' : 'Hosts'}
               </button>
             ))}
@@ -253,11 +268,16 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             toggleSystem={toggleSystem}
           />
           <div className="seg" role="group" aria-label="Time">
-            <button className={`live ${replay ? '' : 'on'}`} onClick={() => replay && setReplay(null)}>
+            <button className={`live ${replay ? '' : 'on'}`} aria-pressed={!replay} onClick={() => replay && setReplay(null)}>
               <i className={`dot ${offline ? '' : 'healthy'}`} />
               Live
             </button>
-            <button className={replay ? 'on' : ''} onClick={() => !replay && setReplay(replayWindow(15))} title="Replay the last minutes">
+            <button
+              className={replay ? 'on' : ''}
+              aria-pressed={!!replay}
+              onClick={() => !replay && setReplay(replayWindow(15))}
+              title="Replay the last minutes"
+            >
               <History size={15} />
               <span className="hide-sm">Replay</span>
             </button>
@@ -321,7 +341,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               live={!replay}
               lens={lens}
               onOpen={open}
-              onClose={() => setSel(null)}
+              onClose={closePanel}
             />
           )}
         </div>
@@ -367,7 +387,14 @@ function ViewMenu(p: {
               {(['right', 'down', 'left', 'up'] as const).map((d) => {
                 const Icon = dirIcons[d];
                 return (
-                  <button key={d} title={`Flow ${d}`} className={p.direction === d ? 'on' : ''} onClick={() => p.set({ dir: d })}>
+                  <button
+                    key={d}
+                    title={`Flow ${d}`}
+                    aria-label={`Flow ${d}`}
+                    aria-pressed={p.direction === d}
+                    className={p.direction === d ? 'on' : ''}
+                    onClick={() => p.set({ dir: d })}
+                  >
                     <Icon size={15} />
                   </button>
                 );
@@ -550,6 +577,7 @@ function Canvas(props: {
   const fitted = useRef('');
   const refit = useRef(false);
   const [settling, setSettling] = useState(false);
+  const [focusEdge, setFocusEdge] = useState<string | null>(null);
   useEffect(() => {
     if (!gen) return;
     const old = prev.current;
@@ -694,7 +722,7 @@ function Canvas(props: {
           type: 'traffic',
           ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}`,
           deletable: false,
-          data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id) },
+          data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge },
           zIndex: sel?.id === e.id ? 2 : 1,
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
@@ -706,15 +734,50 @@ function Canvas(props: {
           },
           className: litEdge(e) ? undefined : 'dim',
         })),
-    [edges, sel, lit, gen, names, silent],
+    [edges, sel, lit, gen, names, silent, focusEdge],
   );
   const keptNodes = useKeep(flowNodes);
   const keptEdges = useKeep(flowEdges);
 
+  // Tab goes through the cards and their buttons first, then the links,
+  // though React Flow puts the links first in the page.
+  const tabOrder = () => {
+    const cards = [...wrap.current!.querySelectorAll<HTMLElement>('.react-flow__node[tabindex], .react-flow__node button')];
+    const links = [...wrap.current!.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex]')];
+    return { cards, links, order: [...cards, ...links] };
+  };
+  // Tabbing into the map starts at the first card, or the last link going
+  // back.
+  const onFocusIn = (ev: FocusEvent<HTMLDivElement>) => {
+    const el = ev.target as HTMLElement;
+    const { cards, links, order } = tabOrder();
+    const from = ev.relatedTarget as HTMLElement | null;
+    if (from && !order.includes(from) && el.matches(':focus-visible') && order.includes(el)) {
+      const back = from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING;
+      const start = back ? (links.at(-1) ?? cards.at(-1)) : cards[0];
+      if (start && start !== el && (el === links[0] || el === cards.at(-1))) return start.focus();
+    }
+    setFocusEdge(el.classList.contains('react-flow__edge') && el.matches(':focus-visible') ? el.getAttribute('data-id') : null);
+  };
   // React Flow's keyboard selection changes only its own store; Enter or
   // space on a focused card or link opens its panel as a click does.
   const onKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
     const el = ev.target as Element;
+    if (ev.key === 'Tab' && wrap.current) {
+      const { cards, links, order } = tabOrder();
+      const i = order.indexOf(el as HTMLElement);
+      if (i < 0) return;
+      const next = order[i + (ev.shiftKey ? -1 : 1)];
+      if (next) {
+        ev.preventDefault();
+        next.focus();
+      } else {
+        // Leaving the map: the browser moves on from the map's first or
+        // last element in the page.
+        (ev.shiftKey ? (links[0] ?? cards[0]) : cards.at(-1))?.focus();
+      }
+      return;
+    }
     const id = el.getAttribute('data-id');
     if (!id || (ev.key !== 'Enter' && ev.key !== ' ')) return;
     const kind = el.classList.contains('react-flow__edge') ? 'edge' : el.classList.contains('react-flow__node') ? 'node' : null;
@@ -724,7 +787,13 @@ function Canvas(props: {
   };
 
   return (
-    <div ref={wrap} className={`canvas ${settling ? 'settling' : ''}`} onKeyDown={onKeyDown}>
+    <div
+      ref={wrap}
+      className={`canvas ${settling ? 'settling' : ''}`}
+      onKeyDown={onKeyDown}
+      onFocus={onFocusIn}
+      onBlur={() => setFocusEdge(null)}
+    >
       <ReactFlow
         forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
