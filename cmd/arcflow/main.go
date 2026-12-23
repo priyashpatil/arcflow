@@ -136,11 +136,10 @@ func keyProvider() (keys.Provider, error) {
 		}
 		return keys.NewLocal(cur, prev)
 	case "openbao":
-		token, err := envFile("ARCFLOW_OPENBAO_TOKEN")
-		if err != nil {
-			return nil, err
-		}
-		return keys.NewOpenBao(os.Getenv("ARCFLOW_OPENBAO_ADDR"), token, os.Getenv("ARCFLOW_OPENBAO_MOUNT"), os.Getenv("ARCFLOW_OPENBAO_KEY"))
+		// The token file is kept, not read once, so a renewed token in it is
+		// picked up; see keys.OpenBao.
+		return keys.NewOpenBao(os.Getenv("ARCFLOW_OPENBAO_ADDR"), os.Getenv("ARCFLOW_OPENBAO_TOKEN"),
+			os.Getenv("ARCFLOW_OPENBAO_TOKEN_FILE"), os.Getenv("ARCFLOW_OPENBAO_MOUNT"), os.Getenv("ARCFLOW_OPENBAO_KEY"))
 	default:
 		return nil, fmt.Errorf("ARCFLOW_SECRETS_PROVIDER %q: want local or openbao", p)
 	}

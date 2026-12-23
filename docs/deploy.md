@@ -213,10 +213,10 @@ durations, such as `90s`, `2m`, or `24h`.
 - `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval.
   `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`.
 - With `openbao`, the token needs `encrypt`, `decrypt`, and `rewrap` on the
-  Transit key. ArcFlow reads it at start and never renews it, so use a
-  periodic token renewed from outside, such as a daily
-  `bao write auth/token/renew-accessor accessor=<accessor>`. Once it
-  expires, datasources fail until ArcFlow restarts with a new token.
+  Transit key. ArcFlow never renews it. Run OpenBao Agent with AppRole
+  auto-auth and a file sink, and set `ARCFLOW_OPENBAO_TOKEN_FILE` to that
+  file: when OpenBao refuses the token, ArcFlow rereads the file. A token in
+  `ARCFLOW_OPENBAO_TOKEN` must outlive the server or be renewed from outside.
 - For a PostgreSQL server of your own, add `sslmode=verify-full` and
   `sslrootcert=<CA file>` to the URL, and connect as a role that owns the
   database: migrations run on every start. Behind PgBouncer, use 1.21 or

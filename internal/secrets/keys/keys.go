@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -156,20 +158,54 @@ func open(key, sealed, ad []byte) ([]byte, error) {
 // OpenBao wraps with a Transit key; the key never leaves OpenBao, and
 // rotating it there is picked up by Rewrap.
 type OpenBao struct {
-	Addr, Token, Mount, Key string
-	HTTP                    *http.Client
+	Addr, Mount, Key string
+	HTTP             *http.Client
+
+	tokenFile string // reread when OpenBao refuses the token, so an agent can replace it
+	mu        sync.Mutex
+	token     string
 }
 
-// NewOpenBao returns a Transit provider; mount defaults to "transit".
-func NewOpenBao(addr, token, mount, key string) (*OpenBao, error) {
-	if addr == "" || token == "" || key == "" {
+// NewOpenBao returns a Transit provider; mount defaults to "transit". The
+// token is token, else the contents of tokenFile.
+func NewOpenBao(addr, token, tokenFile, mount, key string) (*OpenBao, error) {
+	o := &OpenBao{Addr: strings.TrimRight(addr, "/"), Mount: mount, Key: key, token: token,
+		HTTP: &http.Client{Timeout: 10 * time.Second}}
+	if token == "" && tokenFile != "" {
+		o.tokenFile = tokenFile
+		if _, err := o.reloadToken(); err != nil {
+			return nil, err
+		}
+	}
+	if addr == "" || o.token == "" || key == "" {
 		return nil, errors.New("openbao needs an address, a token, and a transit key name")
 	}
-	if mount == "" {
-		mount = "transit"
+	if o.Mount == "" {
+		o.Mount = "transit"
 	}
-	return &OpenBao{Addr: strings.TrimRight(addr, "/"), Token: token, Mount: mount, Key: key,
-		HTTP: &http.Client{Timeout: 10 * time.Second}}, nil
+	return o, nil
+}
+
+// reloadToken rereads the token file and reports whether the token changed.
+func (o *OpenBao) reloadToken() (bool, error) {
+	b, err := os.ReadFile(o.tokenFile)
+	if err != nil {
+		return false, fmt.Errorf("read openbao token: %w", err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	t := strings.TrimSpace(string(b))
+	changed := t != "" && t != o.token
+	if changed {
+		o.token = t
+	}
+	return changed, nil
+}
+
+func (o *OpenBao) currentToken() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.token
 }
 
 func (o *OpenBao) Name() string { return "openbao" }
@@ -205,28 +241,46 @@ func (o *OpenBao) Rewrap(ctx context.Context, wrapped []byte, keyName string, ve
 	return []byte(out.Ciphertext), o.Key, nv, nv != ver, nil
 }
 
+// call runs a Transit operation. When OpenBao refuses the token and the token
+// file holds a new one, such as one OpenBao Agent renewed or logged in
+// again for, it retries once with that.
 func (o *OpenBao) call(ctx context.Context, op string, body map[string]string, data any) error {
-	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/"+o.Mount+"/"+op+"/"+o.Key, bytes.NewReader(b))
+	status, raw, err := o.post(ctx, op, body)
+	if status == http.StatusForbidden && o.tokenFile != "" {
+		if changed, rerr := o.reloadToken(); rerr != nil {
+			return rerr
+		} else if changed {
+			status, raw, err = o.post(ctx, op, body)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Vault-Token", o.Token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := o.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("openbao %s: %w", op, err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("openbao %s: %s: %.200s", op, resp.Status, raw)
+	if status != http.StatusOK {
+		return fmt.Errorf("openbao %s: %d %s: %.200s", op, status, http.StatusText(status), raw)
 	}
 	var env struct{ Data json.RawMessage }
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return fmt.Errorf("openbao %s: %w", op, err)
 	}
 	return json.Unmarshal(env.Data, data)
+}
+
+func (o *OpenBao) post(ctx context.Context, op string, body map[string]string) (int, []byte, error) {
+	b, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/"+o.Mount+"/"+op+"/"+o.Key, bytes.NewReader(b))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("X-Vault-Token", o.currentToken())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := o.HTTP.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("openbao %s: %w", op, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, raw, nil
 }
 
 // version reads N from a Transit ciphertext "vault:vN:...".
