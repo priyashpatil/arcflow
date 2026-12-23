@@ -15,8 +15,9 @@ var dist embed.FS
 
 // Handler serves the web app; paths without a file get index.html, so the
 // client router handles them. Scripts may load only from this server and
-// fetch only from it and the identity provider at issuer.
-func Handler(issuer string) http.Handler {
+// fetch only from it and the identity provider at issuer; images only from
+// it and imgSources.
+func Handler(issuer string, imgSources []string) http.Handler {
 	root, _ := fs.Sub(dist, "dist")
 	files := http.FileServerFS(root)
 	idp := ""
@@ -24,7 +25,7 @@ func Handler(issuer string) http.Handler {
 		idp = " " + u.Scheme + "://" + u.Host
 	}
 	csp := "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'" + idp + "; " +
+		"img-src 'self' data:" + strings.TrimRight(" "+strings.Join(imgSources, " "), " ") + "; font-src 'self' data:; connect-src 'self'" + idp + "; " +
 		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'" + idp
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)

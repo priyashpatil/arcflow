@@ -36,6 +36,7 @@ type Config struct {
 	OIDCClientID     string
 	OIDCScopes       []string
 	IconBase         string
+	IconOrigins      []string // where an icon override may point: origins, or "https:" for any
 	DefaultDirection string
 }
 

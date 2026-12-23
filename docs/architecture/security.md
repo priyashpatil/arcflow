@@ -71,3 +71,6 @@ a role, and encrypts the credentials it keeps for datasources.
 - Each ciphertext is bound to its record ID, so it cannot be moved to another
   record.
 - Key rotation rewraps data keys; it never needs secrets re-entered.
+- The page loads images only from itself, the icon CDN's origin, and
+  `ARCFLOW_ICON_ORIGINS`; the API refuses icon URLs from anywhere else, so
+  an editor cannot make viewers' browsers fetch arbitrary URLs.

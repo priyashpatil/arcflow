@@ -344,6 +344,11 @@ func (s *Server) registerNodes() {
 			if in.Body.LayoutDirection != nil && n.Type != "network" && n.Type != "group" {
 				return nil, huma.Error422UnprocessableEntity("layout_direction applies to network and group nodes only")
 			}
+			if ic := in.Body.Icon; ic != nil && strings.HasPrefix(*ic, "https://") &&
+				!slices.Contains(s.cfg.IconOrigins, "https:") && !slices.Contains(s.cfg.IconOrigins, origin(*ic)) {
+				return nil, huma.Error422UnprocessableEntity("icon URLs must start with one of " + strings.Join(s.cfg.IconOrigins, ", ") +
+					"; ARCFLOW_ICON_ORIGINS sets them")
+			}
 			out := &struct{ Body NodeOverrides }{}
 			return out, s.mergeOverride(ctx, "node", n.Key, n.ID.String(), in.RawBody, &out.Body)
 		})

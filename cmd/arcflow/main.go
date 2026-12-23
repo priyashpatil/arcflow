@@ -12,8 +12,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -121,6 +123,29 @@ func list(v string) []string {
 	return out
 }
 
+// origins lists where icons may load from: the icon CDN's origin, unless it
+// is this server, and each extra origin, or "https:" for any https URL.
+func origins(iconBase string, extra []string) ([]string, error) {
+	var out []string
+	if u, err := url.Parse(iconBase); err == nil && u.Host != "" {
+		out = append(out, strings.ToLower(u.Scheme+"://"+u.Host))
+	}
+	for _, o := range extra {
+		u, err := url.Parse(o)
+		switch {
+		case o == "https:":
+		case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "":
+			return nil, fmt.Errorf("ARCFLOW_ICON_ORIGINS %q: want an origin such as https://icons.example.com, or https:", o)
+		default:
+			o = strings.ToLower(u.Scheme + "://" + u.Host)
+		}
+		if !slices.Contains(out, o) {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
 func keyProvider() (keys.Provider, error) {
 	switch p := env("ARCFLOW_SECRETS_PROVIDER", "local"); p {
 	case "local":
@@ -198,6 +223,11 @@ func run(log *slog.Logger) error {
 	if !strings.Contains(" right down left up ", " "+direction+" ") {
 		return fmt.Errorf("ARCFLOW_DEFAULT_DIRECTION %q: want right, down, left, or up", direction)
 	}
+	iconBase := env("ARCFLOW_ICON_CDN", "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg")
+	iconOrigins, err := origins(iconBase, list(os.Getenv("ARCFLOW_ICON_ORIGINS")))
+	if err != nil {
+		return err
+	}
 	dsFile := os.Getenv("ARCFLOW_DATASOURCES_FILE")
 	var provisioned []provision.Datasource
 	if dsFile != "" {
@@ -266,10 +296,11 @@ func run(log *slog.Logger) error {
 		OIDCIssuer:       os.Getenv("ARCFLOW_OIDC_ISSUER"),
 		OIDCClientID:     os.Getenv("ARCFLOW_OIDC_CLIENT_ID"),
 		OIDCScopes:       list(env("ARCFLOW_OIDC_SCOPES", "openid,profile,email")),
-		IconBase:         env("ARCFLOW_ICON_CDN", "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg"),
+		IconBase:         iconBase,
+		IconOrigins:      iconOrigins,
 		DefaultDirection: direction,
 	}, log)
-	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER")))
+	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER"), iconOrigins))
 
 	srv := &http.Server{Addr: env("ARCFLOW_LISTEN", ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {

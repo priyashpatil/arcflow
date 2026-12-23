@@ -121,7 +121,7 @@ func setup(t *testing.T) *env {
 	}
 	mux := http.NewServeMux()
 	h := New(mux, pool, polls, sec, v, Config{Version: "test", OIDCIssuer: is.srv.URL, OIDCClientID: "web",
-		IconBase: "https://cdn/svg", DefaultDirection: "right"}, log)
+		IconBase: "https://cdn/svg", IconOrigins: []string{"https://cdn"}, DefaultDirection: "right"}, log)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return &env{srv: srv, is: is, q: q, polls: polls}
@@ -333,6 +333,19 @@ func TestDatasourceSecrets(t *testing.T) {
 	if strings.Count(string(b), `"action":"datasource.`) != 4 || strings.Contains(string(b), "s3cr3t") {
 		t.Errorf("audit: %s", b)
 	}
+}
+
+// An icon URL must come from an allowed origin, which the page's policy
+// also lets images load from.
+func TestIconOrigins(t *testing.T) {
+	e := setup(t)
+	editor := e.is.token(t, "arcflow", "af-editor")
+	var page struct{ Items []struct{ ID string } }
+	_ = json.Unmarshal(e.want(t, 200, "GET", "/api/v1alpha1/nodes?type=host&limit=1", editor, "", ""), &page)
+	path := "/api/v1alpha1/nodes/" + page.Items[0].ID + "/overrides"
+	e.want(t, 422, "PATCH", path, editor, mergePatch, `{"icon":"https://tracker.example/pixel.svg"}`)
+	e.want(t, 200, "PATCH", path, editor, mergePatch, `{"icon":"https://cdn/svg/redis.svg"}`)
+	e.want(t, 200, "PATCH", path, editor, mergePatch, `{"icon":"redis"}`)
 }
 
 // A datasource from the datasources file can be read and tested, not

@@ -204,6 +204,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_AUDIT_RETENTION`      | `8760h`              | delete audit events     |
 | `ARCFLOW_DEFAULT_DIRECTION`    | `right`              | map flow at the root    |
 | `ARCFLOW_ICON_CDN`             | dashboard-icons      | icon base URL           |
+| `ARCFLOW_ICON_ORIGINS`         | none                 | more icon URL origins   |
 | `ARCFLOW_CONFIG_FILE`          | none                 | file of settings        |
 | `ARCFLOW_DATASOURCES_FILE`     | none                 | datasources, YAML       |
 
@@ -219,6 +220,11 @@ durations, such as `90s`, `2m`, or `24h`.
   auto-auth and a file sink, and set `ARCFLOW_OPENBAO_TOKEN_FILE` to that
   file: when OpenBao refuses the token, ArcFlow rereads the file. A token in
   `ARCFLOW_OPENBAO_TOKEN` must outlive the server or be renewed from outside.
+- Icon overrides may use names from `ARCFLOW_ICON_CDN`, or https URLs on
+  its origin or one listed in `ARCFLOW_ICON_ORIGINS`, such as
+  `https://icons.example.com`; the page loads images only from those.
+  `https:` allows any, which lets an editor make viewers' browsers fetch
+  any URL.
 - For a PostgreSQL server of your own, add `sslmode=verify-full` and
   `sslrootcert=<CA file>` to the URL, and connect as a role that owns the
   database: migrations run on every start. Behind PgBouncer, use 1.21 or
