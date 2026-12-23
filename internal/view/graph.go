@@ -94,6 +94,9 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 	}
 	for _, n := range nodes {
 		gn := g.Nodes[n.ID]
+		if gn == nil {
+			continue
+		}
 		switch {
 		case gn.Type == "network":
 			g.Networks = append(g.Networks, gn)
@@ -115,6 +118,14 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 	for _, p := range placements {
 		w, h := g.Nodes[p.WorkloadID], g.Nodes[p.HostID]
 		if w != nil && h != nil {
+			g.HostsOf[w.ID] = append(g.HostsOf[w.ID], h)
+			g.OnHost[h.ID] = append(g.OnHost[h.ID], w)
+		}
+	}
+	// A per-host workload runs on the host it sits under, also after its
+	// placement aged out, as on a stale host: both lenses then show it there.
+	for _, w := range g.Nodes {
+		if h := g.Nodes[w.ParentID]; w.Type == "workload" && h != nil && h.Type == "host" && !slices.Contains(g.HostsOf[w.ID], h) {
 			g.HostsOf[w.ID] = append(g.HostsOf[w.ID], h)
 			g.OnHost[h.ID] = append(g.OnHost[h.ID], w)
 		}

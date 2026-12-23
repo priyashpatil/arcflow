@@ -33,6 +33,23 @@ func TestIconOrigins(t *testing.T) {
 	}
 }
 
+// ARCFLOW_ICON_CDN unset is the pinned default; set but empty is off, and
+// then the page may load no remote images.
+func TestIconCDN(t *testing.T) {
+	t.Setenv("ARCFLOW_ICON_CDN", "") // restores the caller's value afterwards
+	os.Unsetenv("ARCFLOW_ICON_CDN")
+	if got := iconCDN(); !strings.HasPrefix(got, "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons@") {
+		t.Errorf("default %q is not pinned", got)
+	}
+	t.Setenv("ARCFLOW_ICON_CDN", "")
+	if got := iconCDN(); got != "" {
+		t.Errorf("empty gave %q", got)
+	}
+	if got, _ := origins(iconCDN(), nil); len(got) != 0 {
+		t.Errorf("icons off still allows %v", got)
+	}
+}
+
 // Rewrapping onto a new key is audited with its count.
 func TestRewrapIsAudited(t *testing.T) {
 	url := os.Getenv("ARCFLOW_TEST_DATABASE_URL")

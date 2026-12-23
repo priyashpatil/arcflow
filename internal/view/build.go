@@ -34,7 +34,7 @@ type Request struct {
 	Depth            int         // levels below Parent to expand, 1 to 3
 	Expand           []uuid.UUID // stored nodes to open as well, where they fit
 	DefaultDirection string      // layout direction without an override
-	IconBase         string      // CDN base for dashboard-icons names
+	IconBase         string      // CDN base for dashboard-icons names; empty: no name icons
 }
 
 // Topology is one /topology response.
@@ -512,21 +512,24 @@ func (b *builder) agg(n *GNode) string {
 
 func (b *builder) icon(n *GNode) *string {
 	name := b.g.Override("node", n.Key, "icon")
-	if name == "" && n.Type == "workload" {
-		name = guessIcon(n.Attrs["image"], n.Name)
-	}
-	if name == "" {
-		return nil
-	}
 	if strings.HasPrefix(name, "https://") {
 		return &name
+	}
+	if name == "" && n.Type == "workload" {
+		if s := guessIcon(n.Attrs["image"], n.Name); iconNames[s] {
+			name = s
+		}
+	}
+	if name == "" || b.req.IconBase == "" {
+		return nil
 	}
 	u := strings.TrimRight(b.req.IconBase, "/") + "/" + name + ".svg"
 	return &u
 }
 
 // guessIcon picks a dashboard-icons name from an image ("postgres:17" ->
-// postgres) or a unit name ("nginx.service" -> nginx).
+// postgres) or a unit name ("nginx.service" -> nginx); the caller keeps it
+// only when the icon exists.
 func guessIcon(image, name string) string {
 	s := image
 	if s == "" {

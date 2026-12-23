@@ -292,6 +292,35 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 	if !strings.Contains(string(b), `"overrides":{"icon":"nginx"}`) || !strings.Contains(string(b), `"hosts":[{`) {
 		t.Errorf("node detail: %s", b)
 	}
+	// An edge detail with more links of the same map link lists each and
+	// sums them; unknown ones are ignored.
+	var edges struct {
+		Edges []struct {
+			EdgeIDs []string `json:"edge_ids"`
+		}
+	}
+	_ = json.Unmarshal(e.want(t, 200, "GET", "/api/v1alpha1/topology?depth=3", viewer, "", ""), &edges)
+	if len(edges.Edges) == 0 || len(edges.Edges[0].EdgeIDs) == 0 {
+		t.Fatal("no edges")
+	}
+	eid := edges.Edges[0].EdgeIDs[0]
+	b = e.want(t, 200, "GET", "/api/v1alpha1/edges/"+eid+"?with="+eid+",00000000-0000-0000-0000-000000000001", viewer, "", "")
+	var ed struct {
+		ID    string
+		Links []struct {
+			ID   string
+			From struct{ Name string }
+		}
+		TotalRateBps *float64 `json:"total_rate_bps"`
+		HostPairs    []struct {
+			EdgeID string `json:"edge_id"`
+		} `json:"host_pairs"`
+	}
+	if err := json.Unmarshal(b, &ed); err != nil || len(ed.Links) != 1 || ed.Links[0].ID != eid || ed.TotalRateBps == nil ||
+		len(ed.HostPairs) == 0 || ed.HostPairs[0].EdgeID != eid {
+		t.Errorf("edge detail: %s", b)
+	}
+
 	b = e.want(t, 200, "GET", "/api/v1alpha1/nodes?type=workload&limit=1", viewer, "", "")
 	var page struct {
 		Items      []map[string]any

@@ -2,7 +2,9 @@ package view
 
 import (
 	"context"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,25 @@ import (
 )
 
 func setup(t *testing.T) (*Graph, []store.Link) {
+	t.Helper()
+	pool := testPool(t)
+	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}).Apply(context.Background(), structure(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return load(t, pool), links
+}
+
+func load(t *testing.T, pool *pgxpool.Pool) *Graph {
+	t.Helper()
+	g, err := Load(context.Background(), db.New(pool), time.Now().Add(time.Second), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("ARCFLOW_TEST_DATABASE_URL")
 	if url == "" {
@@ -34,7 +55,11 @@ func setup(t *testing.T) (*Graph, []store.Link) {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	st := topology.Structure{
+	return pool
+}
+
+func structure() topology.Structure {
+	return topology.Structure{
 		Hosts: []topology.Host{
 			{Network: "lab", Name: "web-1", Instance: "10.0.0.11:9810", Addrs: []string{"10.0.0.11"}, Attrs: map[string]string{"instance": "10.0.0.11:9810"}},
 			{Network: "lab", Name: "db-1", Instance: "10.0.0.31:9810", Addrs: []string{"10.0.0.31"}, Attrs: map[string]string{"instance": "10.0.0.31:9810"}},
@@ -52,15 +77,6 @@ func setup(t *testing.T) (*Graph, []store.Link) {
 			topology.UnixConn(map[string]string{"network": "lab", "host": "db-1", "workload": "systemd/db-1/backup.service", "peer": "compose/shop/db"}),
 		},
 	}
-	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}).Apply(ctx, st, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := Load(ctx, db.New(pool), time.Now().Add(time.Second), 24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return g, links
 }
 
 func snapshot(g *Graph, links []store.Link) live.Snapshot {
@@ -103,6 +119,10 @@ func TestBuildServiceLens(t *testing.T) {
 	}
 	if web.IconURL == nil || *web.IconURL != "https://cdn/svg/nginx.svg" {
 		t.Errorf("icon %v", web.IconURL)
+	}
+	// A name dashboard-icons lacks gets no icon, so it is never requested.
+	if b := find(t, top, "workload:lab/systemd/db-1/backup.service"); b.IconURL != nil {
+		t.Errorf("unlisted icon %v", *b.IconURL)
 	}
 	if len(top.Alerts) != 1 || top.Alerts[0].Name != "Orphan" {
 		t.Errorf("unplaced alerts %v", top.Alerts)
@@ -169,5 +189,141 @@ func TestBuildHostLens(t *testing.T) {
 	}
 	if _, err := Build(g, &Health{}, Request{Parent: uuid.New()}); err != ErrNotFound {
 		t.Errorf("unknown parent: %v", err)
+	}
+}
+
+// With icons by name off, no node points at a remote icon.
+func TestIconsOff(t *testing.T) {
+	g, links := setup(t)
+	top, err := Build(g, Evaluate(g, snapshot(g, links)), Request{Depth: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range top.Nodes {
+		if n.IconURL != nil {
+			t.Errorf("%s has icon %s", n.Key, *n.IconURL)
+		}
+	}
+}
+
+// Each level adds the next tier of the lens tree, from the root and from a
+// network.
+func TestDepthLevels(t *testing.T) {
+	g, links := setup(t)
+	h := Evaluate(g, snapshot(g, links))
+	lab := g.ByKey["network:lab"].ID
+	for _, tc := range []struct {
+		lens   string
+		parent uuid.UUID
+		want   [3]string // the node types each depth adds
+	}{
+		{LensService, uuid.Nil, [3]string{"network", "external,group,host", "workload"}},
+		{LensHost, uuid.Nil, [3]string{"network", "external,host", "workload"}},
+		{LensService, lab, [3]string{"external,group,host", "workload", "host"}},
+		{LensHost, lab, [3]string{"external,host", "workload", ""}},
+	} {
+		seen := map[string]bool{}
+		for d := 1; d <= 3; d++ {
+			top, err := Build(g, h, Request{Lens: tc.lens, Parent: tc.parent, Depth: d})
+			if err != nil {
+				t.Fatal(err)
+			}
+			added := map[string]bool{}
+			for _, n := range top.Nodes {
+				if !seen[n.ID] && n.Type != "stub" {
+					added[n.Type], seen[n.ID] = true, true
+				}
+			}
+			if got := strings.Join(slices.Sorted(maps.Keys(added)), ","); got != tc.want[d-1] {
+				t.Errorf("%s lens, parent %v, depth %d added %q, want %q", tc.lens, tc.parent, d, got, tc.want[d-1])
+			}
+		}
+	}
+}
+
+// A host whose exporter stopped keeps its per-host workloads in both lenses
+// after their placements age out, and they show as stale.
+func TestStaleHostKeepsItsWorkloads(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}).Apply(ctx, structure(), time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	h := Evaluate(g, snapshot(g, links))
+	db1 := g.ByKey["host:lab/db-1"].ID
+	counts := map[string]int{}
+	for _, lens := range []string{LensService, LensHost} {
+		top, err := Build(g, h, Request{Lens: lens, Parent: db1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range top.Nodes {
+			if n.Type != "stub" {
+				counts[lens]++
+			}
+		}
+		backup := find(t, top, "workload:lab/systemd/db-1/backup.service")
+		if backup.Status != StatusStale {
+			t.Errorf("%s lens: backup.service is %s, want stale", lens, backup.Status)
+		}
+	}
+	if counts[LensService] != 1 || counts[LensHost] != 1 {
+		t.Errorf("workloads inside db-1: service lens %d, host lens %d, want 1 each", counts[LensService], counts[LensHost])
+	}
+}
+
+// A device seen before its address's host started exporting leaves the map
+// once the host reports the address, and its traffic goes to the host.
+func TestHostAddressReplacesDevice(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour})
+	now := time.Now().Add(-time.Minute)
+	st := structure()
+	st.Conns = append(st.Conns, topology.Conn{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp",
+		Direction: "outbound", Peer: "10.0.0.41", Port: 9100})
+	st.Targets = []topology.Target{{Address: "10.0.0.41", Job: "node", Instance: "10.0.0.41:9100"}}
+	if _, err := s.Apply(ctx, st, now); err != nil {
+		t.Fatal(err)
+	}
+	if g := load(t, pool); g.ByKey["device:lab/10.0.0.41"] == nil {
+		t.Fatal("no device before the host exports")
+	}
+
+	st.Hosts = append(st.Hosts, topology.Host{Network: "lab", Name: "mon-1", Instance: "10.0.0.41:9810", Addrs: []string{"10.0.0.41"}})
+	links, err := s.Apply(ctx, st, now.Add(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	if g.ByKey["device:lab/10.0.0.41"] != nil {
+		t.Error("the device stayed after its host reported the address")
+	}
+	var archived bool
+	pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = 'device:lab/10.0.0.41'`).Scan(&archived)
+	if !archived {
+		t.Error("the device row was not archived")
+	}
+	mon := g.ByKey["host:lab/mon-1"]
+	found := false
+	for _, e := range g.Edges {
+		found = found || e.To == mon.ID && e.Port == 9100
+		if g.Nodes[e.To] == nil || g.Nodes[e.From] == nil {
+			t.Errorf("edge %s ends outside the map", e.Key)
+		}
+	}
+	if !found {
+		t.Error("no edge to the host")
+	}
+	top, err := Build(g, Evaluate(g, snapshot(g, links)), Request{Lens: LensHost, Depth: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range top.Nodes {
+		if n.Type == "device" {
+			t.Errorf("device %s still on the map", n.Name)
+		}
 	}
 }

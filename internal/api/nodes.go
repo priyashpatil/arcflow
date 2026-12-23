@@ -118,21 +118,35 @@ type NodeDetail struct {
 
 // HostPair is one pair of hosts an edge is carried between.
 type HostPair struct {
-	FromHost    NodeRef  `json:"from_host"`
-	ToHost      *NodeRef `json:"to_host"`
-	RateBps     float64  `json:"rate_bps"`
-	Connections int      `json:"connections"`
+	EdgeID      uuid.UUID `json:"edge_id" doc:"The link it carries"`
+	FromHost    NodeRef   `json:"from_host"`
+	ToHost      *NodeRef  `json:"to_host"`
+	RateBps     float64   `json:"rate_bps"`
+	Connections int       `json:"connections"`
 }
 
-// EdgeDetail is an edge with everything known about it.
+// EdgeLink is one stored edge of an edge detail, with its own traffic.
+type EdgeLink struct {
+	EdgeRow
+	From   NodeRef `json:"from"`
+	To     NodeRef `json:"to"`
+	Status string  `json:"status" enum:"healthy,stale"`
+}
+
+// EdgeDetail is an edge with everything known about it. The embedded row,
+// overrides, from, to, and status are the requested edge's; links, the
+// totals, host pairs, and sparkline cover it and every edge in `with`.
 type EdgeDetail struct {
 	EdgeRow
-	Overrides EdgeOverrides `json:"overrides"`
-	From      NodeRef       `json:"from"`
-	To        NodeRef       `json:"to"`
-	Status    string        `json:"status" enum:"healthy,stale"`
-	HostPairs []HostPair    `json:"host_pairs"`
-	Sparkline Sparkline     `json:"sparkline"`
+	Overrides        EdgeOverrides `json:"overrides"`
+	From             NodeRef       `json:"from"`
+	To               NodeRef       `json:"to"`
+	Status           string        `json:"status" enum:"healthy,stale"`
+	Links            []EdgeLink    `json:"links" doc:"The requested edge first, then each edge in with that exists"`
+	TotalRateBps     float64       `json:"total_rate_bps"`
+	TotalConnections int           `json:"total_connections"`
+	HostPairs        []HostPair    `json:"host_pairs"`
+	Sparkline        Sparkline     `json:"sparkline"`
 }
 
 type nodesInput struct {
@@ -148,6 +162,12 @@ type nodesInput struct {
 type detailInput struct {
 	ID    string `path:"id" format:"uuid"`
 	Range string `query:"range" default:"1h" doc:"Sparkline range, a duration such as 1h or 30m, at most 7 days"`
+}
+
+type edgeDetailInput struct {
+	ID    string   `path:"id" format:"uuid"`
+	Range string   `query:"range" default:"1h" doc:"Sparkline range, a duration such as 1h or 30m, at most 7 days"`
+	With  []string `query:"with" maxItems:"100" doc:"More stored edges of the same map link, such as its edge_ids; unknown ones are ignored"`
 }
 
 type nodeOverridesInput struct {
@@ -270,7 +290,7 @@ func (s *Server) registerNodes() {
 		})
 
 	huma.Register(s.api, op(http.MethodGet, "/edges/{id}", "getEdge", auth.Viewer, "Edge detail", 400, 404, 502),
-		func(ctx context.Context, in *detailInput) (*struct{ Body EdgeDetail }, error) {
+		func(ctx context.Context, in *edgeDetailInput) (*struct{ Body EdgeDetail }, error) {
 			rng, err := parseRange(in.Range)
 			if err != nil {
 				return nil, err
@@ -283,48 +303,69 @@ func (s *Server) registerNodes() {
 			if err != nil {
 				return nil, notFound(err, "edge")
 			}
-			st, _ := s.polls.Hub.Current()
-			var lv live.Snapshot
-			d := EdgeDetail{Status: "healthy", HostPairs: []HostPair{}}
-			if st.Health != nil {
-				lv = st.Health.Live
-				if st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale" {
-					d.Status = "stale"
-				}
-			}
-			d.EdgeRow = edgeRow(e, lv)
-			d.From, _ = s.ref(ctx, e.FromNodeID)
-			d.To, _ = s.ref(ctx, e.ToNodeID)
-			if o, err := s.q.GetOverride(ctx, db.GetOverrideParams{TargetType: "edge", TargetKey: e.Key}); err == nil {
-				_ = json.Unmarshal(o.Fields, &d.Overrides)
-			}
-			pairs, err := s.q.EdgeHostsOfEdge(ctx, id)
-			if err != nil {
-				return nil, internal(err)
-			}
-			for _, p := range pairs {
-				hp := HostPair{}
-				hp.FromHost, _ = s.ref(ctx, p.FromHostID)
-				to := uuid.Nil
-				if p.ToHostID.Valid {
-					to = p.ToHostID.UUID
-					if ref, ok := s.ref(ctx, to); ok {
-						hp.ToHost = &ref
-					}
-				}
-				tr := lv.Pairs[live.Pair{Edge: id, FromHost: p.FromHostID, ToHost: to}]
-				hp.RateBps, hp.Connections = tr.RateBps, tr.Connections
-				d.HostPairs = append(d.HostPairs, hp)
-			}
-			var sel []string
-			for _, l := range s.polls.LinksOf(id) {
-				c := l.Conn
-				if c.Proto == "unix" || len(sel) == 20 {
+			edges, seen := []db.Edge{e}, map[uuid.UUID]bool{id: true}
+			for _, w := range in.With {
+				wid, err := uuid.Parse(w)
+				if err != nil || seen[wid] {
 					continue
 				}
-				sel = append(sel, labels(contract.LabelNetwork, c.Network, contract.LabelHost, c.Host,
-					contract.LabelWorkload, c.Workload, contract.LabelProto, c.Proto, contract.LabelDirection, c.Direction,
-					contract.LabelPeer, c.Peer, contract.LabelPort, strconv.Itoa(c.Port)))
+				seen[wid] = true
+				if we, err := s.q.GetEdge(ctx, wid); err == nil {
+					edges = append(edges, we)
+				} else if !poll.IsNotFound(err) {
+					return nil, internal(err)
+				}
+			}
+			st, _ := s.polls.Hub.Current()
+			var lv live.Snapshot
+			if st.Health != nil {
+				lv = st.Health.Live
+			}
+			d := EdgeDetail{Links: []EdgeLink{}, HostPairs: []HostPair{}}
+			var sel []string
+			for _, e := range edges {
+				l := EdgeLink{EdgeRow: edgeRow(e, lv), Status: "healthy"}
+				if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
+					l.Status = "stale"
+				}
+				l.From, _ = s.ref(ctx, e.FromNodeID)
+				l.To, _ = s.ref(ctx, e.ToNodeID)
+				d.Links = append(d.Links, l)
+				d.TotalRateBps += l.RateBps
+				d.TotalConnections += l.Connections
+
+				pairs, err := s.q.EdgeHostsOfEdge(ctx, e.ID)
+				if err != nil {
+					return nil, internal(err)
+				}
+				for _, p := range pairs {
+					hp := HostPair{EdgeID: e.ID}
+					hp.FromHost, _ = s.ref(ctx, p.FromHostID)
+					to := uuid.Nil
+					if p.ToHostID.Valid {
+						to = p.ToHostID.UUID
+						if ref, ok := s.ref(ctx, to); ok {
+							hp.ToHost = &ref
+						}
+					}
+					tr := lv.Pairs[live.Pair{Edge: e.ID, FromHost: p.FromHostID, ToHost: to}]
+					hp.RateBps, hp.Connections = tr.RateBps, tr.Connections
+					d.HostPairs = append(d.HostPairs, hp)
+				}
+				for _, l := range s.polls.LinksOf(e.ID) {
+					c := l.Conn
+					if c.Proto == "unix" || len(sel) == maxSparkSeries {
+						continue
+					}
+					sel = append(sel, labels(contract.LabelNetwork, c.Network, contract.LabelHost, c.Host,
+						contract.LabelWorkload, c.Workload, contract.LabelProto, c.Proto, contract.LabelDirection, c.Direction,
+						contract.LabelPeer, c.Peer, contract.LabelPort, strconv.Itoa(c.Port)))
+				}
+			}
+			first := d.Links[0]
+			d.EdgeRow, d.From, d.To, d.Status = first.EdgeRow, first.From, first.To, first.Status
+			if o, err := s.q.GetOverride(ctx, db.GetOverrideParams{TargetType: "edge", TargetKey: e.Key}); err == nil {
+				_ = json.Unmarshal(o.Fields, &d.Overrides)
 			}
 			d.Sparkline = s.sparkline(ctx, sel, rng)
 			return &struct{ Body EdgeDetail }{d}, nil
@@ -466,6 +507,9 @@ func nodeSelectors(n NodeRow, s *Server) []string {
 	}
 	return nil
 }
+
+// maxSparkSeries caps the connection series one edge sparkline selects.
+const maxSparkSeries = 100
 
 // sparkline sums the byte rate of the selected series over rng, taking the
 // larger value where several datasources report the same point. It is best

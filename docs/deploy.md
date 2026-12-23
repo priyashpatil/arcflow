@@ -175,6 +175,7 @@ your exporters report. To keep datasources in a file instead, see
 
 Firing alerts from your rules show on the node their labels name. One with
 `severity="critical"` marks it down; any other severity marks it degraded.
+Alerts with `severity="none"`, such as a Watchdog, don't show.
 
 ## Settings
 
@@ -208,7 +209,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_RETENTION`            | `2160h`              | delete archived rows    |
 | `ARCFLOW_AUDIT_RETENTION`      | `8760h`              | delete audit events     |
 | `ARCFLOW_DEFAULT_DIRECTION`    | `right`              | map flow at the root    |
-| `ARCFLOW_ICON_CDN`             | dashboard-icons      | icon base URL           |
+| `ARCFLOW_ICON_CDN`             | dashboard-icons      | icon base URL; empty: off |
 | `ARCFLOW_ICON_ORIGINS`         | none                 | more icon URL origins   |
 | `ARCFLOW_CONFIG_FILE`          | none                 | file of settings        |
 | `ARCFLOW_DATASOURCES_FILE`     | none                 | datasources, YAML       |
@@ -227,6 +228,11 @@ durations, such as `90s`, `2m`, or `24h`.
   rereading the secret ID, whenever OpenBao refuses its token. Or point `ARCFLOW_OPENBAO_TOKEN_FILE` at an OpenBao Agent file
   sink, which ArcFlow rereads then. A token in `ARCFLOW_OPENBAO_TOKEN` must
   outlive the server or be renewed from outside.
+- By default, a workload whose image or unit name matches a
+  [dashboard-icons](https://github.com/homarr-labs/dashboard-icons) icon
+  shows it, loaded by the browser from jsDelivr at the upstream commit
+  ArcFlow lists. Set `ARCFLOW_ICON_CDN` to a mirror of that `svg` folder to
+  load them from there, or set it to empty to turn icons by name off.
 - Icon overrides may use names from `ARCFLOW_ICON_CDN`, or https URLs on
   its origin or one listed in `ARCFLOW_ICON_ORIGINS`, such as
   `https://icons.example.com`; the page loads images only from those.

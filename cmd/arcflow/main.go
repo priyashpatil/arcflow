@@ -33,6 +33,7 @@ import (
 	"github.com/priyashpatil/arcflow/internal/secrets"
 	"github.com/priyashpatil/arcflow/internal/secrets/keys"
 	"github.com/priyashpatil/arcflow/internal/topology/store"
+	"github.com/priyashpatil/arcflow/internal/view"
 	"github.com/priyashpatil/arcflow/web"
 )
 
@@ -126,6 +127,15 @@ func list(v string) []string {
 	return out
 }
 
+// iconCDN is the base URL of icons by name; set but empty turns them off, so
+// the page loads no icon unless an override names its URL.
+func iconCDN() string {
+	if v, set := os.LookupEnv("ARCFLOW_ICON_CDN"); set {
+		return v
+	}
+	return view.DefaultIconBase
+}
+
 // origins lists where icons may load from: the icon CDN's origin, unless it
 // is this server, and each extra origin, or "https:" for any https URL.
 func origins(iconBase string, extra []string) ([]string, error) {
@@ -217,6 +227,7 @@ func run(log *slog.Logger) error {
 		Audiences: list(os.Getenv("ARCFLOW_OIDC_AUDIENCE")),
 		RoleClaim: os.Getenv("ARCFLOW_OIDC_ROLE_CLAIM"),
 		RoleMap:   roleMap,
+		WebClient: os.Getenv("ARCFLOW_OIDC_CLIENT_ID"),
 	})
 	if err != nil {
 		return err
@@ -248,7 +259,7 @@ func run(log *slog.Logger) error {
 	if !strings.Contains(" right down left up ", " "+direction+" ") {
 		return fmt.Errorf("ARCFLOW_DEFAULT_DIRECTION %q: want right, down, left, or up", direction)
 	}
-	iconBase := env("ARCFLOW_ICON_CDN", "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg")
+	iconBase := iconCDN()
 	iconOrigins, err := origins(iconBase, list(os.Getenv("ARCFLOW_ICON_ORIGINS")))
 	if err != nil {
 		return err

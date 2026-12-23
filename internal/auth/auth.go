@@ -34,6 +34,7 @@ type Config struct {
 	Audiences []string          // the token's aud must hold one of these
 	RoleClaim string            // exact claim name, else a dot path
 	RoleMap   map[string]string // claim value -> role; empty: values named like roles map to themselves
+	WebClient string            // the web app's client ID, never a user's name
 }
 
 // Principal is who a verified token speaks for.
@@ -123,17 +124,19 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	if role == "" {
 		return &Principal{Subject: tok.Subject, Expiry: tok.Expiry}, ErrNoRole
 	}
-	p := &Principal{Subject: tok.Subject, Role: role, Expiry: tok.Expiry}
+	return &Principal{Subject: tok.Subject, Name: NameOf(claims, tok.Subject, v.cfg.WebClient), Role: role, Expiry: tok.Expiry}, nil
+}
+
+// NameOf picks a display name from a token's claims: a profile claim, else
+// the client ID of a machine token, else the subject. A user's access token
+// from the web app may carry only the web app's client ID, which names no one.
+func NameOf(claims map[string]any, subject, webClient string) string {
 	for _, c := range []string{"name", "preferred_username", "email", "client_id"} {
-		if s, _ := claims[c].(string); s != "" {
-			p.Name = s
-			break
+		if s, _ := claims[c].(string); s != "" && !(c == "client_id" && s == webClient) {
+			return s
 		}
 	}
-	if p.Name == "" {
-		p.Name = tok.Subject
-	}
-	return p, nil
+	return subject
 }
 
 // RoleOf finds the claim (exact name first, then dot path), reads it as a

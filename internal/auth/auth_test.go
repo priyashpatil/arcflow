@@ -2,6 +2,25 @@ package auth
 
 import "testing"
 
+// A user's access token from the web app names the user, never the web
+// app's client; a machine token from another client keeps its client ID.
+func TestNameOf(t *testing.T) {
+	for _, tc := range []struct {
+		claims map[string]any
+		want   string
+	}{
+		{map[string]any{"client_id": "web-app"}, "user-sub"},
+		{map[string]any{"client_id": "web-app", "email": "ana@example.com"}, "ana@example.com"},
+		{map[string]any{"preferred_username": "ana", "name": ""}, "ana"},
+		{map[string]any{"client_id": "backup-job"}, "backup-job"},
+		{map[string]any{}, "user-sub"},
+	} {
+		if got := NameOf(tc.claims, "user-sub", "web-app"); got != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.claims, got, tc.want)
+		}
+	}
+}
+
 func TestRoleOf(t *testing.T) {
 	zitadel := "urn:zitadel:iam:org:project:123:roles"
 	claims := map[string]any{

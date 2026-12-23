@@ -13,12 +13,16 @@ import (
 //go:embed all:dist
 var dist embed.FS
 
-// Handler serves the web app; paths without a file get index.html, so the
-// client router handles them. Scripts may load only from this server and
-// fetch only from it and the identity provider at issuer; images only from
-// it and imgSources.
+// Handler serves the web app. Client routes get index.html, so the client
+// router handles them; a missing file, under /assets/ or with an extension,
+// is a 404. Scripts may load only from this server and fetch only from it
+// and the identity provider at issuer; images only from it and imgSources.
 func Handler(issuer string, imgSources []string) http.Handler {
 	root, _ := fs.Sub(dist, "dist")
+	return handler(root, issuer, imgSources)
+}
+
+func handler(root fs.FS, issuer string, imgSources []string) http.Handler {
 	files := http.FileServerFS(root)
 	idp := ""
 	if u, err := url.Parse(issuer); err == nil && u.Host != "" {
@@ -40,6 +44,16 @@ func Handler(issuer string, imgSources []string) http.Handler {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			}
 			files.ServeHTTP(w, r)
+			return
+		}
+		if name == "favicon.ico" {
+			if _, err := fs.Stat(root, "favicon.svg"); err == nil {
+				http.Redirect(w, r, "/favicon.svg", http.StatusMovedPermanently)
+				return
+			}
+		}
+		if strings.HasPrefix(name, "assets/") || path.Ext(name) != "" {
+			http.NotFound(w, r)
 			return
 		}
 		index, err := fs.ReadFile(root, "index.html")
