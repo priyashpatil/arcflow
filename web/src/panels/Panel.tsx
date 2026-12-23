@@ -367,6 +367,17 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
   const conns = partial ? edge.connections : (d?.total_connections ?? edge.connections);
   const links = d?.links ?? [];
   const linkOf = new Map(links.map((l) => [l.id, l]));
+  // Links between the same two hosts make one row, summed.
+  const pairs: { key: string; from: string; to: string; edges: string[]; rate: number; conns: number; unix: boolean }[] = [];
+  for (const h of d?.host_pairs ?? []) {
+    const key = `${h.from_host.node_id}>${h.to_host?.node_id ?? ''}`;
+    let p = pairs.find((x) => x.key === key);
+    if (!p) pairs.push((p = { key, from: h.from_host.name, to: h.to_host?.name ?? 'unknown', edges: [], rate: 0, conns: 0, unix: true }));
+    p.edges.push(h.edge_id);
+    p.rate += h.rate_bps;
+    p.conns += h.connections;
+    p.unix &&= (linkOf.get(h.edge_id)?.proto ?? d!.proto) === 'unix';
+  }
   return (
     <>
       <header className="panel-head">
@@ -439,19 +450,21 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
               ]}
             />
           </Section>
-          {(d.host_pairs?.length ?? 0) > 0 && (
+          {pairs.length > 0 && (
             <Section title="Between hosts">
               <ul className="list">
-                {d.host_pairs!.map((h, i) => {
-                  const l = linkOf.get(h.edge_id);
+                {pairs.map((p) => {
+                  const l = p.edges.length === 1 ? linkOf.get(p.edges[0]) : undefined;
                   return (
-                    <li key={i} className="link-row">
+                    <li key={p.key} className="link-row">
                       <span>
-                        {h.from_host.name} <ArrowRight size={12} /> {h.to_host.name}
+                        {p.from} <ArrowRight size={12} /> {p.to}
                       </span>
                       <small>
-                        {links.length > 1 && l && `${l.proto}${l.port != null ? `/${l.port}` : ''} · `}
-                        {linkAmount({ proto: l?.proto ?? d.proto, rate_bps: h.rate_bps, connections: h.connections })}
+                        {p.edges.length > 1
+                          ? `${plural(p.edges.length, 'link')} · `
+                          : links.length > 1 && l && `${l.proto}${l.port != null ? `/${l.port}` : ''} · `}
+                        {linkAmount({ proto: p.unix ? 'unix' : 'tcp', rate_bps: p.rate, connections: p.conns })}
                       </small>
                     </li>
                   );

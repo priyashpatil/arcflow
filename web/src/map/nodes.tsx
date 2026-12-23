@@ -17,8 +17,10 @@ import { isUnix, portChips, stubLabel, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
-export type NodeData = { node: Node; dir: Direction; lens: Lens; open?: boolean; onToggle?: (n: Node) => void };
-export type EdgeData = { edge: Edge; route?: Route };
+// label is the card's name as shown, when it differs from the name.
+export type NodeData = { node: Node; dir: Direction; lens: Lens; open?: boolean; onToggle?: (n: Node) => void; label?: string };
+// noData: a replayed moment before any exporter reported.
+export type EdgeData = { edge: Edge; route?: Route; noData?: boolean };
 export type MapNode = FlowNode<NodeData>;
 export type MapEdge = FlowEdge<EdgeData>;
 
@@ -62,6 +64,51 @@ function ToggleButton({ data, close }: { data: NodeData; close?: boolean }) {
 export const inside = (n: Node, lens: Lens) =>
   n.type !== 'host' ? `${n.child_count} inside` : lens === 'host' ? plural(n.child_count, 'workload') : `${n.child_count} ungrouped`;
 
+const labelMax = (n: Node) => (canExpand(n) ? 15 : 18);
+
+// cardLabels names a card whose name is too long, when it shares a start or
+// end with a sibling's, such as deploys named app-web-<sha> and
+// app-jobs-<sha>, by the part it does not share, cut at word separators,
+// after as much of the shared start as fits. Other cards keep midTrim.
+export function cardLabels(nodes: Node[]): Map<string, string> {
+  const sep = /[-_.:/@ ]/;
+  const siblings = new Map<string | null, Node[]>();
+  for (const n of nodes) siblings.set(n.parent_id, [...(siblings.get(n.parent_id) ?? []), n]);
+  const out = new Map<string, string>();
+  for (const n of nodes) {
+    const max = labelMax(n);
+    const name = n.name;
+    if (name.length <= max) continue;
+    let pre = 0;
+    let suf = 0;
+    for (const s of siblings.get(n.parent_id)!) {
+      if (s === n || s.name === name) continue;
+      let i = 0;
+      while (i < name.length && name[i] === s.name[i]) i++;
+      let j = 0;
+      while (j < name.length - i && j < s.name.length && name.at(-1 - j) === s.name.at(-1 - j)) j++;
+      pre = Math.max(pre, i);
+      suf = Math.max(suf, j);
+    }
+    // Shared parts end and start at a separator, so the rest is whole words.
+    while (pre > 0 && !sep.test(name[pre - 1])) pre--;
+    while (suf > 0 && !sep.test(name[name.length - suf])) suf--;
+    if (pre + suf < 4 || pre + suf >= name.length) continue;
+    const head = name.slice(0, pre);
+    const mid = name.slice(pre, name.length - suf);
+    const tail = suf ? '…' : '';
+    out.set(
+      n.id,
+      head.length + mid.length + tail.length <= max
+        ? head + mid + tail
+        : mid.length + 1 + tail.length <= max
+          ? `…${mid}${tail}`
+          : `…${midTrim(mid, max - 1)}`,
+    );
+  }
+  return out;
+}
+
 const kind = (n: Node, lens: Lens) => (n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : n.type);
 
 export function CardNode({ data, selected }: NodeProps<MapNode>) {
@@ -74,7 +121,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <NodeIcon url={n.icon_url} type={n.type} />
       </span>
       <span className="text">
-        <b title={n.name}>{midTrim(n.name, canExpand(n) && data.onToggle ? 15 : 18)}</b>
+        <b title={n.name}>{data.label ?? midTrim(n.name, canExpand(n) && data.onToggle ? 15 : 18)}</b>
         <small>{kind(n, data.lens)}</small>
       </span>
       <i className="dot" title={n.status} />
@@ -140,9 +187,9 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
   const unix = isUnix(e);
   const rate = e.rate_bps ?? 0;
   const level = Math.min(4, Math.max(0, Math.log10(1 + rate) - 1.5));
-  const moving = !unix && e.status !== 'stale' && rate >= 1;
+  const moving = !unix && e.status !== 'stale' && rate >= 1 && !data!.noData;
   const ports = e.ports ?? [];
-  const amount = unix ? plural(e.connections, 'connection') : fmtRate(rate);
+  const amount = data!.noData ? 'no data' : unix ? plural(e.connections, 'connection') : fmtRate(rate);
   return (
     <>
       <BaseEdge id={id} path={path} markerEnd={markerEnd} className={`flow-line ${e.status}`} />

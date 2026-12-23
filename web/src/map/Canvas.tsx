@@ -26,7 +26,17 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { useAuth } from 'react-oidc-context';
 import type { Edge, Node, Topology } from '../api';
 import { whoAmIOptions } from '../api/@tanstack/react-query.gen';
@@ -35,8 +45,8 @@ import { Empty, errorText, Menu } from '../components/ui';
 import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
-import { edgeLabel, isUnix, layout, nodeSize, placeStubs, type Box, type Layout } from './layout';
-import { canExpand, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
+import { edgeLabel, layout, nodeSize, placeStubs, systemServices, type Box, type Layout } from './layout';
+import { canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { ReplayBar, replayWindow, useReplay, type ReplayWindow } from './Replay';
 
 // expand holds stored node IDs, comma-separated, opened in place. replay is
@@ -52,6 +62,9 @@ export type MapSearch = {
   at?: string;
 };
 export type Selection = { kind: 'node' | 'edge' | 'alert'; id: string } | null;
+// Anchor is a node just opened or closed in place, kept in view until a
+// layout shows it so or until passes.
+type Anchor = { id: string; open: boolean; until: number };
 
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
@@ -89,25 +102,6 @@ function useKeep<T extends { id: string }>(next: T[]): T[] {
   }, [next]);
 }
 
-// systemServices returns the healthy systemd units whose every link is a
-// Unix socket: OS plumbing rather than the services the map is about. A unit
-// with a problem always stays on the map.
-function systemServices(nodes: Node[], edges: Edge[]) {
-  const unixOnly = new Map<string, boolean>();
-  for (const e of edges) for (const end of [e.source, e.target]) unixOnly.set(end, (unixOnly.get(end) ?? true) && isUnix(e));
-  return new Set(
-    nodes
-      .filter(
-        (n) =>
-          (n.type === 'workload' || n.type === 'stub') &&
-          n.attributes?.kind === 'systemd' &&
-          n.status === 'healthy' &&
-          unixOnly.get(n.id),
-      )
-      .map((n) => n.id),
-  );
-}
-
 // MapView is the app's frame: the top bar, the live map, and children (a
 // page's sheet) over it.
 export function MapView({ search, children }: { search: MapSearch; children: ReactNode }) {
@@ -126,6 +120,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const live = useLiveTopology(q, true);
   const rp = useReplay(q, replay, search.at, setAt);
   const fresh = replay ? rp.topology : live.data;
+  const noData = !!replay && rp.list[rp.index]?.has_data === false;
 
   // Until a new view's first snapshot lands, the last map stays on screen,
   // unless the new view failed. The map refits when the view, its depth, or
@@ -158,15 +153,16 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const [sel, setSel] = useState<Selection>(null);
   const me = useQuery(whoAmIOptions());
   const canEdit = me.data?.role === 'editor' || me.data?.role === 'admin';
-  const anchor = useRef<string>(undefined);
+  const anchor = useRef<Anchor>(undefined);
 
   const set = (s: Partial<MapSearch>) => navigate({ to: '.', search: (old) => ({ ...old, ...s }) });
   const open = (n: Node) => set({ parent: n.node_id });
   // Stable between expand changes, so cards are not redrawn on every update.
   const toggle = useCallback(
     (n: Node) => {
-      const next = expand.includes(n.node_id) ? expand.filter((id) => id !== n.node_id) : [...expand, n.node_id];
-      anchor.current = n.id;
+      const open = !expand.includes(n.node_id);
+      const next = open ? [...expand, n.node_id] : expand.filter((id) => id !== n.node_id);
+      anchor.current = { id: n.id, open, until: Date.now() + 10_000 };
       navigate({ to: '.', search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined }) });
     },
     [expand, navigate],
@@ -270,6 +266,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               </div>
             )}
             {fresh?.truncated && <div className="banner">Showing the first 500 nodes; see New nodes for the rest.</div>}
+            {noData && <div className="banner">No data at this moment: no exporter reported.</div>}
           </div>
           <ReactFlowProvider>
             {!data || !drawn ? (
@@ -297,6 +294,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 setSel={setSel}
                 onToggle={toggle}
                 anchor={anchor}
+                noData={noData}
               />
             )}
           </ReactFlowProvider>
@@ -378,7 +376,7 @@ function UserMenu() {
   const { me } = useRouteContext({ from: '__root__' });
   // Some providers' access tokens carry no name; the ID token's profile does.
   const profile = useAuth().user?.profile;
-  const name = profile?.name ?? profile?.preferred_username ?? profile?.email ?? me.name;
+  const name = profile?.name ?? profile?.preferred_username ?? profile?.email ?? me.name ?? me.subject;
   const admin = me.role === 'admin';
   return (
     <Menu title={`${name} (${me.role})`} buttonClass="avatar" button={name.slice(0, 1).toUpperCase()}>
@@ -457,9 +455,10 @@ function Canvas(props: {
   sel: Selection;
   setSel: (s: Selection) => void;
   onToggle: (n: Node) => void;
-  anchor: RefObject<string | undefined>;
+  anchor: RefObject<Anchor | undefined>;
+  noData: boolean;
 }) {
-  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, noData } = props;
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(useMemo(() => placeStubs(data.nodes ?? [], data.edges ?? []), [data.nodes, data.edges]));
@@ -490,8 +489,9 @@ function Canvas(props: {
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
   // On a new generation: fit when the view or direction changed; after an
-  // expand, keep the toggled node where it was on screen; and hide links
-  // while cards slide to their new places.
+  // expand or collapse, keep the toggled node where it was on screen, and
+  // once its new shape lands, zoom out as far as it takes to show all of it;
+  // and hide links while cards slide to their new places.
   const prev = useRef<Gen>(undefined);
   const fitted = useRef('');
   const [settling, setSettling] = useState(false);
@@ -500,24 +500,29 @@ function Canvas(props: {
     const old = prev.current;
     prev.current = gen;
     const view = `${gen.scope}|${direction}`;
+    // A layout can land before the toggled node's new contents do; the
+    // anchor stays until one shows them.
+    const toggled = anchor.current;
+    const landed = !toggled || gen.frames.has(toggled.id) === toggled.open || Date.now() > toggled.until;
+    if (landed) anchor.current = undefined;
     if (fitted.current !== view) {
       fitted.current = view;
       fit(gen);
-    } else if (anchor.current) {
-      const a = old && absolute(old, anchor.current);
-      const b = absolute(gen, anchor.current);
+    } else if (toggled) {
+      const id = toggled.id;
+      const a = old && absolute(old, id);
+      const b = absolute(gen, id);
       if (a && b) {
         const vp = flow.getViewport();
         const x = vp.x - (b.x - a.x) * vp.zoom;
         const y = vp.y - (b.y - a.y) * vp.zoom;
         const [W, H] = [wrap.current?.clientWidth ?? 800, wrap.current?.clientHeight ?? 600];
         const fits = x + b.x * vp.zoom >= 0 && y + b.y * vp.zoom >= 0 && x + (b.x + b.width) * vp.zoom <= W && y + (b.y + b.height) * vp.zoom <= H;
-        // An opened frame that would run off screen is brought fully into view.
-        if (fits) flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
-        else frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom, Math.min(0.45, vp.zoom));
+        // A node that would run off screen is brought fully into view.
+        if (fits || !landed) flow.setViewport({ x, y, zoom: vp.zoom }, { duration: 320 });
+        else frame([b.x, b.x + b.width], [b.y, b.y + b.height], vp.zoom, 0);
       }
     }
-    anchor.current = undefined;
     if (!old) return;
     setSettling(true);
     const t = setTimeout(() => setSettling(false), 340);
@@ -597,6 +602,7 @@ function Canvas(props: {
 
   // Cards whose parent changed since the last generation jump rather than
   // slide: their positions are relative to a different frame.
+  const labels = useMemo(() => cardLabels(nodes), [nodes]);
   const flowNodes: MapNode[] = useMemo(() => {
     if (!gen) return [];
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -617,7 +623,7 @@ function Canvas(props: {
           position: { x: b.x, y: b.y },
           ...size,
           parentId: n.parent_id ?? undefined,
-          data: { node: n, dir: direction, lens, open: expand.includes(n.node_id), onToggle },
+          data: { node: n, dir: direction, lens, open: expand.includes(n.node_id), onToggle, label: labels.get(n.id) },
           ariaLabel: n.type === 'stub' ? `${n.name}, outside this view` : `${n.name}, ${n.type}, ${n.status}`,
           draggable: false,
           deletable: false,
@@ -625,7 +631,7 @@ function Canvas(props: {
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
       });
-  }, [gen, nodes, direction, lens, expand, sel, lit, onToggle]);
+  }, [gen, nodes, direction, lens, expand, sel, lit, onToggle, labels]);
 
   const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
   const flowEdges: MapEdge[] = useMemo(
@@ -639,7 +645,7 @@ function Canvas(props: {
           type: 'traffic',
           ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}`,
           deletable: false,
-          data: { edge: e, route: gen!.routes.get(e.id) },
+          data: { edge: e, route: gen!.routes.get(e.id), noData },
           zIndex: sel?.id === e.id ? 2 : 1,
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
@@ -651,13 +657,25 @@ function Canvas(props: {
           },
           className: litEdge(e) ? undefined : 'dim',
         })),
-    [edges, sel, lit, gen, names],
+    [edges, sel, lit, gen, names, noData],
   );
   const keptNodes = useKeep(flowNodes);
   const keptEdges = useKeep(flowEdges);
 
+  // React Flow's keyboard selection changes only its own store; Enter or
+  // space on a focused card or link opens its panel as a click does.
+  const onKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
+    const el = ev.target as Element;
+    const id = el.getAttribute('data-id');
+    if (!id || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    const kind = el.classList.contains('react-flow__edge') ? 'edge' : el.classList.contains('react-flow__node') ? 'node' : null;
+    if (!kind) return;
+    ev.preventDefault();
+    setSel({ kind, id });
+  };
+
   return (
-    <div ref={wrap} className={`canvas ${settling ? 'settling' : ''}`}>
+    <div ref={wrap} className={`canvas ${settling ? 'settling' : ''}`} onKeyDown={onKeyDown}>
       <ReactFlow
         forceColorMode="dark"
         proOptions={{ hideAttribution: true }}

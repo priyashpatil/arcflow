@@ -68,7 +68,7 @@ function SettingsPageBody() {
         <dl className="rows">
           <div>
             <dt>Name</dt>
-            <dd>{auth.user?.profile.name ?? auth.user?.profile.preferred_username ?? auth.user?.profile.email ?? me.name}</dd>
+            <dd>{auth.user?.profile.name ?? auth.user?.profile.preferred_username ?? auth.user?.profile.email ?? me.name ?? me.subject}</dd>
           </div>
           <div>
             <dt>Subject</dt>

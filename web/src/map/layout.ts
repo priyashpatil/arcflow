@@ -27,6 +27,35 @@ export function nodeSize(n: Node, isFrame: boolean): { width: number; height: nu
 // but no byte counter.
 export const isUnix = (e: Edge) => (e.ports?.length ?? 0) > 0 && e.ports!.every((p) => p === 'unix');
 
+// systemServices returns OS plumbing rather than the services the map is
+// about. Plumbing candidates are healthy systemd units and plain processes,
+// such as PID 1 outside any service unit, whose every link is a Unix socket.
+// A candidate unit goes; a candidate process goes when every peer is a
+// candidate and the candidates link it to a unit, so two processes linked
+// only to each other stay: that is an app. A workload with a problem always
+// stays on the map.
+export function systemServices(nodes: Node[], edges: Edge[]) {
+  const unixOnly = new Map<string, boolean>();
+  const peers = new Map<string, string[]>();
+  for (const e of edges)
+    for (const [a, b] of [
+      [e.source, e.target],
+      [e.target, e.source],
+    ]) {
+      unixOnly.set(a, (unixOnly.get(a) ?? true) && isUnix(e));
+      peers.set(a, [...(peers.get(a) ?? []), b]);
+    }
+  const kind = new Map(
+    nodes
+      .filter((n) => (n.type === 'workload' || n.type === 'stub') && n.status === 'healthy' && unixOnly.get(n.id))
+      .flatMap((n) => (n.attributes?.kind === 'systemd' || n.attributes?.kind === 'process' ? [[n.id, n.attributes.kind]] : [])),
+  );
+  // The candidates a unit reaches; a Set walk visits what it adds.
+  const reach = new Set([...kind].flatMap(([id, k]) => (k === 'systemd' ? [id] : [])));
+  for (const id of reach) for (const p of peers.get(id)!) if (kind.has(p)) reach.add(p);
+  return new Set([...reach].filter((id) => kind.get(id) === 'systemd' || peers.get(id)!.every((p) => kind.has(p))));
+}
+
 // placeStubs puts each stub in the innermost frame holding everything it
 // links to, so it sits next to them instead of outside the frame.
 export function placeStubs(nodes: Node[], edges: Edge[]): Node[] {
