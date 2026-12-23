@@ -148,9 +148,47 @@ export function fmtSince(s: string, now = Date.now()): string {
   return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ''}`;
 }
 
+// Times show in the zone picked in Settings, else the server's
+// ARCFLOW_TIMEZONE, else the browser's own; zone undefined is the browser's.
+let serverZone: string | undefined;
+let zone: string | undefined;
+
+const known = (z?: string | null) => {
+  if (!z) return undefined;
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: z });
+    return z;
+  } catch {
+    return undefined;
+  }
+};
+
+// setTimeZones sets the server's zone and this browser's pick: '' for the
+// server's, 'browser' for the browser's own, or an IANA name.
+export function setTimeZones(server: string | null | undefined, picked: string) {
+  serverZone = known(server);
+  zone = picked === 'browser' ? undefined : (known(picked) ?? serverZone);
+}
+
+export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+export const serverTimeZone = () => serverZone;
+
 export function fmtTime(s: string | null | undefined): string {
   if (!s) return '-';
-  return new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone });
+}
+
+// fmtClock is a time of day shown on its own, with its zone's short name,
+// such as "7:55 PM GMT+5:30"; seconds and date add those.
+export function fmtClock(s: string, opts: { seconds?: boolean; date?: boolean } = {}): string {
+  return new Date(s).toLocaleString(undefined, {
+    ...(opts.date ? { year: 'numeric', month: 'short', day: 'numeric' } : {}),
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(opts.seconds ? { second: '2-digit' } : {}),
+    timeZoneName: 'short',
+    timeZone: zone,
+  });
 }
 
 export function Sparkline({ points }: { points?: SparkPoint[] | null }) {
@@ -169,7 +207,7 @@ export function Sparkline({ points }: { points?: SparkPoint[] | null }) {
       <div className="spark-legend">
         <span>peak {fmtRate(max)}</span>
         <span>
-          {new Date(pts[pts.length - 1].t).toLocaleTimeString(undefined, { timeStyle: 'short' })} {fmtRate(pts[pts.length - 1].v)}
+          {fmtClock(pts[pts.length - 1].t)} {fmtRate(pts[pts.length - 1].v)}
         </span>
       </div>
     </div>

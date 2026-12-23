@@ -3,7 +3,7 @@ import { Pause, Play, Radio } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { Topology } from '../api';
 import { getTopologyFramesOptions } from '../api/@tanstack/react-query.gen';
-import { errorText } from '../components/ui';
+import { errorText, fmtClock } from '../components/ui';
 import type { TopologyQuery } from '../live';
 
 export type ReplayWindow = { minutes: number; from: string; to: string };
@@ -106,7 +106,7 @@ export function ReplayBar({
         value={rp.index}
         onChange={(e) => rp.setIndex(Number(e.target.value))}
         aria-label="Replay time"
-        aria-valuetext={at ? new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' }) : 'No frames'}
+        aria-valuetext={at ? fmtClock(at, { seconds: true, date: true }) : 'No frames'}
       />
       <span className="when">
         {rp.frames.isPending
@@ -114,7 +114,7 @@ export function ReplayBar({
           : rp.frames.error
             ? errorText(rp.frames.error)
             : at
-              ? new Date(at).toLocaleTimeString()
+              ? fmtClock(at, { seconds: true })
               : 'No frames'}
       </span>
       <button className="btn primary icon-btn" onClick={() => setWin(null)}>

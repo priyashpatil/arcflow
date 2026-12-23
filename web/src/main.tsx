@@ -9,7 +9,8 @@ import { AuthProvider } from 'react-oidc-context';
 import { getConfig } from './api';
 import { getConfigQueryKey } from './api/@tanstack/react-query.gen';
 import { AuthGate } from './auth';
-import { ErrorBox } from './components/ui';
+import { ErrorBox, setTimeZones } from './components/ui';
+import { loadPrefs } from './prefs';
 import { routeTree } from './routeTree.gen';
 
 // Live data comes only over SSE, so nothing refetches on its own.
@@ -45,6 +46,7 @@ const root = createRoot(document.getElementById('root')!);
 
 getConfig({ throwOnError: true }).then(({ data: cfg }) => {
   queryClient.setQueryData(getConfigQueryKey(), cfg);
+  setTimeZones(cfg.time_zone, loadPrefs().timeZone);
   root.render(
       <StrictMode>
         <AuthProvider

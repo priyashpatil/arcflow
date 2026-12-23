@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useAuth } from 'react-oidc-context';
 import { getConfigOptions } from '../api/@tanstack/react-query.gen';
 import { signout } from '../auth';
-import { fmtTime, Sheet } from '../components/ui';
+import { browserZone, fmtTime, serverTimeZone, setTimeZones, Sheet } from '../components/ui';
 import { loadPrefs, savePrefs, type Prefs } from '../prefs';
 
 export const Route = createFileRoute('/settings')({ component: SettingsPage });
@@ -24,9 +24,12 @@ function SettingsPageBody() {
   const [prefs, setPrefs] = useState(loadPrefs);
   const update = (p: Partial<Prefs>) => {
     const next = { ...prefs, ...p };
+    setTimeZones(cfg.data?.time_zone, next.timeZone);
     setPrefs(next);
     savePrefs(next);
   };
+  const server = serverTimeZone();
+  const zones = ['UTC', ...Intl.supportedValuesOf('timeZone').filter((z) => z !== 'UTC')];
   return (
     <div className="page narrow">
       <header className="page-head">
@@ -59,6 +62,18 @@ function SettingsPageBody() {
             <select value={prefs.lens} onChange={(e) => update({ lens: e.target.value as Prefs['lens'] })}>
               <option value="service">Services</option>
               <option value="host">Hosts</option>
+            </select>
+          </label>
+          <label>
+            Time zone
+            <select name="time-zone" value={prefs.timeZone} onChange={(e) => update({ timeZone: e.target.value })}>
+              <option value="">{server ? `Server default (${server})` : `This browser's (${browserZone()})`}</option>
+              {server && <option value="browser">This browser's ({browserZone()})</option>}
+              {zones.map((z) => (
+                <option key={z} value={z}>
+                  {z.replaceAll('_', ' ')}
+                </option>
+              ))}
             </select>
           </label>
         </div>
