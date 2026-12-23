@@ -214,6 +214,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   if (found) lastEdge.current = found;
   const selEdge = found ?? (sel?.kind === 'edge' && lastEdge.current?.id === sel.id ? lastEdge.current : undefined);
   const selAlert = sel?.kind === 'alert' ? alerts.find((a) => a.id === sel.id) : undefined;
+  // A selection whose node, link, or alert left the map, such as a card in
+  // a host closed by Back, ends, so nothing stays dimmed around it.
+  const gone = !!sel && !!data && !selNode && !selEdge && !selAlert;
+  useEffect(() => {
+    if (gone) setSel(null);
+  }, [gone]);
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
   return (
@@ -341,7 +347,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 direction={direction}
                 lens={lens}
                 expand={expand}
-                sel={sel}
+                sel={gone ? null : sel}
                 setSel={setSel}
                 onToggle={toggle}
                 anchor={anchor}
