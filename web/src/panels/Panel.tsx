@@ -72,7 +72,7 @@ function NodePanel({ node, nodes, canEdit, onOpen }: Props & { node: Node }) {
           </div>
         </div>
       </header>
-      {node.collapsed && node.child_count > 0 && node.type !== 'stub' && (
+      {node.child_count > 0 && node.type !== 'stub' && (
         <button className="btn primary wide" onClick={() => onOpen(node)}>
           Open {node.name} ({node.child_count} inside) <ChevronRight size={15} />
         </button>
