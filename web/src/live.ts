@@ -1,0 +1,80 @@
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createEventSource } from 'eventsource-client';
+import { useEffect, useState } from 'react';
+import { useAuth } from 'react-oidc-context';
+import { getTopologyQueryKey } from './api/@tanstack/react-query.gen';
+import type { Patch, Topology } from './api';
+import { signinAgain } from './auth';
+
+export type TopologyQuery = { lens: 'service' | 'host'; parent?: string; depth: number };
+
+function upsert<T extends { id: string }>(list: T[] | null, changes: { upsert: T[] | null; remove: string[] | null }) {
+  const gone = new Set(changes.remove ?? []);
+  const next = new Map((list ?? []).filter((x) => !gone.has(x.id)).map((x) => [x.id, x]));
+  for (const x of changes.upsert ?? []) next.set(x.id, x);
+  return [...next.values()];
+}
+
+// useLiveTopology keeps the /topology cache entry for a view current from
+// the SSE stream: a snapshot replaces it, a patch is merged into it.
+export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
+  const qc = useQueryClient();
+  const token = useAuth().user?.access_token;
+  const [error, setError] = useState<unknown>();
+  const [epoch, setEpoch] = useState(0);
+  const key = getTopologyQueryKey({ query: q });
+  const keyText = JSON.stringify(key);
+
+  useEffect(() => {
+    if (!enabled || !token) return;
+    const params = new URLSearchParams({ lens: q.lens, depth: String(q.depth) });
+    if (q.parent) params.set('parent', q.parent);
+    const es = createEventSource({
+      url: `/api/v1alpha1/topology/events?${params}`,
+      headers: { Authorization: `Bearer ${token}` },
+      fetch: async (url, init) => {
+        const res = await fetch(url, init);
+        if (!res.ok) {
+          setError(await res.clone().json().catch(() => ({ status: res.status, title: res.statusText })));
+          if (res.status === 401) signinAgain();
+        }
+        return res;
+      },
+      onMessage: ({ event, data }) => {
+        if (event === 'snapshot') {
+          qc.setQueryData<Topology>(key, JSON.parse(data));
+          setError(undefined);
+        } else if (event === 'patch') {
+          const p: Patch = JSON.parse(data);
+          const cur = qc.getQueryData<Topology>(key);
+          if (!cur || cur.revision !== p.previous_revision) {
+            // Missed a patch: reconnect for a fresh snapshot.
+            es.close();
+            setEpoch((n) => n + 1);
+            return;
+          }
+          qc.setQueryData<Topology>(key, {
+            ...cur,
+            revision: p.revision,
+            nodes: upsert(cur.nodes, p.nodes),
+            edges: upsert(cur.edges, p.edges),
+          });
+          const changed = (p.nodes.upsert ?? []).map((n) => n.node_id);
+          if (changed.length || p.nodes.remove?.length) {
+            qc.invalidateQueries({ queryKey: [{ _id: 'listNodes' }] });
+            qc.invalidateQueries({
+              predicate: (query) => {
+                const k = query.queryKey[0] as { _id?: string; path?: { id?: string } };
+                return k._id === 'getNode' && changed.includes(k.path?.id ?? '');
+              },
+            });
+          }
+        }
+      },
+    });
+    return () => es.close();
+  }, [keyText, enabled, token, epoch]); // keyText stands for q and key
+
+  const query = useQuery({ queryKey: key, queryFn: skipToken, staleTime: Infinity });
+  return { data: query.data as Topology | undefined, error };
+}

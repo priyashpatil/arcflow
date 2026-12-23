@@ -1,0 +1,94 @@
+import ELK, { type ElkNode } from 'elkjs/lib/elk-api';
+import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
+import type { Edge, Node } from '../api';
+import type { Direction } from '../prefs';
+
+const elk = new ELK({ workerFactory: () => new ElkWorker() });
+
+export type XY = { x: number; y: number };
+export type Box = XY & { width: number; height: number };
+export type Route = { points: XY[]; label?: XY };
+export type Layout = { boxes: Map<string, Box>; routes: Map<string, Route> };
+
+const elkDirection = { right: 'RIGHT', down: 'DOWN', left: 'LEFT', up: 'UP' } as const;
+
+export function nodeSize(n: Node, isFrame: boolean): { width: number; height: number } | undefined {
+  if (isFrame) return undefined;
+  if (n.type === 'stub') return { width: 180, height: 40 };
+  return { width: 220, height: 60 };
+}
+
+export function edgeLabel(e: Edge) {
+  const ports = e.ports ?? [];
+  return e.name || (ports.length > 2 ? `${ports.slice(0, 2).join(', ')} +${ports.length - 2}` : ports.join(', '));
+}
+
+// layout places a view's nodes and routes its links with ELK in a worker.
+// Nodes go in key order so the same view always lands in the same place.
+// Node positions are relative to the parent frame, as React Flow expects;
+// link routes are absolute.
+export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, direction: Direction): Promise<Layout> {
+  const sorted = [...nodes].sort((a, b) => a.key.localeCompare(b.key));
+  const elkNodes = new Map<string, ElkNode>();
+  for (const n of sorted) {
+    elkNodes.set(n.id, {
+      id: n.id,
+      ...nodeSize(n, frames.has(n.id)),
+      layoutOptions: frames.has(n.id) ? { 'elk.padding': '[top=56,left=24,bottom=24,right=24]' } : undefined,
+      children: [],
+    });
+  }
+  const root: ElkNode = {
+    id: '__root',
+    layoutOptions: {
+      'elk.algorithm': 'layered',
+      'elk.direction': elkDirection[direction],
+      'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
+      'elk.json.edgeCoords': 'ROOT',
+      'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '64',
+      'elk.layered.spacing.edgeNodeBetweenLayers': '24',
+      'elk.spacing.nodeNode': '28',
+      'elk.spacing.edgeNode': '20',
+      'elk.spacing.edgeEdge': '14',
+      'elk.spacing.edgeLabel': '4',
+      'elk.spacing.componentComponent': '48',
+      'elk.layered.compaction.connectedComponents': 'true',
+      'elk.aspectRatio': '1.6',
+      'elk.edgeRouting': 'ORTHOGONAL',
+      'elk.edgeLabels.placement': 'CENTER',
+    },
+    children: [],
+    edges: edges.map((e) => ({
+      id: e.id,
+      sources: [e.source],
+      targets: [e.target],
+      // Room for "ports  rate" so labels never sit on cards.
+      labels: [{ id: `${e.id}:l`, text: edgeLabel(e), width: (edgeLabel(e).length + 9) * 5.6 + 16, height: 18 }],
+    })),
+  };
+  for (const n of sorted) {
+    const parent = (n.parent_id && elkNodes.get(n.parent_id)) || root;
+    parent.children!.push(elkNodes.get(n.id)!);
+  }
+  const out = await elk.layout(root);
+  const boxes = new Map<string, Box>();
+  const walk = (n: ElkNode) => {
+    for (const c of n.children ?? []) {
+      boxes.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, width: c.width ?? 0, height: c.height ?? 0 });
+      walk(c);
+    }
+  };
+  walk(out);
+  const routes = new Map<string, Route>();
+  for (const e of out.edges ?? []) {
+    const s = e.sections?.[0];
+    if (!s) continue;
+    const l = e.labels?.[0];
+    routes.set(e.id, {
+      points: [s.startPoint, ...(s.bendPoints ?? []), s.endPoint],
+      label: l?.x != null ? { x: l.x + (l.width ?? 0) / 2, y: (l.y ?? 0) + (l.height ?? 0) / 2 } : undefined,
+    });
+  }
+  return { boxes, routes };
+}
