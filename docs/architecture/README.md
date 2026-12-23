@@ -44,8 +44,8 @@ stores only its own map state; people use it through the web app or the API.
   shared by the exporter and the server; see
   [../spec/metrics-contract.md](../spec/metrics-contract.md).
 - **PostgreSQL**: ArcFlow's own state: the discovered nodes and edges, users'
-  overrides, datasources, secrets, and audit events; see
-  [../spec/database.md](../spec/database.md).
+  overrides, datasources, secrets, and audit events; the schema is
+  `internal/db/migrations`.
 - **Metrics database**: the user's Prometheus or VictoriaMetrics; holds every
   metric and the `ALERTS` series its alert rules write.
 - **Identity provider**: required, one of Zitadel, Authentik, or Keycloak, run

@@ -1,15 +1,45 @@
+-- ArcFlow's own state: the topology discovery builds, user overrides,
+-- datasources, encrypted secrets, and the audit log. Metrics, live status,
+-- users, sessions, and API tokens are never stored here.
+--
+-- Keys are built only from discovered values, so the same thing gets the
+-- same key after it is archived, deleted, and seen again:
+--
+--   network:<network>                          exporter `network` label
+--   group:<network>/<group>                    part-of label, Compose project, namespace
+--   host:<network>/<host>                      an exporter's host
+--   workload:<network>/<workload key>          exporter workload key
+--   device:<network>/<address>                 `up` target a peer connects to
+--   external:<network>/<address>               private peer nothing else explains
+--   external:<network>/public                  every public address, one node
+--   edge:<from key>|<to key>|<proto>/<port>    unix has no /<port>
+--
+-- Containment (parent_id) is the service tree: a network holds groups, hosts,
+-- devices, and externals; a group holds its workloads; a host holds the
+-- per-host workloads that have no group. The host tree is not stored: it is
+-- network, then hosts, then the workloads placements put on each.
+--
+-- Endpoints say where a node is reached, and each has exactly one owner:
+--
+--   <network>/<ip>                   host or device: an address it owns
+--   <network>/<ip>/<proto>/<port>    workload: a host-namespace listener or a
+--                                    published port mapping
+--
+-- A wildcard listener is stored once per network-scope address of its host.
+-- When an address gains an owner, the external with that address and its
+-- edges are archived.
+
 -- +goose Up
 CREATE TABLE nodes (
-    id             uuid PRIMARY KEY,
-    key            text NOT NULL UNIQUE,   -- stable identity, see "Keys"
+    id             uuid PRIMARY KEY,       -- UUIDv7, so it sorts by time
+    key            text NOT NULL UNIQUE,   -- stable identity, see "Keys" above
     type           text NOT NULL CHECK (type IN
                    ('network', 'group', 'host', 'workload', 'device', 'external')),
-    parent_id      uuid REFERENCES nodes,  -- containment, see "Containment"
+    parent_id      uuid REFERENCES nodes,  -- see "Containment" above
     name           text NOT NULL,          -- discovered name
     attributes     jsonb NOT NULL DEFAULT '{}', -- discovered labels: kind, role,
                                                 -- image, site, env, ...
-    endpoints      text[] NOT NULL DEFAULT '{}', -- where it is reached, see
-                                                 -- "Endpoints"
+    endpoints      text[] NOT NULL DEFAULT '{}', -- see "Endpoints" above
     first_seen_at  timestamptz NOT NULL,
     last_seen_at   timestamptz NOT NULL,
     archived_at    timestamptz             -- unseen past the archive window
@@ -20,7 +50,7 @@ CREATE INDEX nodes_first_seen_at_id_idx ON nodes (first_seen_at, id);
 
 CREATE TABLE edges (
     id             uuid PRIMARY KEY,
-    key            text NOT NULL UNIQUE,   -- stable identity, see "Keys"
+    key            text NOT NULL UNIQUE,   -- stable identity, see "Keys" above
     from_node_id   uuid NOT NULL REFERENCES nodes ON DELETE CASCADE, -- client
     to_node_id     uuid NOT NULL REFERENCES nodes ON DELETE CASCADE, -- server
     proto          text NOT NULL CHECK (proto IN ('tcp', 'udp', 'unix')),
@@ -116,7 +146,7 @@ CREATE INDEX audit_events_at_id_idx ON audit_events (at, id);
 -- resolve_peer_ip finds the node a connection to ip:port reaches: the owner
 -- of <net>/<ip>/<proto>/<port>, else of <net>/<ip>, in the client's network
 -- first, else a match unique across the other networks (never another
--- network's external). See docs/spec/database.md, "Linking".
+-- network's external), so links can cross networks such as VPNs and sites.
 -- +goose StatementBegin
 CREATE FUNCTION resolve_peer_ip(net text, ip text, proto text, port integer)
 RETURNS uuid LANGUAGE sql STABLE AS $$

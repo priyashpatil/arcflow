@@ -1,6 +1,6 @@
 // Package store writes a decoded structure poll as node, edge, placement,
-// and edge-host rows, linking connections in SQL. See
-// docs/spec/database.md.
+// and edge-host rows, linking connections in SQL. Keys and endpoints are
+// described in internal/db/migrations/00001_init.sql.
 package store
 
 import (

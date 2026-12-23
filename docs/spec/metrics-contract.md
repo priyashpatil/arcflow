@@ -6,8 +6,7 @@ PromQL. Any change to a name, label, or meaning is a contract change.
 
 The exporter reports facts about its own host, resolving peers to workload
 keys where it can. The server links hosts: an outbound connection's peer
-becomes the node that owns that address and port; see
-[database.md](database.md).
+becomes the node that owns that address and port.
 
 ## Metrics
 

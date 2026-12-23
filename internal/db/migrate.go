@@ -1,6 +1,7 @@
 // Package db holds ArcFlow's PostgreSQL schema migrations and the sqlc
 // queries generated from queries/. Regenerate with `sqlc generate` in this
-// folder. See docs/spec/database.md.
+// folder. The schema, keys, and containment are described in
+// migrations/00001_init.sql.
 package db
 
 import (

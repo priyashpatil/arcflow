@@ -45,8 +45,7 @@ web app and API clients. Auth and secrets are covered in
   outbound connections.
 - **Topology store** (`internal/topology/store`): upserts nodes by key,
   writing only changes; links connections to edges in one SQL query, one
-  branch per peer form; archives what has gone unseen. See
-  [../spec/database.md](../spec/database.md).
+  branch per peer form; archives what has gone unseen.
 - **View builder** (`internal/view`): builds one topology response: a
   node's children in a lens, expanded to the requested depth, with
   overrides, live status, traffic, and alerts applied; sums edges between
@@ -74,12 +73,20 @@ web app and API clients. Auth and secrets are covered in
   before summing.
 - Discovery alone writes nodes, edges, and placements; an edge's direction is
   what the exporter observed, client to server, and the API cannot change it.
+  A server's inbound series adds an edge only when its client has no exporter.
+- A key is built only from discovered values, so a node or edge seen again
+  after archiving keeps its key and ID; each endpoint has exactly one owner.
+- Row IDs are UUIDv7; enum-like columns are `text` with a `CHECK`; who did
+  something is the token's `sub` as `text`, with no foreign key.
 - Topology writes from every datasource run one at a time, so shared keys
   never deadlock.
 - Users change only presentation fields on nodes and edges (display name,
   icon, and any later ones the override structs add), stored apart from the
   discovered rows; discovery never overwrites them, and no override field can
-  change structure.
+  change structure. An override is keyed by its target's key, so it outlives
+  archiving; a new field is a Go struct change with no migration.
+- A datasource and its secrets are created, replaced, and deleted in one
+  transaction.
 - Topology lives in PostgreSQL and is linked there: one row per key, however
   many exporters or datasources report it. Only live status, traffic rates,
   and alert state stay in memory.
@@ -108,4 +115,5 @@ web app and API clients. Auth and secrets are covered in
   a layout direction, and the client lays them out.
 - Errors are RFC 9457 problem details with a stable `type`.
 - The container needs only the database URL and OIDC settings to start; it
-  runs as non-root and holds no state of its own.
+  runs as non-root and holds no state of its own. Settings it needs before it
+  can read or decrypt the database come from the environment, never from it.
