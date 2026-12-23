@@ -32,7 +32,7 @@ type NodeRow struct {
 	Attributes  map[string]string `json:"attributes"`
 	Endpoints   []string          `json:"endpoints"`
 	FirstSeenAt time.Time         `json:"first_seen_at"`
-	LastSeenAt  time.Time         `json:"last_seen_at"`
+	LastSeenAt  time.Time         `json:"last_seen_at" doc:"When discovery last saw it, advanced at most every 5 minutes"`
 	ArchivedAt  *time.Time        `json:"archived_at"`
 }
 
@@ -62,7 +62,7 @@ type EdgeRow struct {
 	Proto       string     `json:"proto" enum:"tcp,udp,unix"`
 	Port        *int32     `json:"port"`
 	FirstSeenAt time.Time  `json:"first_seen_at"`
-	LastSeenAt  time.Time  `json:"last_seen_at"`
+	LastSeenAt  time.Time  `json:"last_seen_at" doc:"When discovery last saw it, advanced at most every 5 minutes"`
 	ArchivedAt  *time.Time `json:"archived_at"`
 	RateBps     float64    `json:"rate_bps"`
 	Connections int        `json:"connections"`

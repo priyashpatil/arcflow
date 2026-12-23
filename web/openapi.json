@@ -757,6 +757,7 @@
             "type": "string"
           },
           "last_seen_at": {
+            "description": "When discovery last saw it, advanced at most every 5 minutes",
             "format": "date-time",
             "type": "string"
           },
@@ -872,6 +873,7 @@
             "type": "string"
           },
           "last_seen_at": {
+            "description": "When discovery last saw it, advanced at most every 5 minutes",
             "format": "date-time",
             "type": "string"
           },
@@ -968,6 +970,7 @@
             "type": "string"
           },
           "last_seen_at": {
+            "description": "When discovery last saw it, advanced at most every 5 minutes",
             "format": "date-time",
             "type": "string"
           },
@@ -1436,6 +1439,7 @@
             "type": "string"
           },
           "last_seen_at": {
+            "description": "When discovery last saw it, advanced at most every 5 minutes",
             "format": "date-time",
             "type": "string"
           },
@@ -1598,6 +1602,7 @@
             "type": "string"
           },
           "last_seen_at": {
+            "description": "When discovery last saw it, advanced at most every 5 minutes",
             "format": "date-time",
             "type": "string"
           },

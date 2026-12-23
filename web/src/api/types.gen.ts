@@ -204,6 +204,9 @@ export type EdgeDetail = {
     host_pairs: Array<HostPair> | null;
     id: string;
     key: string;
+    /**
+     * When discovery last saw it, advanced at most every 5 minutes
+     */
     last_seen_at: string;
     /**
      * The requested edge first, then each edge in with that exists
@@ -229,6 +232,9 @@ export type EdgeLink = {
     from_node_id: string;
     id: string;
     key: string;
+    /**
+     * When discovery last saw it, advanced at most every 5 minutes
+     */
     last_seen_at: string;
     port: number | null;
     proto: 'tcp' | 'udp' | 'unix';
@@ -249,6 +255,9 @@ export type EdgeRow = {
     from_node_id: string;
     id: string;
     key: string;
+    /**
+     * When discovery last saw it, advanced at most every 5 minutes
+     */
     last_seen_at: string;
     port: number | null;
     proto: 'tcp' | 'udp' | 'unix';
@@ -388,6 +397,9 @@ export type NodeDetail = {
     hosts: Array<NodeRef> | null;
     id: string;
     key: string;
+    /**
+     * When discovery last saw it, advanced at most every 5 minutes
+     */
     last_seen_at: string;
     name: string;
     overrides: NodeOverrides;
@@ -428,6 +440,9 @@ export type NodeRow = {
     first_seen_at: string;
     id: string;
     key: string;
+    /**
+     * When discovery last saw it, advanced at most every 5 minutes
+     */
     last_seen_at: string;
     name: string;
     parent_id: string | null;
