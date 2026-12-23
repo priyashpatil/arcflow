@@ -432,7 +432,9 @@ const unresolvedPeerIPs = `-- name: UnresolvedPeerIPs :many
 SELECT DISTINCT p.network::text AS network, p.peer::text AS peer
 FROM (SELECT unnest($1::text[]) AS network, unnest($2::text[]) AS peer,
              unnest($3::text[]) AS proto, unnest($4::int[]) AS port) p
-WHERE resolve_peer_ip(p.network, p.peer, p.proto, p.port) IS NULL
+LEFT JOIN nodes n ON n.id = resolve_peer_ip(p.network, p.peer, p.proto, p.port)
+WHERE n.id IS NULL
+   OR n.key IN ('device:' || p.network || '/' || p.peer, 'external:' || p.network || '/' || p.peer)
 `
 
 type UnresolvedPeerIPsParams struct {
@@ -447,6 +449,8 @@ type UnresolvedPeerIPsRow struct {
 	Peer    string
 }
 
+// Peer IPs no host or workload explains: unknown, or known only as their own
+// device or external node, which the caller upserts to keep it seen.
 func (q *Queries) UnresolvedPeerIPs(ctx context.Context, arg UnresolvedPeerIPsParams) ([]UnresolvedPeerIPsRow, error) {
 	rows, err := q.db.Query(ctx, unresolvedPeerIPs,
 		arg.Networks,

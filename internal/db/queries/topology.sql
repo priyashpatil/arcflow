@@ -44,10 +44,14 @@ WHERE archived_at IS NULL
   AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone));
 
 -- name: UnresolvedPeerIPs :many
+-- Peer IPs no host or workload explains: unknown, or known only as their own
+-- device or external node, which the caller upserts to keep it seen.
 SELECT DISTINCT p.network::text AS network, p.peer::text AS peer
 FROM (SELECT unnest(sqlc.arg(networks)::text[]) AS network, unnest(sqlc.arg(peers)::text[]) AS peer,
              unnest(sqlc.arg(protos)::text[]) AS proto, unnest(sqlc.arg(ports)::int[]) AS port) p
-WHERE resolve_peer_ip(p.network, p.peer, p.proto, p.port) IS NULL;
+LEFT JOIN nodes n ON n.id = resolve_peer_ip(p.network, p.peer, p.proto, p.port)
+WHERE n.id IS NULL
+   OR n.key IN ('device:' || p.network || '/' || p.peer, 'external:' || p.network || '/' || p.peer);
 
 -- name: ResolveConnections :many
 -- One row per input connection, in input order, with both ends resolved;

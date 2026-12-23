@@ -142,4 +142,15 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	if after != before {
 		t.Errorf("steady poll updated %d node rows", after-before)
 	}
+
+	// A device still talked to stays seen, so it is not archived.
+	later := now.Add(10 * time.Minute)
+	if _, err := s.Apply(ctx, st, later); err != nil {
+		t.Fatal(err)
+	}
+	var seen time.Time
+	pool.QueryRow(ctx, `SELECT last_seen_at FROM nodes WHERE key = 'device:lab/10.0.0.1'`).Scan(&seen)
+	if !seen.Equal(later) {
+		t.Errorf("device last seen %v, want %v", seen, later)
+	}
 }
