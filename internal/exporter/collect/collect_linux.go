@@ -38,13 +38,22 @@ func Sample(procRoot string, c Collectors, errs func(collector string, err error
 	snap := Snapshot{Owners: map[uint32]int{}}
 	seen := map[uint64]bool{}
 	for _, pid := range pids {
-		path := filepath.Join(procRoot, strconv.Itoa(pid), "ns/net")
-		ino, err := nsInode(path)
+		// The inode comes from the open file, so a reused PID cannot pair
+		// one namespace's inode with another's sockets.
+		f, err := os.Open(filepath.Join(procRoot, strconv.Itoa(pid), "ns/net"))
+		if err != nil {
+			continue // the process exited
+		}
+		var st syscall.Stat_t
+		err = syscall.Fstat(int(f.Fd()), &st)
+		ino := st.Ino
 		if err != nil || seen[ino] || (c.OwnNamespaceOnly && ino != ownIno) {
-			continue // the process exited, the namespace is done, or it is out of reach
+			f.Close()
+			continue // the namespace is done, or it is out of reach
 		}
 		seen[ino] = true
-		ns, err := readNamespace(path, ino == ownIno, c, errs)
+		ns, err := readNamespace(f, ino == ownIno, c, errs)
+		f.Close()
 		if err != nil {
 			errs(TCP, fmt.Errorf("namespace %d of pid %d: %w", ino, pid, err))
 			continue
@@ -58,16 +67,11 @@ func Sample(procRoot string, c Collectors, errs func(collector string, err error
 	return snap, nil
 }
 
-// readNamespace reads the namespace at path. Its own namespace is read
+// readNamespace reads the namespace open in f. Its own namespace is read
 // without entering it, which needs no capability.
-func readNamespace(path string, own bool, c Collectors, errs func(string, error)) (Namespace, error) {
+func readNamespace(f *os.File, own bool, c Collectors, errs func(string, error)) (Namespace, error) {
 	nsh := netns.None()
 	if !own {
-		f, err := os.Open(path)
-		if err != nil {
-			return Namespace{}, err
-		}
-		defer f.Close()
 		nsh = netns.NsHandle(f.Fd())
 	}
 	h, err := netlink.NewHandleAt(nsh, unix.NETLINK_ROUTE, unix.NETLINK_INET_DIAG)

@@ -118,7 +118,7 @@ func main() {
 		reg.WriteTo(w)
 	})
 	slog.Info("Serving metrics", "address", *listen, "host", *host, "network", *network, "version", version)
-	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	addrs := []string{*listen}
 	if err := web.ListenAndServe(srv, &web.FlagConfig{WebListenAddresses: &addrs, WebConfigFile: webConfig}, slog.Default()); err != nil {
 		slog.Error("Server stopped", "err", err)

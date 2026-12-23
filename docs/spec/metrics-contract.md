@@ -19,6 +19,7 @@ arcflow_exporter_series                                              gauge
 arcflow_exporter_collect_errors_total{collector}                     counter
 arcflow_exporter_truncated_total{collector}                          counter
 arcflow_exporter_filtered_total{collector}                           counter
+arcflow_exporter_last_sample_timestamp_seconds                       gauge
 
 # host and workloads
 arcflow_host_address{interface, address, scope}                      1
@@ -174,6 +175,8 @@ scaling.
   reads them. Bytes a TCP connection moves after the last sample that saw it
   are not counted, so a connection that opens and closes between samples
   counts nothing.
+- `arcflow_exporter_last_sample_timestamp_seconds` is the Unix time the
+  last sample completed, 0 before the first.
 - Counters never reset while the exporter runs, so several scrapers read the
   same values.
 

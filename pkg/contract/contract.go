@@ -13,6 +13,7 @@ const (
 	ExporterCollectErrors = "arcflow_exporter_collect_errors_total"
 	ExporterTruncated     = "arcflow_exporter_truncated_total"
 	ExporterFiltered      = "arcflow_exporter_filtered_total"
+	ExporterLastSample    = "arcflow_exporter_last_sample_timestamp_seconds"
 
 	HostAddress  = "arcflow_host_address"
 	WorkloadInfo = "arcflow_workload_info"

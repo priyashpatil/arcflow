@@ -119,6 +119,7 @@ type Registry struct {
 	errors        map[string]uint64      // per collector
 	filtered      map[string]uint64      // per collector
 	truncated     map[string]uint64      // per collector
+	sampled       time.Time              // end of the last Update
 }
 
 // New returns an empty registry.
@@ -623,11 +624,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			r.active[k] = now
 		}
 		if now.Sub(r.active[k]) > staleAfter || hiddenConn(k) {
-			delete(r.conns, k)
-			delete(r.bytes, k)
-			delete(r.active, k)
-			delete(r.score, k)
-			delete(r.kept, k)
+			r.forget(k)
 			continue
 		}
 		r.score[k] = (1-scoreWeight)*r.score[k] + scoreWeight*float64(d[0]+d[1]+uint64(n))
@@ -650,8 +647,14 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	maps.DeleteFunc(r.localAddrs, func(_ netip.Addr, n int) bool { return n >= missedSamples })
 	r.addrs, r.listeners, r.unixListeners, r.mappings = hostAddrs, curListeners, curUnixListeners, curMappings
 	// Over the series cap, absent workloads go after missedSamples, not
-	// staleAfter, so the workloads present keep the room.
+	// staleAfter, so the workloads present keep the room; connection keys
+	// with nothing open that the caps did not publish go at once.
 	over := r.opt.MaxSeries > 0 && r.series() > r.opt.MaxSeries
+	for k, n := range r.conns {
+		if over && n == 0 && !r.kept[k] {
+			r.forget(k)
+		}
+	}
 	for k, seen := range r.workloadSeen {
 		if now.Sub(seen) > staleAfter || hidden[k] || over && r.workloadGone[k] >= missedSamples {
 			delete(r.workloads, k)
@@ -664,6 +667,16 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	}
 	r.errors[collectorWorkloads] += uint64(resolveErrs)
 	r.applyCaps()
+	r.sampled = r.now()
+}
+
+// forget drops a connection key's state.
+func (r *Registry) forget(k connKey) {
+	delete(r.conns, k)
+	delete(r.bytes, k)
+	delete(r.active, k)
+	delete(r.score, k)
+	delete(r.kept, k)
 }
 
 // applyCaps picks the published series under MaxSeries: workloads,
@@ -784,7 +797,7 @@ var (
 
 // fixedSeries counts the series WriteTo always writes.
 func (r *Registry) fixedSeries() int {
-	return 2 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs)
+	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs)
 }
 
 // seriesOf counts the series a connection key writes: Unix sockets and UDP
@@ -817,6 +830,11 @@ func (r *Registry) render() *contract.Writer {
 	w.Add(contract.ExporterInfo, contract.Gauge, base(
 		contract.LabelContract, contract.Version, contract.LabelVersion, r.opt.Version,
 		contract.LabelMode, contract.ModeStandard), 1)
+	var sampled float64
+	if !r.sampled.IsZero() {
+		sampled = float64(r.sampled.UnixMilli()) / 1000
+	}
+	w.Add(contract.ExporterLastSample, contract.Gauge, base(), sampled)
 	for _, c := range healthCollectors {
 		w.Add(contract.ExporterCollectErrors, contract.Counter, base(contract.LabelCollector, c), float64(r.errors[c]))
 	}

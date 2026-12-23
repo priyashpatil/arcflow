@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// fakeDocker serves status for every request on a Unix socket and counts
-// the requests.
-func fakeDocker(t *testing.T, status int) (socket string, requests *int) {
+// fakeDocker serves status and body for every request on a Unix socket and
+// counts the requests.
+func fakeDocker(t *testing.T, status int, body string) (socket string, requests *int) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "docker")
 	if err != nil {
@@ -28,6 +28,7 @@ func fakeDocker(t *testing.T, status int) (socket string, requests *int) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		*requests++
 		w.WriteHeader(status)
+		w.Write([]byte(body))
 	}))
 	srv.Listener = l
 	srv.Start()
@@ -51,7 +52,7 @@ func fakeProc(t *testing.T, pid, cgroup, comm string) string {
 var podmanCgroup = "0::/machine.slice/libpod-" + strings.Repeat("ab", 32) + ".scope/container\n"
 
 func TestUnknownContainerFallsBack(t *testing.T) {
-	socket, requests := fakeDocker(t, http.StatusNotFound)
+	socket, requests := fakeDocker(t, http.StatusNotFound, "")
 	r := New("h1", fakeProc(t, "42", podmanCgroup, "postgres"), socket)
 
 	for range 2 {
@@ -70,9 +71,44 @@ func TestUnknownContainerFallsBack(t *testing.T) {
 }
 
 func TestDockerErrorSkips(t *testing.T) {
-	socket, _ := fakeDocker(t, http.StatusInternalServerError)
+	socket, _ := fakeDocker(t, http.StatusInternalServerError, "")
 	r := New("h1", fakeProc(t, "42", podmanCgroup, "postgres"), socket)
 	if w, err := r.Resolve(42); err == nil {
 		t.Fatalf("a failed lookup named the process %+v", w)
+	}
+}
+
+func TestUserCgroupsAreUntrusted(t *testing.T) {
+	user := "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+	for name, cgroup := range map[string]string{
+		"container ID": user + strings.Repeat("ab", 32) + "\n",
+		"unit":         user + "nginx.service\n",
+	} {
+		socket, requests := fakeDocker(t, http.StatusOK, `{"Name":"/victim"}`)
+		r := New("h1", fakeProc(t, "42", cgroup, "evil"), socket)
+		w, err := r.Resolve(42)
+		if err != nil || w.Key != "systemd/h1/user@1000.service" || *requests != 0 {
+			t.Errorf("spoofed %s: got %+v, %v after %d Docker requests, want systemd/h1/user@1000.service and none", name, w, err, *requests)
+		}
+	}
+}
+
+func TestSystemCgroupsAreNamed(t *testing.T) {
+	socket, requests := fakeDocker(t, http.StatusOK, `{"Name":"/web"}`)
+	r := New("h1", fakeProc(t, "42", "0::/system.slice/docker-"+strings.Repeat("ab", 32)+".scope\n", "nginx"), socket)
+	if w, err := r.Resolve(42); err != nil || w.Key != "container/h1/web" || *requests != 1 {
+		t.Errorf("got %+v, %v after %d requests, want container/h1/web", w, err, *requests)
+	}
+	r = New("h1", fakeProc(t, "43", "0::/system.slice/nginx.service\n", "nginx"), "")
+	if w, _ := r.Resolve(43); w.Key != "systemd/h1/nginx.service" {
+		t.Errorf("got %+v, want systemd/h1/nginx.service", w)
+	}
+}
+
+func TestOversizedInspectFails(t *testing.T) {
+	socket, _ := fakeDocker(t, http.StatusOK, `{"Name":"/web","Config":{"Image":"`+strings.Repeat("a", 2<<20)+`"}}`)
+	r := New("h1", fakeProc(t, "42", podmanCgroup, "postgres"), socket)
+	if w, err := r.Resolve(42); err == nil {
+		t.Fatalf("a response over 1 MiB was decoded: %q", w.Key)
 	}
 }

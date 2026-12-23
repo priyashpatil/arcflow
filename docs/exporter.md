@@ -110,6 +110,8 @@ docker logs arcflow-exporter 2>&1 | grep -c 'Missing capabilities'
    LockPersonality=yes
    MemoryDenyWriteExecute=yes
    SystemCallArchitectures=native
+   MemoryMax=256M
+   TasksMax=256
 
    [Install]
    WantedBy=multi-user.target

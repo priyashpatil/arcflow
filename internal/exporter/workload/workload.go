@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -81,13 +82,14 @@ var errNotDocker = errors.New("inspect container: not a Docker container")
 func (r *Resolver) Resolve(pid int) (Workload, error) {
 	dir := filepath.Join(r.procRoot, strconv.Itoa(pid))
 	cgroup, _ := os.ReadFile(filepath.Join(dir, "cgroup"))
+	paths := cgroupPaths(string(cgroup))
 
-	if id := containerID.Find(cgroup); id != nil && r.docker != nil {
-		if w, err := r.container(string(id)); !errors.Is(err, errNotDocker) {
+	if id := containerID.FindString(strings.Join(paths, "\n")); id != "" && r.docker != nil {
+		if w, err := r.container(id); !errors.Is(err, errNotDocker) {
 			return w, err
 		}
 	}
-	if unit := systemdUnit(string(cgroup)); unit != "" {
+	if unit := systemdUnit(paths); unit != "" {
 		return Workload{Key: "systemd/" + r.host + "/" + unit, Kind: contract.KindSystemd, Name: unit}, nil
 	}
 	comm, _ := os.ReadFile(filepath.Join(dir, "comm"))
@@ -159,7 +161,7 @@ func (r *Resolver) inspect(id string) (Workload, error) {
 		State           struct{ StartedAt time.Time }
 		NetworkSettings struct{ Ports ports.Docker }
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&c); err != nil {
 		return Workload{}, fmt.Errorf("decode container: %w", err)
 	}
 
@@ -183,10 +185,28 @@ func (r *Resolver) inspect(id string) (Workload, error) {
 	return w, nil
 }
 
-// systemdUnit returns the service unit in a /proc/<pid>/cgroup file, if any.
-func systemdUnit(cgroup string) string {
+// userService is a user's service manager, whose cgroup subtree systemd
+// delegates to that user.
+var userService = regexp.MustCompile(`/user@[0-9]+\.service(/|$)`)
+
+// cgroupPaths returns the paths in a /proc/<pid>/cgroup file, each cut
+// after its first user@<uid>.service component, below which the user names
+// the cgroups.
+func cgroupPaths(cgroup string) []string {
+	var paths []string
 	for line := range strings.Lines(cgroup) {
 		path := strings.TrimSpace(line[strings.LastIndexByte(line, ':')+1:])
+		if m := userService.FindStringIndex(path); m != nil {
+			path = strings.TrimSuffix(path[:m[1]], "/")
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+// systemdUnit returns the service unit among cgroup paths, if any.
+func systemdUnit(paths []string) string {
+	for _, path := range paths {
 		if unit := filepath.Base(path); strings.HasSuffix(unit, ".service") {
 			return unit
 		}

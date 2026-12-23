@@ -301,6 +301,29 @@ func TestStaleKeysExpire(t *testing.T) {
 	}
 }
 
+func TestChurnStaysBounded(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", MaxSeries: 50})
+	for i := range 1000 {
+		ns := collect.Namespace{Inode: 1, Host: true, Sockets: []collect.Socket{
+			{Cookie: uint64(i + 1), State: collect.StateEstablished, Local: ap("10.0.0.9:40000"), Remote: netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(1000+i)), Inode: 1, BytesSent: 9},
+		}}
+		r.Update(collect.Snapshot{Namespaces: []collect.Namespace{ns}, Owners: map[uint32]int{1: 300}}, resolve)
+	}
+	for name, n := range map[string]int{"conns": len(r.conns), "bytes": len(r.bytes), "active": len(r.active), "score": len(r.score)} {
+		if n > r.opt.MaxSeries {
+			t.Errorf("%s holds %d keys after one-sample connections, want at most %d", name, n, r.opt.MaxSeries)
+		}
+	}
+}
+
+func TestLastSampleTimestamp(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test"})
+	r.now = func() time.Time { return time.Unix(1700000000, 500e6) }
+	expect(t, scrape(r), []string{`arcflow_exporter_last_sample_timestamp_seconds{` + common + `} 0`}, nil)
+	r.Update(collect.Snapshot{}, resolve)
+	expect(t, scrape(r), []string{`arcflow_exporter_last_sample_timestamp_seconds{` + common + `} 1.7000000005e+09`}, nil)
+}
+
 func TestUnixPeers(t *testing.T) {
 	host := collect.Namespace{Inode: 1, Host: true, Unix: []collect.UnixSocket{
 		{Inode: 50, State: collect.StateListen, Name: "/var/run/docker.sock"},
