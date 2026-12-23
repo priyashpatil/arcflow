@@ -103,6 +103,9 @@ type Edge struct {
 	Connections int         `json:"connections"`
 	Status      string      `json:"status" enum:"healthy,stale"`
 	Aggregate   bool        `json:"aggregate"`
+	// Reported says a host that reports its traffic had a sample, for
+	// replay frames; live polls mark such hosts stale instead.
+	Reported bool `json:"-"`
 }
 
 type vnode struct {
@@ -392,6 +395,7 @@ type edgeAgg struct {
 	ports     map[string]bool
 	traffic   live.Traffic
 	aggregate bool
+	reported  bool
 }
 
 func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int) []Edge {
@@ -428,6 +432,7 @@ func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int)
 				port += "/" + strconv.Itoa(e.Port)
 			}
 			a.ports[port] = true
+			a.reported = a.reported || b.reported(p)
 			tr := b.h.Live.Pairs[live.Pair{Edge: e.ID, FromHost: p.From, ToHost: p.To}]
 			a.traffic.RateBps += tr.RateBps
 			a.traffic.Connections += tr.Connections
@@ -445,7 +450,7 @@ func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int)
 		e := Edge{
 			ID: viewID(a.src.id + ">" + a.dst.id), Source: a.src.id, Target: a.dst.id, EdgeIDs: ids,
 			Ports: slices.Sorted(maps.Keys(a.ports)), RateBps: a.traffic.RateBps, Connections: a.traffic.Connections,
-			Status: StatusHealthy, Aggregate: a.aggregate,
+			Status: StatusHealthy, Aggregate: a.aggregate, Reported: a.reported,
 		}
 		if b.status(a.src) == StatusStale || b.status(a.dst) == StatusStale {
 			e.Status = StatusStale
@@ -482,6 +487,20 @@ func (b *builder) name(n *GNode) string {
 		return s
 	}
 	return n.Name
+}
+
+// reported says the host whose exporter counts a host pair's traffic had a
+// sample: the sender's, or the receiver's for a client without an exporter,
+// whose from end is an external or device. A pair of unknown hosts counts.
+func (b *builder) reported(p HostPair) bool {
+	if p.From == uuid.Nil {
+		return true
+	}
+	h := b.g.Nodes[p.From]
+	if h != nil && h.Type != "host" {
+		h = b.g.Nodes[p.To]
+	}
+	return h == nil || b.h.Live.Hosts[h.Key]
 }
 
 // status is a view node's health: a container's is the worst of its own and

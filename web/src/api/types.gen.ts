@@ -307,6 +307,10 @@ export type Frame = {
 
 export type FrameEdge = {
     connections: number;
+    /**
+     * The exporter that counts this link's traffic reported at this moment
+     */
+    has_data: boolean;
     id: string;
     rate_bps: number;
     status: 'healthy' | 'stale';

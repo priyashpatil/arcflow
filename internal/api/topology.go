@@ -73,6 +73,7 @@ type FrameEdge struct {
 	RateBps     float64 `json:"rate_bps"`
 	Connections int     `json:"connections"`
 	Status      string  `json:"status" enum:"healthy,stale"`
+	HasData     bool    `json:"has_data" doc:"The exporter that counts this link's traffic reported at this moment"`
 }
 
 // Heartbeat keeps an event stream open and repeats the last revision sent.
@@ -290,7 +291,7 @@ func (s *Server) registerTopology() {
 					f.Nodes = append(f.Nodes, FrameNode{ID: n.ID, Status: n.Status})
 				}
 				for _, e := range t.Edges {
-					f.Edges = append(f.Edges, FrameEdge{ID: e.ID, RateBps: e.RateBps, Connections: e.Connections, Status: e.Status})
+					f.Edges = append(f.Edges, FrameEdge{ID: e.ID, RateBps: e.RateBps, Connections: e.Connections, Status: e.Status, HasData: e.Reported})
 				}
 				out.Body.Frames = append(out.Body.Frames, f)
 				if i == len(healths)-1 {

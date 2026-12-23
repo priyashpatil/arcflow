@@ -1128,6 +1128,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "has_data": {
+            "description": "The exporter that counts this link's traffic reported at this moment",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -1147,7 +1151,8 @@
           "id",
           "rate_bps",
           "connections",
-          "status"
+          "status",
+          "has_data"
         ],
         "type": "object"
       },

@@ -192,6 +192,35 @@ func TestBuildHostLens(t *testing.T) {
 	}
 }
 
+// A link has data when the host that counts its traffic reported: web-1
+// reported and db-1 did not, so web's links have data and backup's do not.
+func TestEdgeReported(t *testing.T) {
+	g, links := setup(t)
+	s := snapshot(g, links)
+	for _, both := range []bool{false, true} {
+		if both {
+			s.Hosts["host:lab/db-1"] = true
+		}
+		top, err := Build(g, Evaluate(g, s), Request{Lens: LensService, Depth: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		web, backup := find(t, top, "workload:lab/compose/shop/web").ID, find(t, top, "workload:lab/systemd/db-1/backup.service").ID
+		seen := 0
+		for _, e := range top.Edges {
+			if e.Source == web || e.Source == backup {
+				seen++
+				if want := e.Source == web || both; e.Reported != want {
+					t.Errorf("db-1 reported %v: edge from %s reported %v, want %v", both, e.Source, e.Reported, want)
+				}
+			}
+		}
+		if seen < 3 {
+			t.Errorf("found %d edges from web and backup:\n%s", seen, top.Text())
+		}
+	}
+}
+
 // With icons by name off, no node points at a remote icon.
 func TestIconsOff(t *testing.T) {
 	g, links := setup(t)
