@@ -215,6 +215,7 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
         <b>{n.name}</b>
         <small>{n.type}</small>
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
+        {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}
         <ToggleButton data={data} close />
       </div>
     </div>

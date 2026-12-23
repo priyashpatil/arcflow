@@ -151,6 +151,13 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
         : data,
     [data, hideSystem, system],
   );
+  // The system services left out of each open frame.
+  const hiddenIn = useMemo(() => {
+    const out = new Map<string, number>();
+    if (hideSystem)
+      for (const n of data?.nodes ?? []) if (system.has(n.id) && n.parent_id) out.set(n.parent_id, (out.get(n.parent_id) ?? 0) + 1);
+    return out;
+  }, [data, hideSystem, system]);
   const toggleSystem = () => {
     setHideSystem(!hideSystem);
     savePrefs({ ...loadPrefs(), hideSystem: !hideSystem });
@@ -327,6 +334,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 onToggle={toggle}
                 anchor={anchor}
                 silent={silent}
+                hidden={hiddenIn}
               />
             )}
           </ReactFlowProvider>
@@ -497,8 +505,9 @@ function Canvas(props: {
   onToggle: (n: Node) => void;
   anchor: RefObject<Anchor | undefined>;
   silent: Set<string>;
+  hidden: Map<string, number>;
 }) {
-  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, silent } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, silent, hidden } = props;
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(useMemo(() => placeStubs(data.nodes ?? [], data.edges ?? []), [data.nodes, data.edges]));
@@ -700,7 +709,15 @@ function Canvas(props: {
           position: { x: b.x, y: b.y },
           ...size,
           parentId: n.parent_id ?? undefined,
-          data: { node: n, dir: direction, lens, open: expand.includes(n.node_id), onToggle, label: labels.get(n.id) },
+          data: {
+            node: n,
+            dir: direction,
+            lens,
+            open: expand.includes(n.node_id),
+            onToggle,
+            label: labels.get(n.id),
+            hidden: hidden.get(n.id),
+          },
           ariaLabel: n.type === 'stub' ? `${n.name}, outside this view` : `${n.name}, ${n.type}, ${n.status}`,
           draggable: false,
           deletable: false,
@@ -708,7 +725,7 @@ function Canvas(props: {
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
       });
-  }, [gen, nodes, direction, lens, expand, sel, lit, onToggle, labels]);
+  }, [gen, nodes, direction, lens, expand, sel, lit, onToggle, labels, hidden]);
 
   const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
   const flowEdges: MapEdge[] = useMemo(

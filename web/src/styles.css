@@ -755,6 +755,11 @@ label.check small {
   text-transform: uppercase;
   letter-spacing: 0.07em;
 }
+.frame-head small.frame-hidden {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 11px;
+}
 .frame-head .expand {
   margin-left: auto;
 }
