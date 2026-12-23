@@ -13,6 +13,18 @@ services:
     ports:
       - "127.0.0.1:9100:9100"
 
+  # Past data for replay: docker compose -f lab/compose.yaml run --rm backfill
+  # It fills the window up to the scenario network's first live sample.
+  backfill:
+    profiles: [backfill]
+    build:
+      context: ..
+      dockerfile: lab/sim/Dockerfile
+    command: ["-scenario=/scenarios/${SCENARIO:-three-hosts}.yaml", "-backfill=${BACKFILL:-6h}"]
+    volumes:
+      - ./scenarios:/scenarios:ro
+    depends_on: [victoriametrics]
+
   # The real exporter, reading the Docker host's own sockets. The redis pair
   # below gives it live traffic to report.
   exporter:
