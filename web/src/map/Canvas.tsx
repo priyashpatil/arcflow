@@ -202,7 +202,7 @@ function ViewMenu(p: { depth: number; direction: Direction; set: (s: Partial<Map
               <option value={3}>3: one level deeper</option>
             </select>
           </label>
-          <label>
+          <div className="field">
             Flow direction
             <div className="seg" role="group" aria-label="Direction">
               {(['right', 'down', 'left', 'up'] as const).map((d) => {
@@ -214,7 +214,7 @@ function ViewMenu(p: { depth: number; direction: Direction; set: (s: Partial<Map
                 );
               })}
             </div>
-          </label>
+          </div>
         </>
       )}
     </Menu>
@@ -469,6 +469,7 @@ function Canvas(props: {
     <div ref={wrap} className={`canvas ${settling ? 'settling' : ''}`}>
       <ReactFlow
         forceColorMode="dark"
+        proOptions={{ hideAttribution: true }}
         nodes={flowNodes}
         edges={flowEdges}
         nodeTypes={nodeTypes}

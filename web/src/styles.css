@@ -76,6 +76,13 @@ textarea {
   background: var(--bg);
   min-width: 0;
 }
+select {
+  appearance: none;
+  padding-right: 30px;
+  background: var(--bg)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238d939e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat right 10px center;
+}
 input::placeholder,
 textarea::placeholder {
   color: var(--faint);
@@ -282,6 +289,10 @@ button.link {
 .seg button.live.on {
   background: var(--raised);
   color: var(--text);
+}
+.form .seg button {
+  flex: 1;
+  justify-content: center;
 }
 .seg .dot {
   width: 7px;
@@ -942,7 +953,8 @@ button.link {
   display: grid;
   gap: 12px;
 }
-.form label {
+.form label,
+.form .field {
   display: grid;
   gap: 5px;
   font-weight: 500;
