@@ -29,5 +29,14 @@
     "@types/react-dom": "^19.3.0",
     "typescript": "^6.0.3",
     "vite": "^8.4.5"
+  },
+  "overrides": {
+    "@hey-api/shared": {
+      "cross-spawn": "^7.1.2",
+      "semver": "^7.8.6"
+    },
+    "@hey-api/json-schema-ref-parser": {
+      "js-yaml": "^4.3.3"
+    }
   }
 }
