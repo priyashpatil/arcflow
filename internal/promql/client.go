@@ -29,7 +29,13 @@ type Config struct {
 	TLSClientKeyPEM  string
 	TLSSkipVerify    bool
 	Timeout          time.Duration // per query; default 30 s
+	// Selector holds label matchers, such as job="arcflow-exporter", that
+	// every query for ArcFlow's own metrics adds; empty matches all.
+	Selector string
 }
+
+// maxResponse is the largest response body read; a larger one fails.
+const maxResponse = 32 << 20
 
 // Client runs queries against one datasource.
 type Client struct {
@@ -82,8 +88,15 @@ func New(cfg Config) (*Client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = tc
-	return &Client{cfg: cfg, base: base, http: &http.Client{Transport: tr, Timeout: cfg.Timeout}}, nil
+	// Redirects are refused, so credentials and headers never follow a
+	// datasource to another scheme, host, or port.
+	hc := &http.Client{Transport: tr, Timeout: cfg.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{cfg: cfg, base: base, http: hc}, nil
 }
+
+// Selector returns the label matchers queries for ArcFlow's metrics add.
+func (c *Client) Selector() string { return c.cfg.Selector }
 
 // Query runs an instant query at t.
 func (c *Client) Query(ctx context.Context, expr string, t time.Time) ([]Sample, error) {
@@ -167,9 +180,15 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, data an
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("datasource redirected (%s) to %q; set its URL to the final address", resp.Status, resp.Header.Get("Location"))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return err
+	}
+	if len(body) > maxResponse {
+		return fmt.Errorf("datasource response larger than %d MiB", maxResponse>>20)
 	}
 	var env struct {
 		Status    string          `json:"status"`
