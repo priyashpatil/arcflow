@@ -318,6 +318,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               alert={selAlert}
               nodes={data.nodes ?? []}
               canEdit={canEdit && !replay}
+              live={!replay}
               lens={lens}
               onOpen={open}
               onClose={() => setSel(null)}

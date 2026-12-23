@@ -198,8 +198,11 @@ export function fmtClock(s: string, opts: { seconds?: boolean; date?: boolean } 
   });
 }
 
-export function Sparkline({ points }: { points?: SparkPoint[] | null }) {
-  const pts = points ?? [];
+// Sparkline charts whole steps; now, the live rate, extends the line to the
+// present so its end matches the figure shown beside it.
+export function Sparkline({ points, now }: { points?: SparkPoint[] | null; now?: number }) {
+  const pts = [...(points ?? [])];
+  if (pts.length && now != null) pts.push({ t: new Date().toISOString(), v: now });
   if (pts.length < 2) return <Empty>No traffic history</Empty>;
   const max = Math.max(...pts.map((p) => p.v), 1);
   const w = 300;

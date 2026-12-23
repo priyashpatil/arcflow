@@ -34,6 +34,7 @@ type Props = {
   alert?: Alert;
   nodes: Node[];
   canEdit: boolean;
+  live: boolean; // false while replaying
   lens: Lens;
   onOpen: (n: Node) => void;
   onClose: () => void;
@@ -359,7 +360,7 @@ const linkAmount = (l: { proto: string; rate_bps: number; connections: number })
 // EdgePanel shows a map link, which may combine several stored edges: the
 // totals and chart cover all of them; Discovered and Presentation the one
 // picked.
-function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
+function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
   const ids = edge.edge_ids ?? [];
   const [pick, setPick] = useState(0);
   const id = ids[Math.min(pick, ids.length - 1)];
@@ -398,7 +399,7 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
             {nameOf(edge.source)} <ArrowRight size={16} /> {nameOf(edge.target)}
           </h2>
           <div className="sub">
-            {edge.aggregate ? `${ids.length} links combined` : 'link'} <Status value={edge.status} />
+            {edge.aggregate && ids.length > 1 ? `${ids.length} links combined` : 'link'} <Status value={edge.status} />
           </div>
         </div>
       </header>
@@ -414,7 +415,7 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
         <>
           {!unix && (
             <Section title="Traffic, last hour">
-              <Sparkline points={d.sparkline.rate_bps} />
+              <Sparkline points={d.sparkline.rate_bps} now={live && !partial ? rate : undefined} />
               {partial && <p className="muted">The chart and lists cover 101 of the {ids.length} links.</p>}
             </Section>
           )}
