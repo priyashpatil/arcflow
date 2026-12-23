@@ -59,7 +59,7 @@ function SettingsPage() {
         <dl className="rows">
           <div>
             <dt>Name</dt>
-            <dd>{me.name}</dd>
+            <dd>{auth.user?.profile.name ?? auth.user?.profile.preferred_username ?? me.name}</dd>
           </div>
           <div>
             <dt>Subject</dt>

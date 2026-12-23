@@ -105,6 +105,7 @@ services:
       ARCFLOW_DATABASE_URL: postgres://arcflow:arcflow@arcflow-db:5432/arcflow?sslmode=disable
       ARCFLOW_CONFIG_FILE: /lab/arcflow.env # OIDC settings, written by zitadel-bootstrap
       ARCFLOW_SECRETS_KEY: 6c61622d6f6e6c792d6b65792d6e6f742d666f722d70726f64756374696f6e21
+      ARCFLOW_OIDC_SCOPES: openid,profile,email,offline_access # a refresh token, for silent renew
       ARCFLOW_LISTEN: :8000
       ARCFLOW_STRUCTURE_INTERVAL: 30s
     volumes:
@@ -153,6 +154,7 @@ services:
       ZITADEL_DATABASE_POSTGRES_DSN: postgresql://zitadel:zitadel@zitadel-db:5432/zitadel?sslmode=disable
       ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "false" # the built-in login; no login container
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
+      ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_MFAINITSKIPLIFETIME: 0s # no second-factor setup prompt
       ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: lab-bootstrap
       ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: lab-bootstrap
       ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"

@@ -50,7 +50,7 @@ CLIENT=$(api POST /zitadel.application.v2.ApplicationService/CreateApplication "
     \"grantTypes\":[\"OIDC_GRANT_TYPE_AUTHORIZATION_CODE\",\"OIDC_GRANT_TYPE_REFRESH_TOKEN\"],
     \"applicationType\":\"OIDC_APP_TYPE_USER_AGENT\",\"authMethodType\":\"OIDC_AUTH_METHOD_TYPE_NONE\",
     \"version\":\"OIDC_VERSION_1_0\",\"developmentMode\":true,\"accessTokenType\":\"OIDC_TOKEN_TYPE_JWT\",
-    \"accessTokenRoleAssertion\":true,\"idTokenRoleAssertion\":true}}" | jq -r .oidcConfiguration.clientId)
+    \"accessTokenRoleAssertion\":true,\"idTokenRoleAssertion\":true,\"idTokenUserinfoAssertion\":true}}" | jq -r .oidcConfiguration.clientId)
 
 grant() { # grant USER_ID ROLE
   api POST /zitadel.authorization.v2.AuthorizationService/CreateAuthorization \
