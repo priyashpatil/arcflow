@@ -43,6 +43,12 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
     const params = new URLSearchParams({ lens: q.lens, depth: String(q.depth) });
     if (q.parent) params.set('parent', q.parent);
     if (q.expand?.length) params.set('expand', q.expand.join(','));
+    // An open node or link panel refetches when the map changes, so its
+    // traffic is from the same poll as the map.
+    const refreshDetails = () =>
+      qc.invalidateQueries({
+        predicate: (query) => ['getNode', 'getEdge'].includes((query.queryKey[0] as { _id?: string })._id ?? ''),
+      });
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const alive = () => {
       clearTimeout(watchdog);
@@ -75,6 +81,7 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
         if (event === 'snapshot') {
           qc.setQueryData<Topology>(key, JSON.parse(data));
           setError(undefined);
+          refreshDetails();
         } else if (event === 'patch') {
           const p: Patch = JSON.parse(data);
           const cur = qc.getQueryData<Topology>(key);
@@ -90,16 +97,8 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
             nodes: upsert(cur.nodes, p.nodes),
             edges: upsert(cur.edges, p.edges),
           });
-          const changed = (p.nodes.upsert ?? []).map((n) => n.node_id);
-          if (changed.length || p.nodes.remove?.length) {
-            qc.invalidateQueries({ queryKey: [{ _id: 'listNodes' }] });
-            qc.invalidateQueries({
-              predicate: (query) => {
-                const k = query.queryKey[0] as { _id?: string; path?: { id?: string } };
-                return k._id === 'getNode' && changed.includes(k.path?.id ?? '');
-              },
-            });
-          }
+          if (p.nodes.upsert?.length || p.nodes.remove?.length) qc.invalidateQueries({ queryKey: [{ _id: 'listNodes' }] });
+          refreshDetails();
         }
       },
     });

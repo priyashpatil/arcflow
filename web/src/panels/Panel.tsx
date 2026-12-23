@@ -141,7 +141,7 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
 }
 
 function NodePanel({ node, nodes, canEdit, lens, onOpen }: Props & { node: Node }) {
-  const detail = useQuery(getNodeOptions({ path: { id: node.node_id } }));
+  const detail = useQuery({ ...getNodeOptions({ path: { id: node.node_id } }), refetchOnMount: 'always' });
   const d = detail.data;
   const [alert, setAlert] = useState<Alert>();
   const name = (id: string) => nodes.find((n) => n.node_id === id)?.name ?? (id === node.node_id ? node.name : 'elsewhere');
@@ -359,12 +359,13 @@ function EdgePanel({ edge, nodes, canEdit }: Props & { edge: Edge }) {
   const detail = useQuery({
     ...getEdgeOptions({ path: { id: id ?? '' }, ...(rest.length ? { query: { with: rest } } : {}) }),
     enabled: !!id,
+    refetchOnMount: 'always',
   });
   const d = detail.data;
   const nameOf = (vid: string) => nodes.find((n) => n.id === vid)?.name ?? vid;
   const unix = isUnix(edge);
-  const rate = partial ? edge.rate_bps : (d?.total_rate_bps ?? edge.rate_bps);
-  const conns = partial ? edge.connections : (d?.total_connections ?? edge.connections);
+  // The totals are the map's, from the same poll as the link's label.
+  const [rate, conns] = [edge.rate_bps, edge.connections];
   const links = d?.links ?? [];
   const linkOf = new Map(links.map((l) => [l.id, l]));
   // Links between the same two hosts make one row, summed.

@@ -178,7 +178,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
 
   const alerts = data?.alerts ?? [];
   const selNode = sel?.kind === 'node' ? data?.nodes?.find((n) => n.id === sel.id) : undefined;
-  const selEdge = sel?.kind === 'edge' ? data?.edges?.find((e) => e.id === sel.id) : undefined;
+  // A poll can drop a link for a moment, such as while its hosts are
+  // re-resolved; its panel then stays with the last values it had.
+  const lastEdge = useRef<Edge>(undefined);
+  const found = sel?.kind === 'edge' ? data?.edges?.find((e) => e.id === sel.id) : undefined;
+  if (found) lastEdge.current = found;
+  const selEdge = found ?? (sel?.kind === 'edge' && lastEdge.current?.id === sel.id ? lastEdge.current : undefined);
   const selAlert = sel?.kind === 'alert' ? alerts.find((a) => a.id === sel.id) : undefined;
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
