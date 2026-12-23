@@ -165,6 +165,10 @@ type OpenBao struct {
 	refresh func(context.Context) (string, error) // a new token once OpenBao refuses one; nil for a fixed token
 	mu      sync.Mutex
 	token   string
+
+	renewMu  sync.Mutex // one refresh at a time
+	renewed  time.Time  // when the last refresh started
+	minRenew time.Duration
 }
 
 // Auth is how the provider gets its token, in this order: Token as given;
@@ -181,7 +185,7 @@ type Auth struct {
 // NewOpenBao returns a Transit provider; mount defaults to "transit".
 func NewOpenBao(addr string, auth Auth, mount, key string) (*OpenBao, error) {
 	o := &OpenBao{Addr: strings.TrimRight(addr, "/"), Mount: mount, Key: key, token: auth.Token,
-		HTTP: &http.Client{Timeout: 10 * time.Second}}
+		HTTP: &http.Client{Timeout: 10 * time.Second}, minRenew: 10 * time.Second}
 	if addr == "" || key == "" {
 		return nil, errors.New("openbao needs an address and a transit key name")
 	}
@@ -197,13 +201,8 @@ func NewOpenBao(addr string, auth Auth, mount, key string) (*OpenBao, error) {
 	default:
 		return nil, errors.New("openbao needs a token, a token file, or an AppRole role ID and secret ID")
 	}
-	if o.refresh != nil {
-		t, err := o.refresh(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		o.token = t
-	}
+	// The first token is fetched on first use, so the server starts while
+	// OpenBao does.
 	if o.Mount == "" {
 		o.Mount = "transit"
 	}
@@ -290,20 +289,22 @@ func (o *OpenBao) Rewrap(ctx context.Context, wrapped []byte, keyName string, ve
 // one can be had, from the token file or an AppRole login, it retries once
 // with that.
 func (o *OpenBao) call(ctx context.Context, op string, body map[string]string, data any) error {
-	status, raw, err := o.post(ctx, op, body)
+	used := o.currentToken()
+	if used == "" && o.refresh != nil {
+		t, err := o.renew(ctx, used)
+		if err != nil {
+			return err
+		}
+		used = t
+	}
+	status, raw, err := o.post(ctx, op, body, used)
 	if status == http.StatusForbidden && o.refresh != nil {
-		t, rerr := o.refresh(ctx)
+		t, rerr := o.renew(ctx, used)
 		if rerr != nil {
 			return rerr
 		}
-		o.mu.Lock()
-		changed := t != "" && t != o.token
-		if changed {
-			o.token = t
-		}
-		o.mu.Unlock()
-		if changed {
-			status, raw, err = o.post(ctx, op, body)
+		if t != used {
+			status, raw, err = o.post(ctx, op, body, t)
 		}
 	}
 	if err != nil {
@@ -319,13 +320,36 @@ func (o *OpenBao) call(ctx context.Context, op string, body map[string]string, d
 	return json.Unmarshal(env.Data, data)
 }
 
-func (o *OpenBao) post(ctx context.Context, op string, body map[string]string) (int, []byte, error) {
+// renew replaces the token OpenBao refused, one refresh at a time: a caller
+// that waited finds it already replaced, and a refusal soon after a refresh,
+// such as a policy denial, keeps the token rather than logging in again.
+func (o *OpenBao) renew(ctx context.Context, used string) (string, error) {
+	o.renewMu.Lock()
+	defer o.renewMu.Unlock()
+	if cur := o.currentToken(); cur != used {
+		return cur, nil
+	}
+	if !o.renewed.IsZero() && time.Since(o.renewed) < o.minRenew {
+		return used, nil
+	}
+	o.renewed = time.Now()
+	t, err := o.refresh(ctx)
+	if err != nil {
+		return "", err
+	}
+	o.mu.Lock()
+	o.token = t
+	o.mu.Unlock()
+	return t, nil
+}
+
+func (o *OpenBao) post(ctx context.Context, op string, body map[string]string, token string) (int, []byte, error) {
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/"+o.Mount+"/"+op+"/"+o.Key, bytes.NewReader(b))
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("X-Vault-Token", o.currentToken())
+	req.Header.Set("X-Vault-Token", token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := o.HTTP.Do(req)
 	if err != nil {
