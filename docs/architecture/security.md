@@ -39,7 +39,8 @@ a role, and encrypts the credentials it keeps for datasources.
   name first (Zitadel's names hold dots and colons), else as a dot path. Its
   value becomes a set of strings: a list's items, an object's keys, or one
   string, each without a leading `/`. A role map turns values into roles,
-  and the highest wins.
+  and the highest wins; without one, values named viewer, editor, or admin
+  are those roles.
 - **SPA sign-in** (`web/src/auth`): `oidc-client-ts` with
   `react-oidc-context`, authorization code with PKCE as a public client;
   reads the issuer and client ID from the unauthenticated `/config` route.

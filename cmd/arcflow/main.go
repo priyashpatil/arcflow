@@ -179,6 +179,9 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if structureEvery < 10*time.Second || archiveAfter < 2*structureEvery {
+		return errors.New("ARCFLOW_STRUCTURE_INTERVAL must be at least 10s and ARCFLOW_ARCHIVE_AFTER at least twice it")
+	}
 	retention, err := duration("ARCFLOW_RETENTION", 90*24*time.Hour)
 	if err != nil {
 		return err
