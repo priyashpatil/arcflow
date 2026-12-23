@@ -542,10 +542,13 @@ function Canvas(props: {
     return { ...g, boxes, routes };
   };
 
-  // On a new generation: fit when the view or direction changed, and hide
-  // links while cards slide to their new places.
+  // On a new generation: fit when the view or direction changed, and again
+  // on each new layout of that view until the user pans, zooms or opens
+  // something, since the view's first layout can come from partial data;
+  // and hide links while cards slide to their new places.
   const prev = useRef<Gen>(undefined);
   const fitted = useRef('');
+  const refit = useRef(false);
   const [settling, setSettling] = useState(false);
   useEffect(() => {
     if (!gen) return;
@@ -557,10 +560,12 @@ function Canvas(props: {
     const toggled = anchor.current;
     const landed = !toggled || gen.frames.has(toggled.id) === toggled.open || Date.now() > toggled.until;
     if (landed) anchor.current = undefined;
+    if (toggled) refit.current = false;
     if (fitted.current !== view) {
       fitted.current = view;
+      refit.current = true;
       fit(gen);
-    }
+    } else if (refit.current) fit(gen);
     if (!old) return;
     setSettling(true);
     const t = setTimeout(() => setSettling(false), 340);
@@ -738,6 +743,9 @@ function Canvas(props: {
         onNodeDoubleClick={(_, n) => canExpand(n.data.node) && onToggle(n.data.node)}
         onEdgeClick={(_, e) => setSel({ kind: 'edge', id: e.id })}
         onPaneClick={() => setSel(null)}
+        onMoveStart={(ev) => {
+          if (ev) refit.current = false;
+        }}
       >
         <Background gap={22} size={1.2} color="#2a2c31" />
         <MiniMap
@@ -746,8 +754,12 @@ function Canvas(props: {
           height={minimap.height}
           pannable
           zoomable
-          onClick={(_, p) => flow.setCenter(p.x, p.y, { zoom: flow.getZoom(), duration: 320 })}
+          onClick={(_, p) => {
+            refit.current = false;
+            flow.setCenter(p.x, p.y, { zoom: flow.getZoom(), duration: 320 });
+          }}
           onNodeClick={(_, n) => {
+            refit.current = false;
             const b = gen && absolute(gen, n.id);
             if (b) flow.setCenter(b.x + b.width / 2, b.y + b.height / 2, { zoom: flow.getZoom(), duration: 320 });
           }}
@@ -756,7 +768,13 @@ function Canvas(props: {
           nodeStrokeColor={(n) => (n.type === 'frame' ? '#44474f' : 'transparent')}
           nodeStrokeWidth={2}
         />
-        <Controls showInteractive={false} showFitView={false} position="bottom-right">
+        <Controls
+          showInteractive={false}
+          showFitView={false}
+          position="bottom-right"
+          onZoomIn={() => (refit.current = false)}
+          onZoomOut={() => (refit.current = false)}
+        >
           <ControlButton onClick={() => gen && fit(gen)} title="Fit view" aria-label="Fit view">
             <Maximize />
           </ControlButton>
