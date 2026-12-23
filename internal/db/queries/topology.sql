@@ -115,20 +115,22 @@ WHERE e.key = i.key
 SELECT id, key FROM edges WHERE key = ANY(sqlc.arg(keys)::text[]);
 
 -- name: UpsertEdgeHosts :exec
+-- interfaces holds each row's interfaces joined by commas.
 WITH input AS (
-    SELECT t.edge_id, t.from_host_id, NULLIF(t.to_host_id, '')::uuid AS to_host_id
+    SELECT t.edge_id, t.from_host_id, NULLIF(t.to_host_id, '')::uuid AS to_host_id,
+           COALESCE(string_to_array(NULLIF(t.interfaces, ''), ','), '{}') AS interfaces
     FROM (SELECT unnest(sqlc.arg(edge_ids)::uuid[]) AS edge_id, unnest(sqlc.arg(from_host_ids)::uuid[]) AS from_host_id,
-                 unnest(sqlc.arg(to_host_ids)::text[]) AS to_host_id) t
+                 unnest(sqlc.arg(to_host_ids)::text[]) AS to_host_id, unnest(sqlc.arg(interfaces)::text[]) AS interfaces) t
 ), inserted AS (
-    INSERT INTO edge_hosts (edge_id, from_host_id, to_host_id, first_seen_at, last_seen_at)
-    SELECT edge_id, from_host_id, to_host_id, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz FROM input
+    INSERT INTO edge_hosts (edge_id, from_host_id, to_host_id, first_seen_at, last_seen_at, interfaces)
+    SELECT edge_id, from_host_id, to_host_id, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, interfaces FROM input
     ON CONFLICT DO NOTHING
 )
-UPDATE edge_hosts eh SET last_seen_at = sqlc.arg(now)::timestamptz
+UPDATE edge_hosts eh SET last_seen_at = sqlc.arg(now)::timestamptz, interfaces = i.interfaces
 FROM input i
 WHERE eh.edge_id = i.edge_id AND eh.from_host_id = i.from_host_id
   AND eh.to_host_id IS NOT DISTINCT FROM i.to_host_id
-  AND eh.last_seen_at < sqlc.arg(now)::timestamptz - interval '5 minutes';
+  AND (eh.last_seen_at < sqlc.arg(now)::timestamptz - interval '5 minutes' OR eh.interfaces <> i.interfaces);
 
 -- name: UpsertPlacements :exec
 WITH input AS (
@@ -188,5 +190,5 @@ SELECT workload_id, host_id FROM placements
 WHERE first_seen_at <= sqlc.arg(at)::timestamptz AND last_seen_at >= sqlc.arg(at)::timestamptz - interval '10 minutes';
 
 -- name: EdgeHostsAt :many
-SELECT edge_id, from_host_id, to_host_id FROM edge_hosts
+SELECT edge_id, from_host_id, to_host_id, interfaces FROM edge_hosts
 WHERE first_seen_at <= sqlc.arg(at)::timestamptz AND last_seen_at >= sqlc.arg(at)::timestamptz - interval '10 minutes';

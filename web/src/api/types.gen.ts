@@ -193,6 +193,10 @@ export type Edge = {
     source: string;
     status: 'healthy' | 'stale';
     target: string;
+    /**
+     * Interfaces of the destination hosts' addresses its connections reach, such as wg0
+     */
+    via: Array<string> | null;
 };
 
 export type EdgeDetail = {
@@ -339,6 +343,10 @@ export type HostPair = {
     from_host: NodeRef;
     rate_bps: number;
     to_host: NodeRef;
+    /**
+     * Interfaces of the destination host's addresses reached, such as wg0
+     */
+    via: Array<string> | null;
 };
 
 export type Layout = {

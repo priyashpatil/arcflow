@@ -37,7 +37,10 @@ type GEdge struct {
 }
 
 // HostPair is one current edge_hosts row.
-type HostPair struct{ From, To uuid.UUID }
+type HostPair struct {
+	From, To uuid.UUID
+	Via      []string // interfaces of the To host's addresses reached
+}
 
 // Graph is the stored topology at one moment, read once and shared by every
 // view built from it.
@@ -141,7 +144,7 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		if g.EdgeByID[p.EdgeID] == nil {
 			continue
 		}
-		hp := HostPair{From: p.FromHostID}
+		hp := HostPair{From: p.FromHostID, Via: p.Interfaces}
 		if p.ToHostID.Valid {
 			hp.To = p.ToHostID.UUID
 		}

@@ -27,7 +27,8 @@ type Structure struct {
 // Host is one exporter.
 type Host struct {
 	Network, Name, Instance string
-	Addrs                   []string // network-scope addresses
+	Addrs                   []string          // network-scope addresses
+	Ifaces                  map[string]string // interface by address
 	Attrs                   map[string]string
 }
 
@@ -41,6 +42,9 @@ type Workload struct {
 type Conn struct {
 	Network, Host, Workload, Proto, Direction, Peer, PeerHost string
 	Port                                                      int
+	// Via is the interface of the host address an outbound IP peer is,
+	// such as wg0, when one host in the poll has that address.
+	Via string
 }
 
 // Target is one `up` target.
@@ -150,12 +154,26 @@ func Decode(res map[string][]promql.Sample) Structure {
 		if h := hosts[hostID{l[contract.LabelNetwork], l[contract.LabelHost]}]; h != nil {
 			if a, err := netip.ParseAddr(l[contract.LabelAddress]); err == nil && !a.IsLoopback() {
 				h.Addrs = append(h.Addrs, a.Unmap().String())
+				if h.Ifaces == nil {
+					h.Ifaces = map[string]string{}
+				}
+				h.Ifaces[a.Unmap().String()] = l[contract.LabelInterface]
 			}
 		}
 	}
+	// ifaceOf is the interface of each address exactly one host has; ""
+	// for one that several share, such as a default bridge.
+	ifaceOf := map[string]string{}
 	for _, h := range hosts {
 		slices.Sort(h.Addrs)
 		h.Addrs = slices.Compact(h.Addrs)
+		for _, a := range h.Addrs {
+			if _, shared := ifaceOf[a]; shared {
+				ifaceOf[a] = ""
+			} else {
+				ifaceOf[a] = h.Ifaces[a]
+			}
+		}
 	}
 
 	type wlID struct{ network, host, key string }
@@ -223,6 +241,9 @@ func Decode(res map[string][]promql.Sample) Structure {
 			continue
 		}
 		c.Port = port
+		if c.Direction == contract.DirectionOutbound && PeerForm(c.Peer) == PeerIP {
+			c.Via = ifaceOf[c.Peer]
+		}
 		if c.Direction == contract.DirectionInbound {
 			if PeerForm(c.Peer) == PeerWorkload || exporterAddrs[c.Network+"/"+c.Peer] {
 				continue

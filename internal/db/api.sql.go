@@ -125,7 +125,7 @@ func (q *Queries) DeleteSecret(ctx context.Context, id uuid.UUID) error {
 }
 
 const edgeHostsOfEdge = `-- name: EdgeHostsOfEdge :many
-SELECT edge_id, from_host_id, to_host_id, first_seen_at, last_seen_at FROM edge_hosts WHERE edge_id = $1
+SELECT edge_id, from_host_id, to_host_id, first_seen_at, last_seen_at, interfaces FROM edge_hosts WHERE edge_id = $1
 `
 
 func (q *Queries) EdgeHostsOfEdge(ctx context.Context, edgeID uuid.UUID) ([]EdgeHost, error) {
@@ -143,6 +143,7 @@ func (q *Queries) EdgeHostsOfEdge(ctx context.Context, edgeID uuid.UUID) ([]Edge
 			&i.ToHostID,
 			&i.FirstSeenAt,
 			&i.LastSeenAt,
+			&i.Interfaces,
 		); err != nil {
 			return nil, err
 		}

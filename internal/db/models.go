@@ -67,6 +67,7 @@ type EdgeHost struct {
 	ToHostID    uuid.NullUUID
 	FirstSeenAt time.Time
 	LastSeenAt  time.Time
+	Interfaces  []string
 }
 
 type Node struct {

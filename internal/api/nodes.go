@@ -121,6 +121,7 @@ type HostPair struct {
 	EdgeID      uuid.UUID `json:"edge_id" doc:"The link it carries"`
 	FromHost    NodeRef   `json:"from_host"`
 	ToHost      *NodeRef  `json:"to_host"`
+	Via         []string  `json:"via" doc:"Interfaces of the destination host's addresses reached, such as wg0"`
 	RateBps     float64   `json:"rate_bps"`
 	Connections int       `json:"connections"`
 }
@@ -351,7 +352,7 @@ func (s *Server) registerNodes() {
 					return nil, internal(err)
 				}
 				for _, p := range pairs {
-					hp := HostPair{EdgeID: e.ID}
+					hp := HostPair{EdgeID: e.ID, Via: append([]string{}, p.Interfaces...)}
 					hp.FromHost, _ = s.ref(ctx, p.FromHostID)
 					to := uuid.Nil
 					if p.ToHostID.Valid {

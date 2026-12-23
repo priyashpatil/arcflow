@@ -701,6 +701,16 @@
           },
           "target": {
             "type": "string"
+          },
+          "via": {
+            "description": "Interfaces of the destination hosts' addresses its connections reach, such as wg0",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -710,6 +720,7 @@
           "edge_ids",
           "name",
           "ports",
+          "via",
           "rate_bps",
           "connections",
           "status",
@@ -1190,12 +1201,23 @@
           },
           "to_host": {
             "$ref": "#/components/schemas/NodeRef"
+          },
+          "via": {
+            "description": "Interfaces of the destination host's addresses reached, such as wg0",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
           "edge_id",
           "from_host",
           "to_host",
+          "via",
           "rate_bps",
           "connections"
         ],

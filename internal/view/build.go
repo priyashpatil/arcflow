@@ -113,6 +113,7 @@ type Edge struct {
 	EdgeIDs     []uuid.UUID `json:"edge_ids"`
 	Name        *string     `json:"name"`
 	Ports       []string    `json:"ports"`
+	Via         []string    `json:"via" doc:"Interfaces of the destination hosts' addresses its connections reach, such as wg0"`
 	RateBps     float64     `json:"rate_bps"`
 	Connections int         `json:"connections"`
 	Status      string      `json:"status" enum:"healthy,stale"`
@@ -485,6 +486,7 @@ type edgeAgg struct {
 	src, dst  *vnode
 	ids       map[uuid.UUID]bool
 	ports     map[string]bool
+	via       map[string]bool
 	traffic   live.Traffic
 	aggregate bool
 	reported  bool
@@ -515,7 +517,7 @@ func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int)
 			k := [2]string{src.id, dst.id}
 			a := aggs[k]
 			if a == nil {
-				a = &edgeAgg{src: src, dst: dst, ids: map[uuid.UUID]bool{}, ports: map[string]bool{}}
+				a = &edgeAgg{src: src, dst: dst, ids: map[uuid.UUID]bool{}, ports: map[string]bool{}, via: map[string]bool{}}
 				aggs[k] = a
 			}
 			a.ids[e.ID] = true
@@ -524,6 +526,9 @@ func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int)
 				port += "/" + strconv.Itoa(e.Port)
 			}
 			a.ports[port] = true
+			for _, v := range p.Via {
+				a.via[v] = true
+			}
 			a.reported = a.reported || b.reported(p)
 			tr := b.h.Live.Pairs[live.Pair{Edge: e.ID, FromHost: p.From, ToHost: p.To}]
 			a.traffic.RateBps += tr.RateBps
@@ -541,7 +546,7 @@ func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int)
 		ids := slices.SortedFunc(maps.Keys(a.ids), func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
 		e := Edge{
 			ID: viewID(a.src.id + ">" + a.dst.id), Source: a.src.id, Target: a.dst.id, EdgeIDs: ids,
-			Ports: slices.Sorted(maps.Keys(a.ports)), RateBps: a.traffic.RateBps, Connections: a.traffic.Connections,
+			Ports: slices.Sorted(maps.Keys(a.ports)), Via: append([]string{}, slices.Sorted(maps.Keys(a.via))...), RateBps: a.traffic.RateBps, Connections: a.traffic.Connections,
 			Status: StatusHealthy, Aggregate: a.aggregate, Reported: a.reported,
 		}
 		if b.status(a.src) == StatusStale || b.status(a.dst) == StatusStale {

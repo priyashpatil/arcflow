@@ -2,6 +2,7 @@ package topology
 
 import (
 	"context"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -93,5 +94,46 @@ func TestPollOverTheCapFails(t *testing.T) {
 	f.res[contract.WorkloadInfo] = wl
 	if _, err := Poll(context.Background(), f, time.Now()); err == nil || !strings.Contains(err.Error(), "workloads") {
 		t.Fatalf("over the workload cap: %v", err)
+	}
+}
+
+// An outbound connection to a host's address carries that address's
+// interface, unless several hosts share the address.
+func TestConnViaInterface(t *testing.T) {
+	s := func(l ...string) promql.Sample {
+		m := map[string]string{}
+		for i := 0; i+1 < len(l); i += 2 {
+			m[l[i]] = l[i+1]
+		}
+		return promql.Sample{Labels: m, Value: 1}
+	}
+	info := func(h string) promql.Sample {
+		return s(contract.LabelNetwork, "n", contract.LabelHost, h, contract.LabelContract, contract.Version, "instance", h+":9810")
+	}
+	addr := func(h, a, iface string) promql.Sample {
+		return s(contract.LabelNetwork, "n", contract.LabelHost, h, contract.LabelAddress, a, contract.LabelInterface, iface)
+	}
+	conn := func(peer string) promql.Sample {
+		return s(contract.LabelNetwork, "n", contract.LabelHost, "a", contract.LabelWorkload, "w", contract.LabelProto, "tcp",
+			contract.LabelDirection, contract.DirectionOutbound, contract.LabelPeer, peer, contract.LabelPort, "443")
+	}
+	f := &fake{res: map[string][]promql.Sample{
+		contract.ExporterInfo: {info("a"), info("b")},
+		contract.HostAddress: {addr("a", "10.0.0.1", "eth0"), addr("b", "10.0.0.2", "eth0"), addr("b", "100.64.0.2", "wg0"),
+			addr("a", "172.17.0.1", "docker0"), addr("b", "172.17.0.1", "docker0")},
+		contract.WorkloadInfo:                    {s(contract.LabelNetwork, "n", contract.LabelHost, "a", contract.LabelWorkload, "w")},
+		"max by (network, host, workload, proto": {conn("100.64.0.2"), conn("10.0.0.2"), conn("172.17.0.1"), conn("8.8.8.8")},
+	}}
+	st, err := Poll(context.Background(), f, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range st.Conns {
+		got[c.Peer] = c.Via
+	}
+	want := map[string]string{"100.64.0.2": "wg0", "10.0.0.2": "eth0", "172.17.0.1": "", "8.8.8.8": ""}
+	if !maps.Equal(got, want) {
+		t.Errorf("via = %v, want %v", got, want)
 	}
 }

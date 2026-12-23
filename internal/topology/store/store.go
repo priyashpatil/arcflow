@@ -412,22 +412,29 @@ func link(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *ipr
 	}
 
 	eh := db.UpsertEdgeHostsParams{Now: now}
-	seen := map[[3]uuid.UUID]bool{}
+	vias := map[[3]uuid.UUID]map[string]bool{}
+	var order [][3]uuid.UUID
 	for i := range links {
 		l := &links[i]
 		l.EdgeID = idOf[linkKeys[i]]
 		sk := [3]uuid.UUID{l.EdgeID, l.FromHost, l.ToHost}
-		if seen[sk] {
-			continue
+		if vias[sk] == nil {
+			vias[sk] = map[string]bool{}
+			order = append(order, sk)
 		}
-		seen[sk] = true
+		if l.Conn.Via != "" && l.ToHost != uuid.Nil {
+			vias[sk][l.Conn.Via] = true
+		}
+	}
+	for _, sk := range order {
 		to := ""
-		if l.ToHost != uuid.Nil {
-			to = l.ToHost.String()
+		if sk[2] != uuid.Nil {
+			to = sk[2].String()
 		}
-		eh.EdgeIds = append(eh.EdgeIds, l.EdgeID)
-		eh.FromHostIds = append(eh.FromHostIds, l.FromHost)
+		eh.EdgeIds = append(eh.EdgeIds, sk[0])
+		eh.FromHostIds = append(eh.FromHostIds, sk[1])
 		eh.ToHostIds = append(eh.ToHostIds, to)
+		eh.Interfaces = append(eh.Interfaces, strings.Join(slices.Sorted(maps.Keys(vias[sk])), ","))
 	}
 	if len(eh.EdgeIds) > 0 {
 		if err := q.UpsertEdgeHosts(ctx, eh); err != nil {

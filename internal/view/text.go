@@ -42,7 +42,11 @@ func (t *Topology) Text() string {
 			}
 			fmt.Fprintf(&sb, "%s%s (%s)\n", pad, n.Name, detail)
 			for _, e := range out[n.ID] {
-				fmt.Fprintf(&sb, "%s  -> %s  %s  %s\n", pad, byID[e.Target].Name, strings.Join(e.Ports, ","), rate(e.RateBps))
+				via := ""
+				if len(e.Via) > 0 {
+					via = "  via " + strings.Join(e.Via, ",")
+				}
+				fmt.Fprintf(&sb, "%s  -> %s  %s%s  %s\n", pad, byID[e.Target].Name, strings.Join(e.Ports, ","), via, rate(e.RateBps))
 			}
 			walk(n.ID, depth+1)
 		}

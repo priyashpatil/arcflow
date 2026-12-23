@@ -58,7 +58,7 @@ func structure() topology.Structure {
 		},
 		Conns: []topology.Conn{
 			// web -> db by IP; web -> local cache by workload key.
-			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 5432},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 5432, Via: "eth0"},
 			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "outbound", Peer: "compose/shop/cache", PeerHost: "web-1", Port: 6379},
 			// Internet -> web, seen only from the server side.
 			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "inbound", Peer: "public", Port: 80},
@@ -109,6 +109,13 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	}
 	if got := edgeKeys(); !slices.Equal(got, want) {
 		t.Errorf("edges:\n got  %q\n want %q", got, want)
+	}
+
+	var via []string
+	pool.QueryRow(ctx, `SELECT eh.interfaces FROM edge_hosts eh JOIN edges e ON e.id = eh.edge_id
+		WHERE e.key = 'edge:workload:lab/compose/shop/web|workload:lab/compose/shop/db|tcp/5432'`).Scan(&via)
+	if !slices.Equal(via, []string{"eth0"}) {
+		t.Errorf("link interfaces %q, want eth0", via)
 	}
 
 	var parent string

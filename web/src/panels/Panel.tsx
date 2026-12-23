@@ -500,12 +500,13 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
   const links = d?.links ?? [];
   const linkOf = new Map(links.map((l) => [l.id, l]));
   // Links between the same two hosts make one row, summed.
-  const pairs: { key: string; from: string; to: string; edges: string[]; rate: number; conns: number; unix: boolean }[] = [];
+  const pairs: { key: string; from: string; to: string; edges: string[]; via: Set<string>; rate: number; conns: number; unix: boolean }[] = [];
   for (const h of d?.host_pairs ?? []) {
     const key = `${h.from_host.node_id}>${h.to_host?.node_id ?? ''}`;
     let p = pairs.find((x) => x.key === key);
-    if (!p) pairs.push((p = { key, from: h.from_host.name, to: h.to_host?.name ?? 'unknown', edges: [], rate: 0, conns: 0, unix: true }));
+    if (!p) pairs.push((p = { key, from: h.from_host.name, to: h.to_host?.name ?? 'unknown', edges: [], via: new Set(), rate: 0, conns: 0, unix: true }));
     p.edges.push(h.edge_id);
+    for (const v of h.via ?? []) p.via.add(v);
     p.rate += h.rate_bps;
     p.conns += h.connections;
     p.unix &&= (linkOf.get(h.edge_id)?.proto ?? d!.proto) === 'unix';
@@ -525,6 +526,7 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
       <Rows
         rows={[
           ['Ports', (edge.ports ?? []).join(', ') || '-'],
+          ...(edge.via?.length ? [['Via', edge.via.join(', ')] as [string, ReactNode]] : []),
           ...(unix ? [] : [['Traffic', fmtRate(rate)] as [string, ReactNode]]),
           ['Connections', unix ? conns : connCount(conns, rate)],
         ]}
@@ -603,6 +605,7 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
                         {p.edges.length > 1
                           ? `${plural(p.edges.length, 'link')} · `
                           : links.length > 1 && l && `${l.proto}${l.port != null ? `/${l.port}` : ''} · `}
+                        {p.via.size > 0 && `via ${[...p.via].sort().join(', ')} · `}
                         {linkAmount({ proto: p.unix ? 'unix' : 'tcp', rate_bps: p.rate, connections: p.conns })}
                       </small>
                     </li>

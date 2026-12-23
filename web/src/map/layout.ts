@@ -113,9 +113,17 @@ export function portChips(e: Edge) {
   return ports.length > 2 ? [...ports.slice(0, 2), `+${ports.length - 2}`] : ports;
 }
 
+// overlay matches VPN and overlay interface names. A link reaching an
+// address on one says "via wg0" on the map; the panel lists every interface.
+const overlay = /^(wg|tun|tap|tailscale|nb|wt\d|zt|vxlan|flannel|cilium|cali|weave|ipsec|ppp|gre|nebula)/;
+
+export function viaChips(e: Edge) {
+  return (e.via ?? []).filter((v) => overlay.test(v)).map((v) => `via ${v}`);
+}
+
 // edgeLabel is the label's text; it also sizes ELK's label box.
 export function edgeLabel(e: Edge) {
-  return [e.name, ...portChips(e)].filter(Boolean).join(' ');
+  return [e.name, ...portChips(e), ...viaChips(e)].filter(Boolean).join(' ');
 }
 
 // layout places a view's nodes and routes its links with ELK in a worker.
