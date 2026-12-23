@@ -1,4 +1,4 @@
-import ELK, { type ElkNode } from 'elkjs/lib/elk-api';
+import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api';
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
 import type { Edge, Node } from '../api';
 import { midTrim } from '../components/ui';
@@ -12,6 +12,13 @@ export type Route = { points: XY[]; label?: XY };
 export type Layout = { boxes: Map<string, Box>; routes: Map<string, Route> };
 
 const elkDirection = { right: 'RIGHT', down: 'DOWN', left: 'LEFT', up: 'UP' } as const;
+// The sides a link enters and leaves a frame by, along the flow.
+const sides = {
+  right: ['WEST', 'EAST'],
+  down: ['NORTH', 'SOUTH'],
+  left: ['EAST', 'WEST'],
+  up: ['SOUTH', 'NORTH'],
+} as const;
 
 // A stub is as wide as its label, up to stubChars characters.
 const stubChars = 34;
@@ -102,76 +109,220 @@ export function edgeLabel(e: Edge) {
 }
 
 // layout places a view's nodes and routes its links with ELK in a worker.
-// Nodes go in key order so the same view always lands in the same place,
-// and stay in that order within their layer, so an expand or collapse
-// doesn't reshuffle the siblings around it. Node positions are relative to the parent frame, as React Flow expects;
-// link routes are absolute.
-export async function layout(nodes: Node[], edges: Edge[], frames: Set<string>, direction: Direction): Promise<Layout> {
+// Each frame's contents are laid out on their own, then its parent's level
+// with the frame as one box of that size, so opening or closing a frame only
+// resizes it. A link that crosses a frame's border is split at a port on
+// that border, each piece laid out in the level it runs through, and the
+// pieces joined into one route. Nodes go in key order and keep it within
+// their layer, so the same view always lands in the same place. was holds
+// the last layout's boxes and parents: a level whose cards all sat there
+// before keeps their layers, their order and their place across the flow,
+// and a card that grew or shrank pushes the cards after it in its layer
+// aside; a level with new cards is laid out afresh. Node positions are
+// relative to the parent frame, as React Flow expects; link routes are
+// absolute.
+export async function layout(
+  nodes: Node[],
+  edges: Edge[],
+  frames: Set<string>,
+  direction: Direction,
+  was?: { boxes: Map<string, Box>; parents: Map<string, string | null> },
+): Promise<Layout> {
+  const level = {
+    'elk.algorithm': 'layered',
+    'elk.direction': elkDirection[direction],
+    'elk.layered.considerModelOrder.strategy': 'PREFER_NODES',
+    'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
+    'elk.layered.spacing.nodeNodeBetweenLayers': '64',
+    'elk.layered.spacing.edgeNodeBetweenLayers': '24',
+    'elk.spacing.nodeNode': '28',
+    'elk.spacing.edgeNode': '20',
+    'elk.spacing.edgeEdge': '14',
+    'elk.spacing.edgeLabel': '4',
+    'elk.spacing.componentComponent': '48',
+    'elk.edgeRouting': 'ORTHOGONAL',
+    'elk.edgeLabels.placement': 'CENTER',
+  };
   const sorted = [...nodes].sort((a, b) => a.key.localeCompare(b.key));
   const elkNodes = new Map<string, ElkNode>();
   for (const n of sorted) {
     elkNodes.set(n.id, {
       id: n.id,
       ...nodeSize(n, frames.has(n.id)),
-      layoutOptions: frames.has(n.id) ? { 'elk.padding': '[top=56,left=24,bottom=24,right=24]' } : undefined,
+      layoutOptions: frames.has(n.id)
+        ? {
+            ...level,
+            'elk.padding': '[top=56,left=24,bottom=24,right=24]',
+            'elk.portConstraints': 'FIXED_SIDE',
+            // Each layer starts at the frame's head, not centred below it.
+            'elk.layered.nodePlacement.bk.fixedAlignment': 'LEFTUP',
+          }
+        : undefined,
       children: [],
+      ports: [],
+      edges: [],
     });
   }
   const root: ElkNode = {
     id: '__root',
-    layoutOptions: {
-      'elk.algorithm': 'layered',
-      'elk.direction': elkDirection[direction],
-      'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
-      'elk.json.edgeCoords': 'ROOT',
-      'elk.layered.considerModelOrder.strategy': 'PREFER_NODES',
-      'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '64',
-      'elk.layered.spacing.edgeNodeBetweenLayers': '24',
-      'elk.spacing.nodeNode': '28',
-      'elk.spacing.edgeNode': '20',
-      'elk.spacing.edgeEdge': '14',
-      'elk.spacing.edgeLabel': '4',
-      'elk.spacing.componentComponent': '48',
-      'elk.layered.compaction.connectedComponents': 'true',
-      'elk.aspectRatio': '1.6',
-      'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.edgeLabels.placement': 'CENTER',
-    },
+    layoutOptions: { ...level, 'elk.layered.compaction.connectedComponents': 'true', 'elk.aspectRatio': '1.6' },
     children: [],
-    // Sorted, so a patched view lays out like a fresh snapshot.
-    edges: [...edges].sort((a, b) => a.id.localeCompare(b.id)).map((e) => ({
-      id: e.id,
-      sources: [e.source],
-      targets: [e.target],
-      // Room for "ports  rate" (or "N connections") so labels never sit on cards.
-      labels: [
-        { id: `${e.id}:l`, text: edgeLabel(e), width: (edgeLabel(e).length + (isUnix(e) ? 15 : 9)) * 6.4 + 20, height: 22 },
-      ],
-    })),
+    edges: [],
   };
-  for (const n of sorted) {
-    const parent = (n.parent_id && elkNodes.get(n.parent_id)) || root;
-    parent.children!.push(elkNodes.get(n.id)!);
-  }
-  const out = await elk.layout(root);
-  const boxes = new Map<string, Box>();
-  const walk = (n: ElkNode) => {
-    for (const c of n.children ?? []) {
-      boxes.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, width: c.width ?? 0, height: c.height ?? 0 });
-      walk(c);
+  const parent = new Map(sorted.map((n) => [n.id, n.parent_id && elkNodes.has(n.parent_id) ? n.parent_id : null]));
+  for (const n of sorted) (elkNodes.get(parent.get(n.id)!) ?? root).children!.push(elkNodes.get(n.id)!);
+
+  // chain lists a node and the frames around it, innermost first.
+  const chain = (id: string) => {
+    const out: string[] = [];
+    for (let p: string | null = id; p; p = parent.get(p) ?? null) out.push(p);
+    return out;
+  };
+  // Sorted, so a patched view lays out like a fresh snapshot.
+  const pieces = new Map<string, string[]>();
+  for (const e of [...edges].sort((a, b) => a.id.localeCompare(b.id))) {
+    const up = chain(e.source);
+    const down = chain(e.target);
+    // top is the innermost frame holding both ends, or null for the root.
+    const top = up.find((id) => down.includes(id)) ?? null;
+    const climb = top ? up.slice(0, up.indexOf(top)) : up;
+    const descend = top ? down.slice(0, down.indexOf(top)) : down;
+    // A link enters a frame on the side facing the flow and leaves on the
+    // far side, so the level around the frame sees the same flow whether it
+    // is open or closed.
+    const port = (frame: string, out: boolean) => {
+      const id = `${e.id}@${frame}`;
+      const side = sides[direction][out ? 1 : 0];
+      elkNodes.get(frame)!.ports!.push({ id, width: 1, height: 1, layoutOptions: { 'elk.port.side': side } });
+      return id;
+    };
+    const ids: string[] = [];
+    const piece = (inside: string | null, from: string, to: string, label = false) => {
+      const id = `${e.id}#${ids.length}`;
+      ids.push(id);
+      const text = edgeLabel(e);
+      (inside ? elkNodes.get(inside)! : root).edges!.push({
+        id,
+        sources: [from],
+        targets: [to],
+        // Room for "ports  rate" (or "N connections") so labels never sit on cards.
+        labels: label ? [{ id: `${e.id}:l`, text, width: (text.length + (isUnix(e) ? 15 : 9)) * 6.4 + 20, height: 22 }] : [],
+      });
+    };
+    // Out of the source's frames, across the level holding both ends, and
+    // into the target's frames; an end that is itself the top frame joins
+    // through a port on its own border.
+    let from = climb[0] ?? port(top!, false);
+    for (const f of climb.slice(1)) {
+      const p = port(f, true);
+      piece(f, from, p);
+      from = p;
     }
+    const entries = descend.slice(1).map((f) => port(f, false));
+    piece(top, from, entries.at(-1) ?? descend[0] ?? port(top!, true), true);
+    for (let i = descend.length - 1; i >= 1; i--) piece(descend[i], entries[i - 1], i === 1 ? descend[0] : entries[i - 2]);
+    pieces.set(e.id, ids);
+  }
+
+  // Along the flow and across it.
+  const [flow, across] = direction === 'right' || direction === 'left' ? (['x', 'y'] as const) : (['y', 'x'] as const);
+  const span = { x: 'width', y: 'height' } as const;
+  // seed places a level's cards for ELK's interactive strategies: layers as
+  // they were, and each card where it was across the flow, moved by the
+  // growth of the cards before it in its layer.
+  const seed = (kids: ElkNode[]) => {
+    const old = (k: ElkNode) => was!.boxes.get(k.id)!;
+    const layer = new Map<string, number>();
+    let n = -1;
+    let end = -Infinity;
+    for (const k of [...kids].sort((a, b) => old(a)[flow] - old(b)[flow])) {
+      if (old(k)[flow] >= end) n++;
+      end = Math.max(end, old(k)[flow] + old(k)[span[flow]]);
+      layer.set(k.id, n);
+    }
+    const at = new Map(kids.map((k) => [k.id, old(k)[across]]));
+    for (const k of kids) {
+      const grew = k[span[across]]! - old(k)[span[across]];
+      if (grew)
+        for (const o of kids)
+          if (layer.get(o.id) === layer.get(k.id) && old(o)[across] >= old(k)[across] + old(k)[span[across]])
+            at.set(o.id, at.get(o.id)! + grew);
+    }
+    return kids
+      .map((k) => ({ k, layer: layer.get(k.id)!, at: at.get(k.id)! }))
+      .sort((a, b) => a.layer - b.layer || a.at - b.at)
+      .map(({ k, layer, at }) => ({ ...k, [flow]: layer * 1e5, [across]: at }));
   };
-  walk(out);
-  const routes = new Map<string, Route>();
-  for (const e of out.edges ?? []) {
-    const s = e.sections?.[0];
-    if (!s) continue;
-    const l = e.labels?.[0];
-    routes.set(e.id, {
-      points: [s.startPoint, ...(s.bendPoints ?? []), s.endPoint],
-      label: l?.x != null ? { x: l.x + (l.width ?? 0) / 2, y: (l.y ?? 0) + (l.height ?? 0) / 2 } : undefined,
+
+  // Each level is laid out after the frames in it, so their sizes and
+  // border ports are known; positions and routes are relative to the level.
+  const boxes = new Map<string, Box>();
+  const laid = new Map<string, { at: string; edge: ElkExtendedEdge }>();
+  const run = async (g: ElkNode): Promise<void> => {
+    const kids = g.children!;
+    await Promise.all(kids.filter((k) => frames.has(k.id)).map(run));
+    const id = g === root ? null : g.id;
+    const seeded = was && kids.length > 0 && kids.every((k) => was.boxes.has(k.id) && (was.parents.get(k.id) ?? null) === id);
+    const flat = (k: ElkNode): ElkNode => ({
+      id: k.id,
+      width: k.width,
+      height: k.height,
+      ports: k.ports,
+      layoutOptions: frames.has(k.id) ? { 'elk.portConstraints': 'FIXED_POS' } : undefined,
     });
+    const graph: ElkNode = {
+      id: g.id,
+      ports: g.ports,
+      layoutOptions: seeded
+        ? {
+            ...g.layoutOptions,
+            'elk.separateConnectedComponents': 'false',
+            'elk.layered.cycleBreaking.strategy': 'INTERACTIVE',
+            'elk.layered.layering.strategy': 'INTERACTIVE',
+            'elk.layered.crossingMinimization.strategy': 'INTERACTIVE',
+            'elk.layered.nodePlacement.strategy': 'INTERACTIVE',
+          }
+        : g.layoutOptions,
+      children: seeded ? seed(kids).map((k) => ({ ...flat(k), x: k.x, y: k.y })) : kids.map(flat),
+      edges: g.edges,
+    };
+    // ELK takes ports on a graph only when it isn't the top one.
+    const wrap: ElkNode = { id: '__wrap', layoutOptions: { 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' }, children: [graph] };
+    const out = (await elk.layout(wrap)).children![0];
+    Object.assign(g, { width: out.width, height: out.height, ports: out.ports });
+    for (const c of out.children ?? []) boxes.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, width: c.width ?? 0, height: c.height ?? 0 });
+    for (const e of out.edges ?? []) laid.set(e.id, { at: g.id, edge: e });
+  };
+  await run(root);
+
+  // A level's origin on the canvas.
+  const origin = (id: string): XY => {
+    const b = boxes.get(id);
+    if (!b) return { x: 0, y: 0 };
+    const o = origin(parent.get(id) ?? '');
+    return { x: o.x + b.x, y: o.y + b.y };
+  };
+  const routes = new Map<string, Route>();
+  for (const [id, ids] of pieces) {
+    const points: XY[] = [];
+    let label: XY | undefined;
+    for (const pid of ids) {
+      const { at, edge: e } = laid.get(pid) ?? {};
+      const s = e?.sections?.[0];
+      if (!s) {
+        points.length = 0;
+        break;
+      }
+      const o = origin(at!);
+      for (const p of [s.startPoint, ...(s.bendPoints ?? []), s.endPoint]) {
+        const last = points.at(-1);
+        const q = { x: o.x + p.x, y: o.y + p.y };
+        if (!last || Math.abs(last.x - q.x) + Math.abs(last.y - q.y) > 2) points.push(q);
+      }
+      const l = e!.labels?.[0];
+      if (l?.x != null) label = { x: o.x + l.x + (l.width ?? 0) / 2, y: o.y + (l.y ?? 0) + (l.height ?? 0) / 2 };
+    }
+    if (points.length) routes.set(id, { points, label });
   }
   return { boxes, routes };
 }

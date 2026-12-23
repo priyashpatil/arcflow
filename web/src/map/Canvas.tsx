@@ -489,11 +489,28 @@ function Canvas(props: {
     [direction, nodes, edges, frames],
   );
   const [gen, setGen] = useState<Gen>();
+  // The layouts of this view by shape, so closing what was opened puts
+  // every card back where it was.
+  const seen = useRef({ view: '', gens: new Map<string, Gen>() });
   useEffect(() => {
     let live = true;
+    const view = `${scope}|${direction}`;
+    if (seen.current.view !== view) seen.current = { view, gens: new Map() };
+    const cached = seen.current.gens.get(shape);
+    if (cached) {
+      setGen(place(cached));
+      return;
+    }
     const parents = new Map(nodes.map((n) => [n.id, n.parent_id ?? null]));
-    layout(nodes, edges, frames, direction).then(
-      (l) => live && setGen(place({ ...l, shape, scope, frames, parents })),
+    // The last layout of this view seeds this one, so cards keep their places.
+    const was = gen?.scope === scope && fitted.current === view ? gen : undefined;
+    layout(nodes, edges, frames, direction, was).then(
+      (l) => {
+        if (!live) return;
+        const g = { ...l, shape, scope, frames, parents };
+        seen.current.gens.set(shape, g);
+        setGen(place(g));
+      },
       (err) => console.error('layout failed', err),
     );
     return () => {
@@ -502,16 +519,20 @@ function Canvas(props: {
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
   // place moves a new layout of the same view by the map's shift, and after
-  // an expand or collapse changes the shift so the toggled node keeps its
-  // place. The camera stays put; only cards move, pushed aside by new
-  // contents.
+  // an expand or collapse changes the shift so most top-level cards keep
+  // their place: the median move is none. The camera stays put; only the
+  // toggled card and the cards its new size pushes aside move.
   const shift = useRef({ x: 0, y: 0 });
   const place = (g: Gen): Gen => {
     if (fitted.current !== `${g.scope}|${direction}`) shift.current = { x: 0, y: 0 };
     else if (anchor.current && prev.current) {
-      const a = absolute(prev.current, anchor.current.id);
-      const b = absolute(g, anchor.current.id);
-      if (a && b) shift.current = { x: a.x - b.x, y: a.y - b.y };
+      const was = prev.current;
+      const moves = [...g.boxes].flatMap(([id, b]) => {
+        const a = !g.parents.get(id) && !was.parents.get(id) && was.boxes.get(id);
+        return a ? [{ x: a.x - b.x, y: a.y - b.y }] : [];
+      });
+      const median = (xs: number[]) => xs.sort((p, q) => p - q)[Math.floor(xs.length / 2)];
+      if (moves.length) shift.current = { x: median(moves.map((m) => m.x)), y: median(moves.map((m) => m.y)) };
     }
     const { x: dx, y: dy } = shift.current;
     if (!dx && !dy) return g;

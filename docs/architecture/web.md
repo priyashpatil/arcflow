@@ -36,7 +36,7 @@ Go server embeds the built files and serves them.
   lens, depth, opening nodes in place, and selection dimming; maps
   `/topology` responses to React Flow nodes and edges by their view IDs.
 - **Layout** (`web/src/map/layout`): `elkjs` in a web worker computes
-  positions for each view, nested frames included.
+  positions for each view, one frame's level at a time.
 - **Panels** (`web/src/panels`): node and link details with sparklines, and
   the override editor, whose form follows the override schema in OpenAPI.
 - **Forms and tables** (`web/src/components`): TanStack Form and Table for
@@ -53,9 +53,10 @@ Go server embeds the built files and serves them.
 - The only edits are override fields on nodes and edges; the app never moves,
   adds, or redirects nodes or links, and holds no state of its own beyond
   view preferences.
-- Positions are never stored: layout is recomputed from the view, with nodes
-  fed to ELK in key order so the same topology always lands in the same
-  place and a new node does not reshuffle the rest.
+- Positions are never stored: a view is laid out with nodes fed to ELK in
+  key order, so the same topology lands in the same place; opening or
+  closing a node lays out from the map on screen, so other cards keep their
+  order and are only pushed aside.
 - Layout direction comes from the view; a user's own direction switch and
   view depth are view preferences kept in the browser and the URL, so links
   reproduce the same view.
