@@ -27,7 +27,9 @@ sql:
           - db_type: inet
             nullable: true
             go_type:
-              type: "*string"
+              import: net/netip
+              type: Addr
+              pointer: true
           - db_type: text
             nullable: true
             go_type:

@@ -8,6 +8,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
@@ -337,7 +338,7 @@ type InsertAuditEventParams struct {
 	TargetType *string
 	TargetID   *string
 	Details    json.RawMessage
-	Ip         *string
+	Ip         *netip.Addr
 }
 
 func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error {
@@ -633,7 +634,7 @@ LIMIT $7
 type ListNodesParams struct {
 	AfterKey string
 	Type     string
-	ParentID uuid.UUID
+	ParentID uuid.NullUUID
 	Match    string
 	Key      string
 	Archived bool

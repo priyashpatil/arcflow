@@ -1,0 +1,485 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/priyashpatil/arcflow/internal/auth"
+	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/live"
+	"github.com/priyashpatil/arcflow/internal/poll"
+	"github.com/priyashpatil/arcflow/pkg/contract"
+)
+
+// NodeRow is a discovered node as stored.
+type NodeRow struct {
+	ID          uuid.UUID         `json:"id"`
+	Key         string            `json:"key"`
+	Type        string            `json:"type" enum:"network,group,host,workload,device,external"`
+	ParentID    *uuid.UUID        `json:"parent_id"`
+	Name        string            `json:"name"`
+	Attributes  map[string]string `json:"attributes"`
+	Endpoints   []string          `json:"endpoints"`
+	FirstSeenAt time.Time         `json:"first_seen_at"`
+	LastSeenAt  time.Time         `json:"last_seen_at"`
+	ArchivedAt  *time.Time        `json:"archived_at"`
+}
+
+func nodeRow(n db.Node) NodeRow {
+	r := NodeRow{ID: n.ID, Key: n.Key, Type: n.Type, Name: n.Name, Endpoints: n.Endpoints,
+		FirstSeenAt: n.FirstSeenAt, LastSeenAt: n.LastSeenAt, ArchivedAt: n.ArchivedAt, Attributes: map[string]string{}}
+	if n.ParentID.Valid {
+		r.ParentID = &n.ParentID.UUID
+	}
+	_ = json.Unmarshal(n.Attributes, &r.Attributes)
+	return r
+}
+
+// NodeRef names another node.
+type NodeRef struct {
+	NodeID uuid.UUID `json:"node_id"`
+	Key    string    `json:"key"`
+	Name   string    `json:"name"`
+}
+
+// EdgeRow is a discovered edge with its live traffic.
+type EdgeRow struct {
+	ID          uuid.UUID  `json:"id"`
+	Key         string     `json:"key"`
+	FromNodeID  uuid.UUID  `json:"from_node_id"`
+	ToNodeID    uuid.UUID  `json:"to_node_id"`
+	Proto       string     `json:"proto" enum:"tcp,udp,unix"`
+	Port        *int32     `json:"port"`
+	FirstSeenAt time.Time  `json:"first_seen_at"`
+	LastSeenAt  time.Time  `json:"last_seen_at"`
+	ArchivedAt  *time.Time `json:"archived_at"`
+	RateBps     float64    `json:"rate_bps"`
+	Connections int        `json:"connections"`
+}
+
+func edgeRow(e db.Edge, h live.Snapshot) EdgeRow {
+	r := EdgeRow{ID: e.ID, Key: e.Key, FromNodeID: e.FromNodeID, ToNodeID: e.ToNodeID, Proto: e.Proto, Port: e.Port,
+		FirstSeenAt: e.FirstSeenAt, LastSeenAt: e.LastSeenAt, ArchivedAt: e.ArchivedAt}
+	for p, tr := range h.Pairs {
+		if p.Edge == e.ID {
+			r.RateBps += tr.RateBps
+			r.Connections += tr.Connections
+		}
+	}
+	return r
+}
+
+// NodeOverrides are the presentation fields a user may lay over a node.
+type NodeOverrides struct {
+	DisplayName     *string `json:"display_name,omitempty" nullable:"true" minLength:"1" maxLength:"200"`
+	Icon            *string `json:"icon,omitempty" nullable:"true" maxLength:"2048" pattern:"^([a-z0-9][a-z0-9-]*|https://\\S+)$" doc:"A dashboard-icons name or an https URL"`
+	LayoutDirection *string `json:"layout_direction,omitempty" nullable:"true" enum:"right,down,left,up" doc:"Network and group nodes only"`
+}
+
+// EdgeOverrides are the presentation fields a user may lay over an edge.
+type EdgeOverrides struct {
+	DisplayName *string `json:"display_name,omitempty" nullable:"true" minLength:"1" maxLength:"200"`
+}
+
+// SparkPoint is one sparkline value.
+type SparkPoint struct {
+	T time.Time `json:"t"`
+	V float64   `json:"v"`
+}
+
+// Sparkline is traffic over the requested range.
+type Sparkline struct {
+	StepSeconds int          `json:"step_seconds"`
+	RateBps     []SparkPoint `json:"rate_bps"`
+}
+
+// NodeDetail is a node with everything known about it.
+type NodeDetail struct {
+	NodeRow
+	Overrides NodeOverrides `json:"overrides"`
+	Status    string        `json:"status" enum:"healthy,degraded,down,stale"`
+	Alerts    []live.Alert  `json:"alerts"`
+	Hosts     []NodeRef     `json:"hosts" doc:"Hosts a workload runs on"`
+	Workloads []NodeRef     `json:"workloads" doc:"Workloads placed on a host"`
+	Edges     []EdgeRow     `json:"edges"`
+	Sparkline Sparkline     `json:"sparkline"`
+}
+
+// HostPair is one pair of hosts an edge is carried between.
+type HostPair struct {
+	FromHost    NodeRef  `json:"from_host"`
+	ToHost      *NodeRef `json:"to_host"`
+	RateBps     float64  `json:"rate_bps"`
+	Connections int      `json:"connections"`
+}
+
+// EdgeDetail is an edge with everything known about it.
+type EdgeDetail struct {
+	EdgeRow
+	Overrides EdgeOverrides `json:"overrides"`
+	From      NodeRef       `json:"from"`
+	To        NodeRef       `json:"to"`
+	Status    string        `json:"status" enum:"healthy,stale"`
+	HostPairs []HostPair    `json:"host_pairs"`
+	Sparkline Sparkline     `json:"sparkline"`
+}
+
+type nodesInput struct {
+	PageQuery
+	Type           string    `query:"type" enum:"network,group,host,workload,device,external"`
+	Parent         string    `query:"parent" format:"uuid"`
+	Match          string    `query:"match" maxLength:"200" doc:"Substring of the name or key"`
+	Key            string    `query:"key"`
+	FirstSeenAfter time.Time `query:"first_seen_after" doc:"New nodes, oldest first; combines only with type"`
+	Archived       bool      `query:"archived"`
+}
+
+type detailInput struct {
+	ID    string `path:"id" format:"uuid"`
+	Range string `query:"range" default:"1h" doc:"Sparkline range, a duration such as 1h or 30m, at most 7 days"`
+}
+
+type nodeOverridesInput struct {
+	ID      string `path:"id" format:"uuid"`
+	RawBody []byte
+	Body    NodeOverrides `contentType:"application/merge-patch+json"`
+}
+
+type edgeOverridesInput struct {
+	ID      string `path:"id" format:"uuid"`
+	RawBody []byte
+	Body    EdgeOverrides `contentType:"application/merge-patch+json"`
+}
+
+type nodeCursor struct {
+	Key string    `json:"k,omitempty"`
+	At  time.Time `json:"t,omitzero"`
+	ID  uuid.UUID `json:"i,omitzero"`
+}
+
+func notFound(err error, what string) error {
+	if poll.IsNotFound(err) {
+		return huma.Error404NotFound("no such " + what)
+	}
+	return internal(err)
+}
+
+func (s *Server) registerNodes() {
+	huma.Register(s.api, op(http.MethodGet, "/nodes", "listNodes", auth.Viewer, "List nodes", 400),
+		func(ctx context.Context, in *nodesInput) (*struct{ Body Page[NodeRow] }, error) {
+			var c nodeCursor
+			if err := decodeCursor(in.Cursor, &c); err != nil {
+				return nil, err
+			}
+			lim := in.limit()
+			var rows []db.Node
+			var err error
+			if !in.FirstSeenAfter.IsZero() {
+				if in.Parent != "" || in.Match != "" || in.Key != "" || in.Archived {
+					return nil, huma.Error400BadRequest("first_seen_after combines only with type")
+				}
+				rows, err = s.q.ListNewNodes(ctx, db.ListNewNodesParams{FirstSeenAfter: in.FirstSeenAfter,
+					AfterAt: c.At, AfterID: c.ID, Type: in.Type, Lim: lim + 1})
+			} else {
+				p := db.ListNodesParams{AfterKey: c.Key, Type: in.Type, Match: in.Match, Key: in.Key, Archived: in.Archived, Lim: lim + 1}
+				if in.Parent != "" {
+					id, _ := uuid.Parse(in.Parent)
+					p.ParentID = uuid.NullUUID{UUID: id, Valid: true}
+				}
+				rows, err = s.q.ListNodes(ctx, p)
+			}
+			if err != nil {
+				return nil, internal(err)
+			}
+			out := &struct{ Body Page[NodeRow] }{Body: Page[NodeRow]{Items: []NodeRow{}}}
+			if len(rows) > int(lim) {
+				rows = rows[:lim]
+				last := rows[len(rows)-1]
+				if in.FirstSeenAfter.IsZero() {
+					out.Body.NextCursor = encodeCursor(nodeCursor{Key: last.Key})
+				} else {
+					out.Body.NextCursor = encodeCursor(nodeCursor{At: last.FirstSeenAt, ID: last.ID})
+				}
+			}
+			for _, n := range rows {
+				out.Body.Items = append(out.Body.Items, nodeRow(n))
+			}
+			return out, nil
+		})
+
+	huma.Register(s.api, op(http.MethodGet, "/nodes/{id}", "getNode", auth.Viewer, "Node detail", 400, 404, 502),
+		func(ctx context.Context, in *detailInput) (*struct{ Body NodeDetail }, error) {
+			rng, err := parseRange(in.Range)
+			if err != nil {
+				return nil, err
+			}
+			id, err := parseID(in.ID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := s.q.GetNode(ctx, id)
+			if err != nil {
+				return nil, notFound(err, "node")
+			}
+			st, _ := s.polls.Hub.Current()
+			d := NodeDetail{NodeRow: nodeRow(n), Status: "healthy", Alerts: []live.Alert{}, Hosts: []NodeRef{}, Workloads: []NodeRef{}, Edges: []EdgeRow{}}
+			var lv live.Snapshot
+			if st.Health != nil {
+				lv = st.Health.Live
+				if own, ok := st.Health.Own[id]; ok {
+					d.Status = own
+				}
+				d.Alerts = append(d.Alerts, st.Health.Alerts[id]...)
+			}
+			if o, err := s.q.GetOverride(ctx, db.GetOverrideParams{TargetType: "node", TargetKey: n.Key}); err == nil {
+				_ = json.Unmarshal(o.Fields, &d.Overrides)
+			}
+			placements, err := s.q.PlacementsOfNode(ctx, id)
+			if err != nil {
+				return nil, internal(err)
+			}
+			for _, p := range placements {
+				other, list := p.HostID, &d.Hosts
+				if p.HostID == id {
+					other, list = p.WorkloadID, &d.Workloads
+				}
+				if ref, ok := s.ref(ctx, other); ok {
+					*list = append(*list, ref)
+				}
+			}
+			edges, err := s.q.EdgesOfNode(ctx, id)
+			if err != nil {
+				return nil, internal(err)
+			}
+			for _, e := range edges {
+				d.Edges = append(d.Edges, edgeRow(e, lv))
+			}
+			if d.Sparkline, err = s.sparkline(ctx, nodeSelectors(d.NodeRow, s), rng); err != nil {
+				return nil, datasourceErr(err)
+			}
+			return &struct{ Body NodeDetail }{d}, nil
+		})
+
+	huma.Register(s.api, op(http.MethodGet, "/edges/{id}", "getEdge", auth.Viewer, "Edge detail", 400, 404, 502),
+		func(ctx context.Context, in *detailInput) (*struct{ Body EdgeDetail }, error) {
+			rng, err := parseRange(in.Range)
+			if err != nil {
+				return nil, err
+			}
+			id, err := parseID(in.ID)
+			if err != nil {
+				return nil, err
+			}
+			e, err := s.q.GetEdge(ctx, id)
+			if err != nil {
+				return nil, notFound(err, "edge")
+			}
+			st, _ := s.polls.Hub.Current()
+			var lv live.Snapshot
+			d := EdgeDetail{Status: "healthy", HostPairs: []HostPair{}}
+			if st.Health != nil {
+				lv = st.Health.Live
+				if st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale" {
+					d.Status = "stale"
+				}
+			}
+			d.EdgeRow = edgeRow(e, lv)
+			d.From, _ = s.ref(ctx, e.FromNodeID)
+			d.To, _ = s.ref(ctx, e.ToNodeID)
+			if o, err := s.q.GetOverride(ctx, db.GetOverrideParams{TargetType: "edge", TargetKey: e.Key}); err == nil {
+				_ = json.Unmarshal(o.Fields, &d.Overrides)
+			}
+			pairs, err := s.q.EdgeHostsOfEdge(ctx, id)
+			if err != nil {
+				return nil, internal(err)
+			}
+			for _, p := range pairs {
+				hp := HostPair{}
+				hp.FromHost, _ = s.ref(ctx, p.FromHostID)
+				to := uuid.Nil
+				if p.ToHostID.Valid {
+					to = p.ToHostID.UUID
+					if ref, ok := s.ref(ctx, to); ok {
+						hp.ToHost = &ref
+					}
+				}
+				tr := lv.Pairs[live.Pair{Edge: id, FromHost: p.FromHostID, ToHost: to}]
+				hp.RateBps, hp.Connections = tr.RateBps, tr.Connections
+				d.HostPairs = append(d.HostPairs, hp)
+			}
+			var sel []string
+			for _, l := range s.polls.LinksOf(id) {
+				c := l.Conn
+				if c.Proto == "unix" || len(sel) == 20 {
+					continue
+				}
+				sel = append(sel, labels(contract.LabelNetwork, c.Network, contract.LabelHost, c.Host,
+					contract.LabelWorkload, c.Workload, contract.LabelProto, c.Proto, contract.LabelDirection, c.Direction,
+					contract.LabelPeer, c.Peer, contract.LabelPort, strconv.Itoa(c.Port)))
+			}
+			if d.Sparkline, err = s.sparkline(ctx, sel, rng); err != nil {
+				return nil, datasourceErr(err)
+			}
+			return &struct{ Body EdgeDetail }{d}, nil
+		})
+
+	huma.Register(s.api, op(http.MethodPatch, "/nodes/{id}/overrides", "patchNodeOverrides", auth.Editor,
+		"Change a node's presentation fields (JSON Merge Patch)", 404, 422),
+		func(ctx context.Context, in *nodeOverridesInput) (*struct{ Body NodeOverrides }, error) {
+			id, err := parseID(in.ID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := s.q.GetNode(ctx, id)
+			if err != nil {
+				return nil, notFound(err, "node")
+			}
+			if in.Body.LayoutDirection != nil && n.Type != "network" && n.Type != "group" {
+				return nil, huma.Error422UnprocessableEntity("layout_direction applies to network and group nodes only")
+			}
+			out := &struct{ Body NodeOverrides }{}
+			return out, s.mergeOverride(ctx, "node", n.Key, n.ID.String(), in.RawBody, &out.Body)
+		})
+
+	huma.Register(s.api, op(http.MethodPatch, "/edges/{id}/overrides", "patchEdgeOverrides", auth.Editor,
+		"Change an edge's presentation fields (JSON Merge Patch)", 404, 422),
+		func(ctx context.Context, in *edgeOverridesInput) (*struct{ Body EdgeOverrides }, error) {
+			id, err := parseID(in.ID)
+			if err != nil {
+				return nil, err
+			}
+			e, err := s.q.GetEdge(ctx, id)
+			if err != nil {
+				return nil, notFound(err, "edge")
+			}
+			out := &struct{ Body EdgeOverrides }{}
+			return out, s.mergeOverride(ctx, "edge", e.Key, e.ID.String(), in.RawBody, &out.Body)
+		})
+}
+
+// mergeOverride applies a validated merge patch, audits it, and republishes
+// the map.
+func (s *Server) mergeOverride(ctx context.Context, targetType, key, id string, patch []byte, out any) error {
+	var fields json.RawMessage
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		var err error
+		fields, err = q.MergeOverride(ctx, db.MergeOverrideParams{TargetType: targetType, TargetKey: key,
+			Patch: patch, UpdatedBy: principal(ctx).Subject})
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, q, targetType+".override", targetType, id, map[string]any{"key": key, "patch": json.RawMessage(patch)})
+	})
+	if err != nil {
+		return internal(err)
+	}
+	if err := s.polls.Reload(ctx); err != nil {
+		s.log.Error("reload after override", "err", err)
+	}
+	_ = json.Unmarshal(fields, out)
+	return nil
+}
+
+func (s *Server) ref(ctx context.Context, id uuid.UUID) (NodeRef, bool) {
+	n, err := s.q.GetNode(ctx, id)
+	if err != nil {
+		return NodeRef{NodeID: id}, false
+	}
+	return NodeRef{NodeID: n.ID, Key: n.Key, Name: n.Name}, true
+}
+
+func parseRange(s string) (time.Duration, error) {
+	if s == "" {
+		return time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < time.Minute || d > 7*24*time.Hour {
+		return 0, huma.Error400BadRequest("range must be a duration between 1m and 168h")
+	}
+	return d, nil
+}
+
+// labels renders a PromQL label matcher list from name, value pairs.
+func labels(kv ...string) string {
+	var parts []string
+	for i := 0; i+1 < len(kv); i += 2 {
+		parts = append(parts, kv[i]+"="+strconv.Quote(kv[i+1]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// nodeSelectors picks the exporter series a node's traffic shows in.
+func nodeSelectors(n NodeRow, s *Server) []string {
+	typ, rest, _ := strings.Cut(n.Key, ":")
+	network, local, _ := strings.Cut(rest, "/")
+	switch typ {
+	case "network":
+		return []string{labels(contract.LabelNetwork, network)}
+	case "host":
+		return []string{labels(contract.LabelNetwork, network, contract.LabelHost, local)}
+	case "workload":
+		return []string{labels(contract.LabelNetwork, network, contract.LabelWorkload, local)}
+	case "device", "external":
+		return []string{labels(contract.LabelNetwork, network, contract.LabelPeer, local)}
+	case "group":
+		st, _ := s.polls.Hub.Current()
+		if st.Graph == nil || st.Graph.ByKey[n.Key] == nil {
+			return nil
+		}
+		var keys []string
+		for _, c := range st.Graph.Children[st.Graph.ByKey[n.Key].ID] {
+			if w := c.Attrs["workload"]; w != "" && len(keys) < 50 {
+				keys = append(keys, regexp.QuoteMeta(w))
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		return []string{labels(contract.LabelNetwork, network) + "," + contract.LabelWorkload + "=~" + strconv.Quote(strings.Join(keys, "|"))}
+	}
+	return nil
+}
+
+// sparkline sums the byte rate of the selected series over rng, taking the
+// larger value where several datasources report the same point.
+func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Duration) (Sparkline, error) {
+	step := max(rng/60, 15*time.Second).Truncate(time.Second)
+	out := Sparkline{StepSeconds: int(step.Seconds()), RateBps: []SparkPoint{}}
+	if len(selectors) == 0 {
+		return out, nil
+	}
+	parts := make([]string, len(selectors))
+	for i, sel := range selectors {
+		parts[i] = "rate(" + contract.ConnectionBytes + "{" + sel + "}[2m])"
+	}
+	expr := "sum(" + strings.Join(parts, " or ") + ")"
+	end := time.Now().Truncate(step)
+	byT := map[time.Time]float64{}
+	for _, c := range s.polls.Clients() {
+		series, err := c.QueryRange(ctx, expr, end.Add(-rng), end, step)
+		if err != nil {
+			return out, err
+		}
+		for _, se := range series {
+			for _, p := range se.Points {
+				byT[p.T] = max(byT[p.T], p.V)
+			}
+		}
+	}
+	for t, v := range byT {
+		out.RateBps = append(out.RateBps, SparkPoint{T: t, V: v})
+	}
+	slices.SortFunc(out.RateBps, func(a, b SparkPoint) int { return a.T.Compare(b.T) })
+	return out, nil
+}

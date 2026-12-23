@@ -180,12 +180,21 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, now time.T
 	return link(ctx, q, st.Conns, now)
 }
 
-// link resolves every connection to its edge and writes edges and edge
-// hosts. Outbound series point client to server; an inbound series adds an
-// edge only when its client has no exporter (an external or device).
-func link(ctx context.Context, q *db.Queries, conns []topology.Conn, now time.Time) ([]Link, error) {
+type edge struct {
+	key      string
+	from, to uuid.UUID
+	proto    string
+	port     int32
+}
+
+// resolve maps every connection to the edge it belongs to, reading only.
+// Outbound series point client to server; an inbound series counts only when
+// its client has no exporter (an external or device). keys[i] is links[i]'s
+// edge key.
+func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn) (links []Link, keys []string, edges map[string]edge, err error) {
+	edges = map[string]edge{}
 	if len(conns) == 0 {
-		return nil, nil
+		return nil, nil, edges, nil
 	}
 	var p db.ResolveConnectionsParams
 	for i, c := range conns {
@@ -200,18 +209,8 @@ func link(ctx context.Context, q *db.Queries, conns []topology.Conn, now time.Ti
 	}
 	rows, err := q.ResolveConnections(ctx, p)
 	if err != nil {
-		return nil, fmt.Errorf("resolve connections: %w", err)
+		return nil, nil, nil, fmt.Errorf("resolve connections: %w", err)
 	}
-
-	type edge struct {
-		key      string
-		from, to uuid.UUID
-		proto    string
-		port     int32
-	}
-	edges := map[string]edge{}
-	var links []Link
-	var linkKeys []string // edge key of each link
 	for _, r := range rows {
 		c := conns[r.Ord]
 		if !r.ToID.Valid {
@@ -240,7 +239,42 @@ func link(ctx context.Context, q *db.Queries, conns []topology.Conn, now time.Ti
 		}
 		edges[e.key] = e
 		links = append(links, l)
-		linkKeys = append(linkKeys, e.key)
+		keys = append(keys, e.key)
+	}
+	return links, keys, edges, nil
+}
+
+// Resolve maps connection series to the edges that already exist, writing
+// nothing, for replay; series without an edge are left out.
+func (s *Store) Resolve(ctx context.Context, conns []topology.Conn) ([]Link, error) {
+	q := db.New(s.pool)
+	links, keys, edges, err := resolve(ctx, q, conns)
+	if err != nil || len(edges) == 0 {
+		return nil, err
+	}
+	ids, err := q.EdgeIDsByKey(ctx, slices.Sorted(maps.Keys(edges)))
+	if err != nil {
+		return nil, fmt.Errorf("read edge ids: %w", err)
+	}
+	idOf := map[string]uuid.UUID{}
+	for _, r := range ids {
+		idOf[r.Key] = r.ID
+	}
+	out := links[:0]
+	for i, l := range links {
+		if id, ok := idOf[keys[i]]; ok {
+			l.EdgeID = id
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// link resolves every connection and writes its edge and edge hosts.
+func link(ctx context.Context, q *db.Queries, conns []topology.Conn, now time.Time) ([]Link, error) {
+	links, linkKeys, edges, err := resolve(ctx, q, conns)
+	if err != nil {
+		return nil, err
 	}
 	if len(edges) == 0 {
 		return nil, nil

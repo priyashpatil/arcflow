@@ -1,0 +1,240 @@
+// Package keys wraps and unwraps the per-secret data keys: with a local
+// master key, or with OpenBao's Transit engine. See
+// docs/architecture/security.md.
+package keys
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Provider wraps data keys under a key it holds. ad binds a wrapped key to
+// its record where the provider supports it.
+type Provider interface {
+	Name() string // stored as secrets.key_provider
+	Wrap(ctx context.Context, dek, ad []byte) (wrapped []byte, keyName string, version int32, err error)
+	Unwrap(ctx context.Context, wrapped []byte, keyName string, version int32, ad []byte) ([]byte, error)
+	// Rewrap moves a wrapped key onto the current key; changed is false when
+	// it is already there.
+	Rewrap(ctx context.Context, wrapped []byte, keyName string, version int32, ad []byte) (out []byte, name string, ver int32, changed bool, err error)
+}
+
+// Local wraps with a 32-byte master key. A previous key, when set, still
+// unwraps, so rotating is: set the new key, keep the old one as previous
+// until the server has rewrapped on start.
+type Local struct {
+	cur, prev []byte
+}
+
+// NewLocal takes the current and optional previous master keys, each 32
+// bytes, base64 or hex encoded.
+func NewLocal(current, previous string) (*Local, error) {
+	cur, err := decodeKey(current)
+	if err != nil {
+		return nil, fmt.Errorf("secrets key: %w", err)
+	}
+	l := &Local{cur: cur}
+	if previous != "" {
+		if l.prev, err = decodeKey(previous); err != nil {
+			return nil, fmt.Errorf("previous secrets key: %w", err)
+		}
+	}
+	return l, nil
+}
+
+func decodeKey(s string) ([]byte, error) {
+	s = strings.TrimSpace(s)
+	for _, dec := range []func(string) ([]byte, error){hex.DecodeString, base64.StdEncoding.DecodeString, base64.RawURLEncoding.DecodeString} {
+		if b, err := dec(s); err == nil && len(b) == 32 {
+			return b, nil
+		}
+	}
+	return nil, errors.New("want 32 bytes, hex or base64 encoded (openssl rand -base64 32)")
+}
+
+// fingerprint names a local key without revealing it.
+func fingerprint(k []byte) string {
+	h := sha256.Sum256(k)
+	return "local-" + hex.EncodeToString(h[:6])
+}
+
+// Unconfigured stands in when no key is set, so the server starts with only
+// its database and OIDC settings; storing a credential then fails with a
+// clear message.
+type Unconfigured struct{}
+
+var errNoKey = errors.New("no secrets key configured; set ARCFLOW_SECRETS_KEY or ARCFLOW_SECRETS_KEY_FILE")
+
+func (Unconfigured) Name() string { return "local" }
+
+func (Unconfigured) Wrap(context.Context, []byte, []byte) ([]byte, string, int32, error) {
+	return nil, "", 0, errNoKey
+}
+
+func (Unconfigured) Unwrap(context.Context, []byte, string, int32, []byte) ([]byte, error) {
+	return nil, errNoKey
+}
+
+func (Unconfigured) Rewrap(context.Context, []byte, string, int32, []byte) ([]byte, string, int32, bool, error) {
+	return nil, "", 0, false, errNoKey
+}
+
+func (l *Local) Name() string { return "local" }
+
+func (l *Local) Wrap(_ context.Context, dek, ad []byte) ([]byte, string, int32, error) {
+	out, err := seal(l.cur, dek, ad)
+	return out, fingerprint(l.cur), 1, err
+}
+
+func (l *Local) Unwrap(_ context.Context, wrapped []byte, keyName string, _ int32, ad []byte) ([]byte, error) {
+	for _, k := range [][]byte{l.cur, l.prev} {
+		if k != nil && fingerprint(k) == keyName {
+			return open(k, wrapped, ad)
+		}
+	}
+	return nil, fmt.Errorf("no local key %s is configured", keyName)
+}
+
+func (l *Local) Rewrap(ctx context.Context, wrapped []byte, keyName string, version int32, ad []byte) ([]byte, string, int32, bool, error) {
+	if keyName == fingerprint(l.cur) {
+		return wrapped, keyName, version, false, nil
+	}
+	dek, err := l.Unwrap(ctx, wrapped, keyName, version, ad)
+	if err != nil {
+		return nil, "", 0, false, err
+	}
+	out, name, ver, err := l.Wrap(ctx, dek, ad)
+	return out, name, ver, err == nil, err
+}
+
+// seal encrypts with AES-256-GCM and returns nonce || ciphertext.
+func seal(key, plaintext, ad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nonce, nonce, plaintext, ad), nil
+}
+
+func open(key, sealed, ad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return nil, errors.New("wrapped key too short")
+	}
+	return gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], ad)
+}
+
+// OpenBao wraps with a Transit key; the key never leaves OpenBao, and
+// rotating it there is picked up by Rewrap.
+type OpenBao struct {
+	Addr, Token, Mount, Key string
+	HTTP                    *http.Client
+}
+
+// NewOpenBao returns a Transit provider; mount defaults to "transit".
+func NewOpenBao(addr, token, mount, key string) (*OpenBao, error) {
+	if addr == "" || token == "" || key == "" {
+		return nil, errors.New("openbao needs an address, a token, and a transit key name")
+	}
+	if mount == "" {
+		mount = "transit"
+	}
+	return &OpenBao{Addr: strings.TrimRight(addr, "/"), Token: token, Mount: mount, Key: key,
+		HTTP: &http.Client{Timeout: 10 * time.Second}}, nil
+}
+
+func (o *OpenBao) Name() string { return "openbao" }
+
+func (o *OpenBao) Wrap(ctx context.Context, dek, _ []byte) ([]byte, string, int32, error) {
+	var out struct{ Ciphertext string }
+	if err := o.call(ctx, "encrypt", map[string]string{"plaintext": base64.StdEncoding.EncodeToString(dek)}, &out); err != nil {
+		return nil, "", 0, err
+	}
+	return []byte(out.Ciphertext), o.Key, version(out.Ciphertext), nil
+}
+
+func (o *OpenBao) Unwrap(ctx context.Context, wrapped []byte, keyName string, _ int32, _ []byte) ([]byte, error) {
+	if keyName != o.Key {
+		return nil, fmt.Errorf("secret is wrapped by transit key %s, configured key is %s", keyName, o.Key)
+	}
+	var out struct{ Plaintext string }
+	if err := o.call(ctx, "decrypt", map[string]string{"ciphertext": string(wrapped)}, &out); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(out.Plaintext)
+}
+
+func (o *OpenBao) Rewrap(ctx context.Context, wrapped []byte, keyName string, ver int32, _ []byte) ([]byte, string, int32, bool, error) {
+	if keyName != o.Key {
+		return nil, "", 0, false, fmt.Errorf("secret is wrapped by transit key %s, configured key is %s", keyName, o.Key)
+	}
+	var out struct{ Ciphertext string }
+	if err := o.call(ctx, "rewrap", map[string]string{"ciphertext": string(wrapped)}, &out); err != nil {
+		return nil, "", 0, false, err
+	}
+	nv := version(out.Ciphertext)
+	return []byte(out.Ciphertext), o.Key, nv, nv != ver, nil
+}
+
+func (o *OpenBao) call(ctx context.Context, op string, body map[string]string, data any) error {
+	b, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.Addr+"/v1/"+o.Mount+"/"+op+"/"+o.Key, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Vault-Token", o.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := o.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("openbao %s: %w", op, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("openbao %s: %s: %.200s", op, resp.Status, raw)
+	}
+	var env struct{ Data json.RawMessage }
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("openbao %s: %w", op, err)
+	}
+	return json.Unmarshal(env.Data, data)
+}
+
+// version reads N from a Transit ciphertext "vault:vN:...".
+func version(ct string) int32 {
+	parts := strings.SplitN(ct, ":", 3)
+	if len(parts) < 3 {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimPrefix(parts[1], "v"))
+	return int32(n)
+}

@@ -1,0 +1,262 @@
+// Package api serves the REST API, v1alpha1, on huma. huma generates the
+// OpenAPI document from these handlers' types; see docs/spec/api.md.
+package api
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/priyashpatil/arcflow/internal/auth"
+	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/poll"
+	"github.com/priyashpatil/arcflow/internal/secrets"
+	"github.com/priyashpatil/arcflow/internal/view"
+)
+
+// Prefix is the versioned API path.
+const Prefix = "/api/v1alpha1"
+
+// Config is what the API needs beyond its dependencies.
+type Config struct {
+	Version          string
+	OIDCIssuer       string
+	OIDCClientID     string
+	OIDCScopes       []string
+	IconBase         string
+	DefaultDirection string
+}
+
+// Server holds the API's dependencies.
+type Server struct {
+	pool    *pgxpool.Pool
+	q       *db.Queries
+	polls   *poll.Manager
+	secrets *secrets.Store
+	auth    *auth.Verifier
+	cfg     Config
+	log     *slog.Logger
+	api     huma.API
+}
+
+// New registers every route on mux and returns the handler to serve, which
+// also guards the OpenAPI document.
+func New(mux *http.ServeMux, pool *pgxpool.Pool, polls *poll.Manager, sec *secrets.Store, v *auth.Verifier, cfg Config, log *slog.Logger) http.Handler {
+	huma.NewError = newError
+	hc := huma.DefaultConfig("ArcFlow API", cfg.Version)
+	hc.OpenAPIPath = "/api/openapi"
+	hc.DocsPath = ""
+	hc.SchemasPath = ""
+	hc.CreateHooks = nil // no $schema links in responses
+	hc.Formats = map[string]huma.Format{
+		"application/json": huma.DefaultJSONFormat,
+		"json":             huma.DefaultJSONFormat,
+		"text/plain":       textFormat,
+	}
+	hc.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+		"bearer": {Type: "http", Scheme: "bearer", BearerFormat: "JWT"},
+	}
+	s := &Server{pool: pool, q: db.New(pool), polls: polls, secrets: sec, auth: v, cfg: cfg, log: log}
+	s.api = humago.New(mux, hc)
+	s.api.UseMiddleware(s.authenticate)
+
+	s.registerTopology()
+	s.registerNodes()
+	s.registerDatasources()
+	s.registerOther()
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/openapi") {
+			if _, err := s.verify(r.Context(), r.Header.Get("Authorization"), auth.Viewer); err != nil {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(err.GetStatus())
+				_ = json.NewEncoder(w).Encode(err)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// textFormat renders a topology as its outline; anything else as JSON.
+var textFormat = huma.Format{
+	Marshal: func(w io.Writer, v any) error {
+		if t, ok := v.(*view.Topology); ok {
+			_, err := io.WriteString(w, t.Text())
+			return err
+		}
+		return json.NewEncoder(w).Encode(v)
+	},
+	Unmarshal: func(data []byte, v any) error { return errors.New("text bodies are not accepted") },
+}
+
+// problemTypes gives each status a stable problem type.
+var problemTypes = map[int]string{
+	400: "bad-request", 401: "unauthorized", 403: "forbidden", 404: "not-found", 405: "method-not-allowed",
+	406: "not-acceptable", 409: "conflict", 413: "too-large", 415: "unsupported-media-type",
+	422: "validation", 500: "internal", 502: "datasource", 503: "unavailable", 504: "timeout",
+}
+
+func newError(status int, msg string, errs ...error) huma.StatusError {
+	details := make([]*huma.ErrorDetail, 0, len(errs))
+	for _, e := range errs {
+		if d, ok := e.(huma.ErrorDetailer); ok {
+			details = append(details, d.ErrorDetail())
+		} else if e != nil {
+			details = append(details, &huma.ErrorDetail{Message: e.Error()})
+		}
+	}
+	t := problemTypes[status]
+	if t == "" {
+		t = "error"
+	}
+	return &huma.ErrorModel{Type: "urn:arcflow:problem:" + t, Title: http.StatusText(status), Status: status, Detail: msg, Errors: details}
+}
+
+type principalKey struct{}
+
+func principal(ctx context.Context) *auth.Principal {
+	p, _ := ctx.Value(principalKey{}).(*auth.Principal)
+	return p
+}
+
+func (s *Server) verify(ctx context.Context, header, need string) (*auth.Principal, huma.StatusError) {
+	raw, _ := strings.CutPrefix(header, "Bearer ")
+	p, err := s.auth.Verify(ctx, strings.TrimSpace(raw))
+	if errors.Is(err, auth.ErrUnavailable) {
+		return nil, huma.Error503ServiceUnavailable(err.Error())
+	}
+	if err != nil {
+		return nil, huma.Error401Unauthorized(err.Error())
+	}
+	if !auth.Allows(p.Role, need) {
+		return nil, huma.Error403Forbidden("this needs the " + need + " role")
+	}
+	return p, nil
+}
+
+// authenticate enforces each operation's role, from its metadata.
+func (s *Server) authenticate(ctx huma.Context, next func(huma.Context)) {
+	need, _ := ctx.Operation().Metadata["role"].(string)
+	if need == "" {
+		next(ctx)
+		return
+	}
+	p, err := s.verify(ctx.Context(), ctx.Header("Authorization"), need)
+	if err != nil {
+		if err.GetStatus() == http.StatusUnauthorized {
+			ctx.SetHeader("WWW-Authenticate", `Bearer realm="arcflow"`)
+		}
+		_ = huma.WriteErr(s.api, ctx, err.GetStatus(), err.Error())
+		return
+	}
+	ctx = huma.WithValue(ctx, principalKey{}, p)
+	ctx = huma.WithValue(ctx, remoteKey{}, remoteIP(ctx))
+	next(ctx)
+}
+
+type remoteKey struct{}
+
+func remoteIP(ctx huma.Context) string {
+	host, _, err := net.SplitHostPort(ctx.RemoteAddr())
+	if err != nil {
+		return ""
+	}
+	return host
+}
+
+// op builds an operation under the versioned prefix that needs role.
+func op(method, path, id, role, summary string, errs ...int) huma.Operation {
+	o := huma.Operation{
+		OperationID: id, Method: method, Path: Prefix + path, Summary: summary,
+		Metadata: map[string]any{"role": role}, Errors: errs,
+	}
+	if role != "" {
+		o.Security = []map[string][]string{{"bearer": {}}}
+		o.Errors = append(o.Errors, http.StatusUnauthorized, http.StatusForbidden)
+	}
+	return o
+}
+
+// Page limits.
+const (
+	defaultLimit = 100
+	maxLimit     = 500
+)
+
+// PageQuery is the keyset pagination input every list takes.
+type PageQuery struct {
+	Cursor string `query:"cursor" doc:"next_cursor from the previous page"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"500" default:"100"`
+}
+
+func (p PageQuery) limit() int32 {
+	if p.Limit <= 0 {
+		return defaultLimit
+	}
+	return int32(min(p.Limit, maxLimit))
+}
+
+// Page is one page of a list.
+type Page[T any] struct {
+	Items      []T     `json:"items"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+func encodeCursor(v any) *string {
+	b, _ := json.Marshal(v)
+	s := base64.RawURLEncoding.EncodeToString(b)
+	return &s
+}
+
+func decodeCursor(s string, v any) error {
+	if s == "" {
+		return nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err == nil {
+		err = json.Unmarshal(b, v)
+	}
+	if err != nil {
+		return huma.Error400BadRequest("invalid cursor")
+	}
+	return nil
+}
+
+func parseID(s string) (uuid.UUID, error) {
+	id, err := uuid.Parse(s)
+	if err != nil {
+		return uuid.Nil, huma.Error404NotFound("no such resource")
+	}
+	return id, nil
+}
+
+// audit records one change by the request's principal.
+func (s *Server) audit(ctx context.Context, q *db.Queries, action, targetType, targetID string, details any) error {
+	p := principal(ctx)
+	id, _ := uuid.NewV7()
+	d, _ := json.Marshal(details)
+	ev := db.InsertAuditEventParams{ID: id, ActorType: "subject", ActorID: &p.Subject, ActorName: p.Name,
+		Action: action, TargetType: &targetType, TargetID: &targetID, Details: d}
+	remote, _ := ctx.Value(remoteKey{}).(string)
+	if ip, err := netip.ParseAddr(remote); err == nil {
+		ev.Ip = &ip
+	}
+	return q.InsertAuditEvent(ctx, ev)
+}
+
+func internal(err error) error {
+	return huma.Error500InternalServerError("internal error", err)
+}

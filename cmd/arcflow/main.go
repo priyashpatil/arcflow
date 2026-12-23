@@ -1,0 +1,248 @@
+// Command arcflow serves the live topology map: it polls the metrics
+// database, stores the topology in PostgreSQL, and serves the API and web
+// app. `arcflow healthcheck` probes a running server, for container health
+// checks. See docs/architecture/server.md.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/priyashpatil/arcflow/internal/api"
+	"github.com/priyashpatil/arcflow/internal/auth"
+	"github.com/priyashpatil/arcflow/internal/db"
+	"github.com/priyashpatil/arcflow/internal/poll"
+	"github.com/priyashpatil/arcflow/internal/secrets"
+	"github.com/priyashpatil/arcflow/internal/secrets/keys"
+	"github.com/priyashpatil/arcflow/internal/topology/store"
+	"github.com/priyashpatil/arcflow/web"
+)
+
+var version = "dev" // set with -ldflags "-X main.version=..."
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := run(log); err != nil {
+		log.Error("arcflow stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+// env reads a setting, falling back to def.
+func env(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
+// envFile reads a setting from NAME, else from the file NAME_FILE names.
+func envFile(name string) (string, error) {
+	if v := os.Getenv(name); v != "" {
+		return v, nil
+	}
+	if f := os.Getenv(name + "_FILE"); f != "" {
+		b, err := os.ReadFile(f)
+		return strings.TrimSpace(string(b)), err
+	}
+	return "", nil
+}
+
+func duration(name string, def time.Duration) (time.Duration, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	return d, nil
+}
+
+func list(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func keyProvider() (keys.Provider, error) {
+	switch p := env("ARCFLOW_SECRETS_PROVIDER", "local"); p {
+	case "local":
+		cur, err := envFile("ARCFLOW_SECRETS_KEY")
+		if err != nil {
+			return nil, err
+		}
+		prev, err := envFile("ARCFLOW_SECRETS_PREVIOUS_KEY")
+		if err != nil {
+			return nil, err
+		}
+		if cur == "" {
+			return keys.Unconfigured{}, nil
+		}
+		return keys.NewLocal(cur, prev)
+	case "openbao":
+		token, err := envFile("ARCFLOW_OPENBAO_TOKEN")
+		if err != nil {
+			return nil, err
+		}
+		return keys.NewOpenBao(os.Getenv("ARCFLOW_OPENBAO_ADDR"), token, os.Getenv("ARCFLOW_OPENBAO_MOUNT"), os.Getenv("ARCFLOW_OPENBAO_KEY"))
+	default:
+		return nil, fmt.Errorf("ARCFLOW_SECRETS_PROVIDER %q: want local or openbao", p)
+	}
+}
+
+func run(log *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dbURL, err := envFile("ARCFLOW_DATABASE_URL")
+	if err != nil || dbURL == "" {
+		return errors.Join(errors.New("ARCFLOW_DATABASE_URL is required"), err)
+	}
+	roleMap := map[string]string{}
+	for _, pair := range list(os.Getenv("ARCFLOW_OIDC_ROLE_MAP")) {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			return fmt.Errorf("ARCFLOW_OIDC_ROLE_MAP: %q is not value=role", pair)
+		}
+		roleMap[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	verifier, err := auth.New(auth.Config{
+		Issuer:    os.Getenv("ARCFLOW_OIDC_ISSUER"),
+		Audiences: list(os.Getenv("ARCFLOW_OIDC_AUDIENCE")),
+		RoleClaim: os.Getenv("ARCFLOW_OIDC_ROLE_CLAIM"),
+		RoleMap:   roleMap,
+	})
+	if err != nil {
+		return err
+	}
+	structureEvery, err := duration("ARCFLOW_STRUCTURE_INTERVAL", 2*time.Minute)
+	if err != nil {
+		return err
+	}
+	archiveAfter, err := duration("ARCFLOW_ARCHIVE_AFTER", 24*time.Hour)
+	if err != nil {
+		return err
+	}
+	retention, err := duration("ARCFLOW_RETENTION", 90*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	auditRetention, err := duration("ARCFLOW_AUDIT_RETENTION", 365*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	provider, err := keyProvider()
+	if err != nil {
+		return err
+	}
+	direction := env("ARCFLOW_DEFAULT_DIRECTION", "right")
+	if !strings.Contains(" right down left up ", " "+direction+" ") {
+		return fmt.Errorf("ARCFLOW_DEFAULT_DIRECTION %q: want right, down, left, or up", direction)
+	}
+
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	for attempt := 0; ; attempt++ {
+		if err = db.Migrate(ctx, pool); err == nil {
+			break
+		}
+		if attempt == 30 || ctx.Err() != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		log.Info("waiting for the database", "err", err)
+		time.Sleep(2 * time.Second)
+	}
+	q := db.New(pool)
+	sec := secrets.New(provider)
+	if n, err := sec.Rotate(ctx, q); err != nil {
+		log.Error("rewrap secrets", "err", err)
+	} else if n > 0 {
+		log.Info("rewrapped secrets onto the current key", "count", n)
+	}
+
+	polls := poll.New(q, store.New(pool, store.Windows{ArchiveAfter: archiveAfter, Retention: retention}), sec,
+		poll.Config{StructureEvery: structureEvery, ArchiveAfter: archiveAfter}, log)
+	go polls.Run(ctx)
+	go func() {
+		for t := time.NewTicker(24 * time.Hour); ; {
+			if n, err := q.DeleteOldAuditEvents(ctx, time.Now().Add(-auditRetention)); err != nil && ctx.Err() == nil {
+				log.Error("delete old audit events", "err", err)
+			} else if n > 0 {
+				log.Info("deleted old audit events", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+
+	mux := http.NewServeMux()
+	handler := api.New(mux, pool, polls, sec, verifier, api.Config{
+		Version:          version,
+		OIDCIssuer:       os.Getenv("ARCFLOW_OIDC_ISSUER"),
+		OIDCClientID:     os.Getenv("ARCFLOW_OIDC_CLIENT_ID"),
+		OIDCScopes:       list(env("ARCFLOW_OIDC_SCOPES", "openid,profile,email")),
+		IconBase:         env("ARCFLOW_ICON_CDN", "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg"),
+		DefaultDirection: direction,
+	}, log)
+	mux.Handle("/", web.Handler())
+
+	srv := &http.Server{Addr: env("ARCFLOW_LISTEN", ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	log.Info("arcflow listening", "addr", srv.Addr, "version", version)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// healthcheck probes /healthz on the local listener.
+func healthcheck() int {
+	_, port, err := net.SplitHostPort(env("ARCFLOW_LISTEN", ":8080"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get("http://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, resp.Status)
+		return 1
+	}
+	return 0
+}

@@ -6,6 +6,7 @@ package db
 
 import (
 	"encoding/json"
+	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +22,7 @@ type AuditEvent struct {
 	TargetType *string
 	TargetID   *string
 	Details    json.RawMessage
-	Ip         *string
+	Ip         *netip.Addr
 }
 
 type Datasource struct {

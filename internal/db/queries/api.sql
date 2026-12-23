@@ -9,7 +9,7 @@ SELECT * FROM nodes WHERE key = sqlc.arg(key);
 SELECT * FROM nodes
 WHERE key > sqlc.arg(after_key)::text
   AND (sqlc.arg(type)::text = '' OR type = sqlc.arg(type)::text)
-  AND (sqlc.arg(parent_id)::uuid IS NULL OR parent_id = sqlc.arg(parent_id)::uuid)
+  AND (sqlc.narg(parent_id)::uuid IS NULL OR parent_id = sqlc.narg(parent_id)::uuid)
   AND (sqlc.arg(match)::text = '' OR name ILIKE '%' || sqlc.arg(match)::text || '%' OR key ILIKE '%' || sqlc.arg(match)::text || '%')
   AND (sqlc.arg(key)::text = '' OR key = sqlc.arg(key)::text)
   AND ((sqlc.arg(archived)::boolean AND archived_at IS NOT NULL) OR (NOT sqlc.arg(archived)::boolean AND archived_at IS NULL))
