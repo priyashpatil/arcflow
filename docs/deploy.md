@@ -2,7 +2,8 @@
 
 Run the ArcFlow server with Docker Compose, sign in through your identity
 provider, and point it at your metrics database. For the exporter on each
-host, see [exporter.md](exporter.md).
+host, see [exporter.md](exporter.md); to upgrade, back up, or rotate the
+secrets key, see [operate.md](operate.md).
 
 ## Before you start
 
@@ -170,6 +171,9 @@ curl -fsS http://127.0.0.1:8080/healthz
 Check: within two minutes, the map shows a network for each `--network`
 your exporters report.
 
+Firing alerts from your rules show on the node their labels name. One with
+`severity="critical"` marks it down; any other severity marks it degraded.
+
 ## Settings
 
 Set each as an environment variable, or as `NAME=VALUE` lines in the file
@@ -209,7 +213,18 @@ durations, such as `90s`, `2m`, or `24h`.
 - `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval.
   `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`.
 - With `openbao`, the token needs `encrypt`, `decrypt`, and `rewrap` on the
-  Transit key.
+  Transit key. ArcFlow reads it at start and never renews it, so use a
+  periodic token renewed from outside, such as a daily
+  `bao write auth/token/renew-accessor accessor=<accessor>`. Once it
+  expires, datasources fail until ArcFlow restarts with a new token.
+- For a PostgreSQL server of your own, add `sslmode=verify-full` and
+  `sslrootcert=<CA file>` to the URL, and connect as a role that owns the
+  database: migrations run on every start. Behind PgBouncer, use 1.21 or
+  later with `max_prepared_statements` above 0 in transaction mode; the
+  `simple_protocol` and `exec` query modes break ArcFlow's queries.
+- If the identity provider, OpenBao, or PostgreSQL uses a private CA, mount
+  a folder holding the CA's PEM file and set `SSL_CERT_DIR` to it; the
+  public roots stay trusted.
 
 ## Scripts and agents
 
@@ -227,54 +242,6 @@ On Zitadel, request the scope
 `openid urn:zitadel:iam:org:project:id:<project resource id>:aud urn:zitadel:iam:org:projects:roles`
 so the token carries the audience and roles.
 
-## Upgrade
-
-1. Pull the new image and restart; migrations run on start:
-
-   ```sh
-   docker compose pull arcflow && docker compose up -d
-   ```
-
-Check: **Settings**, under the menu, shows the new version under **About**.
-The `0.1` tag follows patch releases; change the tag in `compose.yaml` for a
-new minor version.
-
-## Back up and restore
-
-1. Back up the database; ArcFlow keeps no other state:
-
-   ```sh
-   docker compose exec -T db pg_dump -U arcflow -Fc arcflow > arcflow.dump
-   ```
-
-2. Keep the secrets key safe apart from the dump: its stored credentials
-   need the key in use when it was taken, even after a rotation.
-3. To restore, stop ArcFlow, load the dump, and start it again:
-
-   ```sh
-   docker compose stop arcflow
-   docker compose exec -T db pg_restore -U arcflow -d arcflow --clean --if-exists < arcflow.dump
-   docker compose start arcflow
-   ```
-
-Check: the map and **Datasources** show what they held before.
-
-## Rotate the secrets key
-
-1. In `arcflow.env`, rename `ARCFLOW_SECRETS_KEY` to
-   `ARCFLOW_SECRETS_PREVIOUS_KEY`, add a new key, and restart:
-
-   ```sh
-   sed -i 's/^ARCFLOW_SECRETS_KEY=/ARCFLOW_SECRETS_PREVIOUS_KEY=/' arcflow.env
-   echo "ARCFLOW_SECRETS_KEY=$(openssl rand -base64 32)" >> arcflow.env
-   docker compose up -d
-   ```
-
-2. Once the log shows `rewrapped secrets onto the current key`, remove the
-   `ARCFLOW_SECRETS_PREVIOUS_KEY` line and run `docker compose up -d` again.
-
-Check: **Test saved connection** on each datasource still succeeds.
-
 ## Troubleshooting
 
 - **The container exits with `OIDC issuer, audience, and role claim are
@@ -288,7 +255,8 @@ Check: **Test saved connection** on each datasource still succeeds.
 - **`your account has no ArcFlow role`**: give the person a role, or fix
   `ARCFLOW_OIDC_ROLE_CLAIM` or `ARCFLOW_OIDC_ROLE_MAP` to match the token.
 - **`identity provider unavailable`**: the container cannot reach
-  `ARCFLOW_OIDC_ISSUER`. It must be the same URL the browser uses.
+  `ARCFLOW_OIDC_ISSUER`, or does not trust its certificate; see
+  `SSL_CERT_DIR` above. It must be the same URL the browser uses.
 - **Saving a datasource fails with `no secrets key configured`**: set
   `ARCFLOW_SECRETS_KEY`.
 - **The map stays empty**: open the datasource's detail for its last error

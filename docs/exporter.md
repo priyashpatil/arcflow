@@ -8,48 +8,63 @@ works is in [architecture/exporter.md](architecture/exporter.md).
 ## Before you start
 
 - A Linux host, amd64 or arm64.
-- Root, or a container with `--privileged`: the exporter reads other
-  processes' sockets and namespaces.
-- Port `9810` reachable from your metrics server.
+- Four capabilities, which root has: `CAP_SYS_ADMIN` to enter network
+  namespaces, `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` to find which
+  process owns each socket, and `CAP_NET_ADMIN` for conntrack's UDP flows.
+  Both setups below give it only these, not root.
+- A private address on the host that your metrics server can reach on port
+  `9810`. The metrics are plain, unauthenticated HTTP and describe the
+  host's network, so bind them there, not to every interface.
 - A network name for the host, such as `prod` or `office`. Hosts with the
   same `--network` are drawn together.
 
 ## Run it with Docker
 
-1. Start the container on the host:
+1. Start the container on the host, with the host's private address in
+   place of `10.0.0.5`:
 
    ```sh
    docker run -d --name arcflow-exporter --restart unless-stopped \
-     --pid host --network host --cgroupns host --privileged \
+     --pid host --network host --cgroupns host \
+     --cap-drop ALL --cap-add SYS_ADMIN --cap-add SYS_PTRACE \
+     --cap-add DAC_READ_SEARCH --cap-add NET_ADMIN \
+     --read-only --security-opt no-new-privileges \
      -v /var/run/docker.sock:/var/run/docker.sock:ro \
      ghcr.io/priyashpatil/arcflow-exporter:0.1 \
-     --network=prod
+     --network=prod --web.listen-address=10.0.0.5:9810
    ```
 
    The Docker socket names containers by their Compose service or name;
-   without it they show as processes.
+   without it they show as processes. Access to it is root-equivalent, even
+   read-only, so leave the mount out where that matters more than names.
 
-Check: the exporter reports itself.
+Check: the exporter reports itself, and its log has no `Missing
+capabilities` warning.
 
 ```sh
-curl -fsS localhost:9810/metrics | grep arcflow_exporter_info
+curl -fsS 10.0.0.5:9810/metrics | grep arcflow_exporter_info
+docker logs arcflow-exporter 2>&1 | grep -c 'Missing capabilities'
 ```
 
 ## Or run the binary with systemd
 
-1. Download the latest release's binary for the host and check it against
-   the release's checksums:
+1. Download a release's binary for the host and check it against the
+   release's checksums; pick the version from the
+   [releases](https://github.com/priyashpatil/arcflow/releases):
 
    ```sh
+   VERSION=v0.1.1
    case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
-   URL=https://github.com/priyashpatil/arcflow/releases/latest/download
+   URL=https://github.com/priyashpatil/arcflow/releases/download/$VERSION
    curl -fsSLO "$URL/arcflow-exporter-linux-$ARCH"
    curl -fsSLO "$URL/SHA256SUMS"
    sha256sum --check --ignore-missing SHA256SUMS
    sudo install -m 755 "arcflow-exporter-linux-$ARCH" /usr/local/bin/arcflow-exporter
    ```
 
-2. Save this as `/etc/systemd/system/arcflow-exporter.service`:
+2. Save this as `/etc/systemd/system/arcflow-exporter.service`, with the
+   host's private address. It runs as an unprivileged user that systemd
+   creates, with only the four capabilities:
 
    ```ini
    [Unit]
@@ -58,12 +73,34 @@ curl -fsS localhost:9810/metrics | grep arcflow_exporter_info
    After=network-online.target
 
    [Service]
-   ExecStart=/usr/local/bin/arcflow-exporter --network=prod
+   ExecStart=/usr/local/bin/arcflow-exporter --network=prod --web.listen-address=10.0.0.5:9810
    Restart=always
+   DynamicUser=yes
+   AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_ADMIN
+   CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_ADMIN
+   NoNewPrivileges=yes
+   ProtectSystem=strict
+   ProtectHome=yes
+   PrivateDevices=yes
+   ProtectKernelTunables=yes
+   ProtectKernelModules=yes
+   ProtectKernelLogs=yes
+   ProtectControlGroups=yes
+   ProtectClock=yes
+   RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+   RestrictNamespaces=net
+   RestrictRealtime=yes
+   RestrictSUIDSGID=yes
+   LockPersonality=yes
+   MemoryDenyWriteExecute=yes
+   SystemCallArchitectures=native
 
    [Install]
    WantedBy=multi-user.target
    ```
+
+   It names containers only if it can read the Docker socket; to allow
+   that, add `SupplementaryGroups=docker`, which is root-equivalent.
 
 3. Start it:
 
@@ -72,7 +109,8 @@ curl -fsS localhost:9810/metrics | grep arcflow_exporter_info
    sudo systemctl enable --now arcflow-exporter
    ```
 
-Check: the same `curl` as above prints `arcflow_exporter_info`.
+Check: the same `curl` as above prints `arcflow_exporter_info`, and
+`journalctl -u arcflow-exporter` has no `Missing capabilities` warning.
 
 ## Scrape it
 
@@ -82,9 +120,15 @@ Check: the same `curl` as above prints `arcflow_exporter_info`.
    ```yaml
    scrape_configs:
      - job_name: arcflow-exporter
+       honor_labels: true
        static_configs:
-         - targets: ["web-1:9810", "db-1:9810"]
+         - targets: ["10.0.0.5:9810", "10.0.0.6:9810"]
    ```
+
+   `honor_labels` keeps the exporter's `host` and `network` labels when a
+   target label of the same name is set elsewhere; otherwise they arrive as
+   `exported_host` and `exported_network`, and ArcFlow reads the target
+   label's value in their place.
 
 2. Reload the metrics server.
 
@@ -99,6 +143,11 @@ host in ArcFlow. A target without an exporter, such as an SNMP device,
 shows as a device when a host connects to its address.
 
 ## Choose what it publishes
+
+The exporter reads every network namespace on the host, so a container
+running a VPN or a link to another organisation's network publishes those
+peers too. Drop them with the filters below, by their address range or by
+the container's workload key.
 
 Filters run inside the exporter, so filtered data never leaves the host.
 An exclude always wins over an include. For example, to publish only the
@@ -162,9 +211,9 @@ Check: `arcflow_exporter_info` shows the new `version`.
 
 ## Troubleshooting
 
-- **The log says `Not running as root`**: run it as root, or the container
-  with `--privileged` and `--pid host`; otherwise other namespaces and socket
-  owners are missed.
+- **The log says `Missing capabilities`**: grant the ones it names, as in
+  the container or unit above, and run the container with `--pid host`;
+  otherwise other namespaces and socket owners are missed.
 - **Containers show as processes**: mount the Docker socket, or set
   `--docker.socket` to where it is.
 - **A host shows as stale in ArcFlow**: its target is down in your metrics

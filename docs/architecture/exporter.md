@@ -71,7 +71,9 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
   carry no version.
 - Every metric and label comes from `pkg/contract`; a change to them is a
   contract change.
-- Each privilege mode documents what it reads; standard mode needs root or
-  the matching capabilities and read-only access to the container runtime.
+- Needs only `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`, and
+  `CAP_NET_ADMIN`, never root, plus optional read access to the container
+  runtime. A collector needing more updates `missingCaps` and
+  `docs/exporter.md`.
 - On Kubernetes, the pod and Service watch is the exporter's only API-server
   load; it uses shared informers, and the lab measures it at fleet size.
