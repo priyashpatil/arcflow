@@ -783,6 +783,38 @@ function validEdges(nodes: Node[], edges: Edge[]) {
 // next one lands, so cards and frames never mix generations.
 type Gen = Layout & { shape: string; scope: string; frames: Set<string>; parents: Map<string, string | null> };
 
+// readingOrder lists a layout's boxes as a reader goes along the flow:
+// layer by layer, across each layer, every frame followed by its contents.
+function readingOrder(gen: Gen, direction: Direction): string[] {
+  const kids = new Map<string | null, string[]>();
+  for (const id of gen.boxes.keys()) {
+    const p = gen.parents.get(id) ?? null;
+    kids.set(p, [...(kids.get(p) ?? []), id]);
+  }
+  const [f, size] = direction === 'right' || direction === 'left' ? (['x', 'width'] as const) : (['y', 'height'] as const);
+  const a = f === 'x' ? 'y' : 'x';
+  const back = direction === 'left' || direction === 'up';
+  const box = (id: string) => gen.boxes.get(id)!;
+  const reading = (ids: string[]) => {
+    const start = (id: string) => (back ? -(box(id)[f] + box(id)[size]) : box(id)[f]);
+    const layer = new Map<string, number>();
+    let n = -1;
+    let end = -Infinity;
+    for (const id of [...ids].sort((p, q) => start(p) - start(q))) {
+      if (start(id) >= end) n++;
+      end = Math.max(end, start(id) + box(id)[size]);
+      layer.set(id, n);
+    }
+    return [...ids].sort((p, q) => layer.get(p)! - layer.get(q)! || box(p)[a] - box(q)[a]);
+  };
+  const out: string[] = [];
+  const walk = (p: string | null) => {
+    for (const id of reading(kids.get(p) ?? [])) out.push(id), walk(id);
+  };
+  walk(null);
+  return out;
+}
+
 // around is the box holding points.
 function around(pts: XY[]): Box {
   const xs = pts.map((p) => p.x);
@@ -1073,6 +1105,10 @@ function Canvas(props: {
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const depthOf = (n?: Node): number => (n?.parent_id ? 1 + depthOf(byId.get(n.parent_id)) : 0);
     const before = prev.current && prev.current !== gen ? prev.current : undefined;
+    // Only the first card in reading order is in the page's tab sequence, so
+    // Tab into the map lands on it; Tab moves between cards from there.
+    const focusable = (n?: Node) => !!n && (!synthetic(n.id) || canExpand(n));
+    const entry = readingOrder(gen, direction).find((id) => focusable(byId.get(id)));
     return nodes
       .filter((n) => gen.boxes.has(n.id) && gen.parents.get(n.id) === (n.parent_id ?? null))
       .map((n) => ({ n, d: depthOf(n) }))
@@ -1110,6 +1146,7 @@ function Canvas(props: {
           // network the view is inside, stand for no node: nothing to select.
           // An organization's card takes focus, and Enter opens it.
           ...(synthetic(n.id) ? { selectable: false, focusable: canExpand(n) } : {}),
+          ...(focusable(n) ? { domAttributes: { tabIndex: n.id === entry ? 0 : -1 } } : {}),
           selected: sel?.kind === 'node' && sel.id === n.id,
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
@@ -1154,54 +1191,29 @@ function Canvas(props: {
 
   // Tab goes through the cards and their buttons first, then the links,
   // though React Flow puts the links first in the page. Cards go in reading
-  // order along the flow: layer by layer, each frame followed by its
+  // order along the flow (see readingOrder), each frame followed by its
   // buttons and contents; links by their source, then their target.
   const tabOrder = () => {
     const root = wrap.current!;
-    const kids = new Map<string | null, string[]>();
-    for (const id of gen?.boxes.keys() ?? []) {
-      const p = gen!.parents.get(id) ?? null;
-      kids.set(p, [...(kids.get(p) ?? []), id]);
-    }
-    const [f, size] = direction === 'right' || direction === 'left' ? (['x', 'width'] as const) : (['y', 'height'] as const);
-    const a = f === 'x' ? 'y' : 'x';
-    const back = direction === 'left' || direction === 'up';
-    const reading = (ids: string[]) => {
-      const box = (id: string) => gen!.boxes.get(id)!;
-      const start = (id: string) => (back ? -(box(id)[f] + box(id)[size]) : box(id)[f]);
-      const layer = new Map<string, number>();
-      let n = -1;
-      let end = -Infinity;
-      for (const id of [...ids].sort((p, q) => start(p) - start(q))) {
-        if (start(id) >= end) n++;
-        end = Math.max(end, start(id) + box(id)[size]);
-        layer.set(id, n);
-      }
-      return [...ids].sort((p, q) => layer.get(p)! - layer.get(q)! || box(p)[a] - box(q)[a]);
-    };
     const cards: HTMLElement[] = [];
     const at = new Map<string, number>();
-    const walk = (p: string | null) => {
-      for (const id of reading(kids.get(p) ?? [])) {
-        // A frame the map adds takes no focus, but an organization's
-        // toggle does.
-        const el = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
-        if (el) {
-          at.set(id, cards.length);
-          cards.push(...(el.hasAttribute('tabindex') ? [el] : []), ...el.querySelectorAll<HTMLElement>('button'));
-        }
-        walk(id);
+    for (const id of gen ? readingOrder(gen, direction) : []) {
+      // A frame the map adds takes no focus, but an organization's card
+      // does.
+      const el = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
+      if (el) {
+        at.set(id, cards.length);
+        cards.push(...(el.hasAttribute('tabindex') ? [el] : []), ...el.querySelectorAll<HTMLElement>('button'));
       }
-    };
-    walk(null);
+    }
     const ends = new Map(edges.map((e) => [e.id, [at.get(e.source) ?? Infinity, at.get(e.target) ?? Infinity]]));
     const rank = (el: HTMLElement) => ends.get(el.getAttribute('data-id') ?? '') ?? [Infinity, Infinity];
     const links = [...root.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex]')].sort(
       (p, q) => rank(p)[0] - rank(q)[0] || rank(p)[1] - rank(q)[1],
     );
-    // The map's ends in the page's tab sequence, which links are out of.
-    const page = [...root.querySelectorAll<HTMLElement>('.react-flow__node[tabindex="0"], .react-flow__node button')];
-    return { cards, links, order: [...cards, ...links], first: page[0], last: page.at(-1) };
+    // The map's one element in the page's tab sequence.
+    const entry = root.querySelector<HTMLElement>('.react-flow__node[tabindex="0"]') ?? undefined;
+    return { cards, links, order: [...cards, ...links], entry };
   };
   // free is the part of the canvas nothing covers, in canvas pixels: left
   // of the detail panel beside the map or above it as a bottom sheet, below
@@ -1369,7 +1381,7 @@ function Canvas(props: {
       return ev.key === '-' ? flow.zoomOut({ duration: 200 }) : flow.zoomIn({ duration: 200 });
     }
     if (ev.key === 'Tab' && wrap.current) {
-      const { order, first, last } = tabOrder();
+      const { order, entry } = tabOrder();
       const i = order.indexOf(el as HTMLElement);
       if (i < 0) return;
       const next = order[i + (ev.shiftKey ? -1 : 1)];
@@ -1377,9 +1389,8 @@ function Canvas(props: {
         ev.preventDefault();
         next.focus();
       } else {
-        // Leaving the map: the browser moves on from the map's first or
-        // last element in the page.
-        (ev.shiftKey ? first : last)?.focus();
+        // Leaving the map: the browser moves on from its entry card.
+        entry?.focus();
       }
       return;
     }

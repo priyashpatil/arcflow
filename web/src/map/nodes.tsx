@@ -59,6 +59,8 @@ function ToggleButton({ data, close }: { data: NodeData; close?: boolean }) {
   return (
     <button
       className="expand nodrag"
+      // Reached by Tab within the map, not the page's own sequence.
+      tabIndex={-1}
       title={close ? `Close ${data.node.name}` : `Show what is inside ${data.node.name}`}
       onClick={(e) => {
         e.stopPropagation();
