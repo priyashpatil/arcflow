@@ -185,9 +185,10 @@ func TestSharedAddressBelongsToNoHost(t *testing.T) {
 	}
 }
 
-// Public peers in a published range share one external named by it, which
-// takes over their own externals; a network peer outside every range is an
-// external of its own; replay resolves to the same edges.
+// Outside peers are named in order: by the domain they were dialed by
+// (refined by a published range of the same organization), by a published
+// range, by a likely one, or else as the Internet, which lists them. A named
+// peer leaves the Internet's list; replay resolves to the same edges.
 func TestProviderExternals(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -217,14 +218,22 @@ func TestProviderExternals(t *testing.T) {
 		}
 	}
 	s := New(pool, win, ipranges.New(ipranges.Config{Dir: dir}))
-	st.Conns = append(st.Conns, conn("151.101.2.2", 443), conn("52.219.64.0/24", 443), conn("198.51.100.0/24", 443), conn("20.207.73.0/24", 443))
+	named := func(peer, domain, names string) topology.Conn {
+		c := conn(peer, 443)
+		c.PeerDomain, c.PeerNames = domain, names
+		return c
+	}
+	st.Conns = append(st.Conns, conn("151.101.2.2", 443), conn("52.219.64.0/24", 443), conn("198.51.100.0/24", 443), conn("20.207.73.0/24", 443),
+		named("52.219.64.0/24", "amazonaws.com", "s3.ap-south-1.amazonaws.com"),
+		named("public", "backblazeb2.com", "s3.eu-central-003.backblazeb2.com"),
+		named("151.101.3.3", "example.com", "shop.example.com"))
 	for i := range 2 {
 		if _, err := s.Apply(ctx, st, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	rows, err := pool.Query(ctx, `SELECT n.key || ' ' || n.name FROM edges e JOIN nodes n ON n.id = e.to_node_id
+	rows, err := pool.Query(ctx, `SELECT DISTINCT n.key || ' ' || n.name || ' ' || COALESCE(n.attributes->>'org', '-') FROM edges e JOIN nodes n ON n.id = e.to_node_id
 		WHERE e.archived_at IS NULL AND n.archived_at IS NULL ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
@@ -236,25 +245,33 @@ func TestProviderExternals(t *testing.T) {
 		got = append(got, v)
 	}
 	want := []string{
-		"external:lab/198.51.100.0/24 198.51.100.0/24",
-		"external:lab/ranges/aws/s3/ap-south-1 AWS S3 ap-south-1",
-		"external:lab/ranges/fastly/-/- Fastly",
-		"external:lab/ranges/github/api/-/likely Likely GitHub API",
+		"external:lab/domains/amazonaws.com/s3/ap-south-1 AWS S3 ap-south-1 AWS",
+		"external:lab/domains/backblazeb2.com backblazeb2.com Backblaze",
+		"external:lab/domains/example.com example.com Fastly",
+		"external:lab/public Internet Internet",
+		"external:lab/ranges/aws/s3/ap-south-1 AWS S3 ap-south-1 AWS",
+		"external:lab/ranges/fastly/-/- Fastly Fastly",
+		"external:lab/ranges/github/api/-/likely Likely GitHub API GitHub",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("peers:\n got  %q\n want %q", got, want)
 	}
-	var archived bool
-	pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = 'external:lab/151.101.1.1'`).Scan(&archived)
-	if !archived {
-		t.Error("the address's own external stayed on the map")
+	var eps []string
+	var names string
+	pool.QueryRow(ctx, `SELECT endpoints FROM nodes WHERE key = 'external:lab/public'`).Scan(&eps)
+	if want := []string{"lab/198.51.100.0/24"}; !slices.Equal(eps, want) {
+		t.Errorf("the Internet lists %q, want %q", eps, want)
+	}
+	pool.QueryRow(ctx, `SELECT attributes->>'names' FROM nodes WHERE key = 'external:lab/domains/backblazeb2.com'`).Scan(&names)
+	if names != "s3.eu-central-003.backblazeb2.com" {
+		t.Errorf("domain names %q", names)
 	}
 
 	links, err := s.Resolve(ctx, st.Conns)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(links) != 5 {
-		t.Errorf("replay resolved %d of 5 connections", len(links))
+	if len(links) != len(st.Conns) {
+		t.Errorf("replay resolved %d of %d connections", len(links), len(st.Conns))
 	}
 }

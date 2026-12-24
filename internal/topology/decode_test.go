@@ -137,3 +137,32 @@ func TestConnViaInterface(t *testing.T) {
 		t.Errorf("via = %v, want %v", got, want)
 	}
 }
+
+// A connection to a named public peer carries its domain and the full names
+// published for that peer and domain.
+func TestConnPeerDomain(t *testing.T) {
+	s := func(l ...string) promql.Sample {
+		m := map[string]string{contract.LabelNetwork: "n", contract.LabelHost: "a"}
+		for i := 0; i+1 < len(l); i += 2 {
+			m[l[i]] = l[i+1]
+		}
+		return promql.Sample{Labels: m, Value: 1}
+	}
+	name := func(n string) promql.Sample {
+		return s(contract.LabelPeer, "public", contract.LabelPeerDomain, "amazonaws.com", contract.LabelName, n)
+	}
+	f := &fake{res: map[string][]promql.Sample{
+		contract.ExporterInfo: {s(contract.LabelContract, contract.Version, "instance", "a:9810")},
+		contract.WorkloadInfo: {s(contract.LabelWorkload, "w")},
+		"max by (network, host, workload, proto": {s(contract.LabelWorkload, "w", contract.LabelProto, "tcp",
+			contract.LabelDirection, contract.DirectionOutbound, contract.LabelPeer, "public", contract.LabelPeerDomain, "amazonaws.com", contract.LabelPort, "443")},
+		"max by (network, peer, peer_domain, name)": {name("sts.amazonaws.com"), name("s3.ap-south-1.amazonaws.com")},
+	}}
+	st, err := Poll(context.Background(), f, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Conns) != 1 || st.Conns[0].PeerDomain != "amazonaws.com" || st.Conns[0].PeerNames != "s3.ap-south-1.amazonaws.com, sts.amazonaws.com" {
+		t.Errorf("conns = %+v", st.Conns)
+	}
+}

@@ -17,7 +17,7 @@ const archiveClaimedExternals = `-- name: ArchiveClaimedExternals :exec
 WITH gone AS (
     UPDATE nodes SET archived_at = $1::timestamptz
     WHERE type IN ('external', 'device') AND key NOT LIKE '%/public' AND archived_at IS NULL
-      AND cardinality(endpoints) = 0 AND attributes->>'provider' IS NULL
+      AND cardinality(endpoints) = 0 AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL
     RETURNING id
 )
 UPDATE edges SET archived_at = $1::timestamptz
@@ -26,7 +26,7 @@ WHERE archived_at IS NULL
 `
 
 // A device or external whose address another node now owns leaves the map,
-// with its edges. The Internet and provider externals have no addresses.
+// with its edges. The Internet, domain, and provider externals need none.
 func (q *Queries) ArchiveClaimedExternals(ctx context.Context, now time.Time) error {
 	_, err := q.db.Exec(ctx, archiveClaimedExternals, now)
 	return err
@@ -356,7 +356,7 @@ WITH input AS (
     SELECT i.ord,
            CASE
              WHEN i.form = 'public' THEN
-               (SELECT id FROM nodes WHERE key = 'external:' || i.network || '/public')
+               (SELECT id FROM nodes WHERE key = COALESCE(NULLIF(i.range_key, ''), 'external:' || i.network || '/public'))
              WHEN i.form = 'workload' THEN
                (SELECT id FROM nodes WHERE key = 'workload:' || i.network || '/' || i.peer)
              ELSE COALESCE(CASE WHEN i.form = 'ip' THEN resolve_peer_ip(i.network, i.peer, i.proto, i.port) END,
@@ -410,9 +410,10 @@ type ResolveConnectionsRow struct {
 }
 
 // One row per input connection, in input order, with both ends resolved;
-// one branch per peer form, which the caller gives (topology.PeerForm). An
-// address or network no node owns resolves to its provider external, by
-// range_key, when it has one. to_id is NULL when the peer is unknown.
+// one branch per peer form, which the caller gives (topology.PeerForm). A
+// public peer, or an address or network no node owns, resolves to the
+// external outside names, by range_key, when it has one. to_id is NULL
+// when the peer is unknown.
 func (q *Queries) ResolveConnections(ctx context.Context, arg ResolveConnectionsParams) ([]ResolveConnectionsRow, error) {
 	rows, err := q.db.Query(ctx, resolveConnections,
 		arg.Networks,
@@ -459,7 +460,7 @@ FROM (SELECT unnest($1::text[]) AS network, unnest($2::text[]) AS peer,
              unnest($3::text[]) AS proto, unnest($4::int[]) AS port) p
 LEFT JOIN nodes n ON n.id = resolve_peer_ip(p.network, p.peer, p.proto, p.port)
 WHERE n.id IS NULL
-   OR n.key IN ('device:' || p.network || '/' || p.peer, 'external:' || p.network || '/' || p.peer)
+   OR n.key IN ('device:' || p.network || '/' || p.peer, 'external:' || p.network || '/' || p.peer, 'external:' || p.network || '/public')
 `
 
 type UnresolvedPeerIPsParams struct {
@@ -475,7 +476,8 @@ type UnresolvedPeerIPsRow struct {
 }
 
 // Peer IPs no host or workload explains: unknown, or known only as their own
-// device or external node, which the caller upserts to keep it seen.
+// device or external node or as one the Internet lists, which the caller
+// upserts to keep it seen.
 func (q *Queries) UnresolvedPeerIPs(ctx context.Context, arg UnresolvedPeerIPsParams) ([]UnresolvedPeerIPsRow, error) {
 	rows, err := q.db.Query(ctx, unresolvedPeerIPs,
 		arg.Networks,

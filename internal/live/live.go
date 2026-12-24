@@ -79,7 +79,7 @@ type Snapshot struct {
 
 // ConnLabels identify one connection series apart from its flow and the
 // labels a scraper adds.
-const ConnLabels = "network, host, workload, proto, direction, peer, peer_host, port"
+const ConnLabels = "network, host, workload, proto, direction, peer, peer_host, peer_domain, port"
 
 // The live queries: small, outbound traffic only plus inbound from clients
 // without exporters, flows summed, idle links dropped, and duplicates from
@@ -205,15 +205,15 @@ func pointAt(ps []promql.Point, t time.Time, step time.Duration) (float64, bool)
 }
 
 type connID struct {
-	network, host, workload, proto, direction, peer, peerHost string
-	port                                                      int
+	network, host, workload, proto, direction, peer, peerHost, peerDomain string
+	port                                                                  int
 }
 
 func linkIndex(links []store.Link) map[connID][]Pair {
 	idx := map[connID][]Pair{}
 	for _, l := range links {
 		c := l.Conn
-		id := connID{c.Network, c.Host, c.Workload, c.Proto, c.Direction, c.Peer, c.PeerHost, c.Port}
+		id := connID{c.Network, c.Host, c.Workload, c.Proto, c.Direction, c.Peer, c.PeerHost, c.PeerDomain, c.Port}
 		idx[id] = append(idx[id], Pair{l.EdgeID, l.FromHost, l.ToHost})
 	}
 	return idx
@@ -224,7 +224,7 @@ func decode(res map[string][]promql.Sample, idx map[connID][]Pair, src Source, t
 	conn := func(l map[string]string) connID {
 		port, _ := strconv.Atoi(l[contract.LabelPort])
 		return connID{l[contract.LabelNetwork], l[contract.LabelHost], l[contract.LabelWorkload], l[contract.LabelProto],
-			l[contract.LabelDirection], l[contract.LabelPeer], l[contract.LabelPeerHost], port}
+			l[contract.LabelDirection], l[contract.LabelPeer], l[contract.LabelPeerHost], l[contract.LabelPeerDomain], port}
 	}
 	for _, r := range res["traffic"] {
 		for _, p := range idx[conn(r.Labels)] {
@@ -242,7 +242,7 @@ func decode(res map[string][]promql.Sample, idx map[connID][]Pair, src Source, t
 	}
 	for _, r := range res["unix"] {
 		c := topology.UnixConn(r.Labels)
-		for _, p := range idx[connID{c.Network, c.Host, c.Workload, c.Proto, c.Direction, c.Peer, c.PeerHost, 0}] {
+		for _, p := range idx[connID{c.Network, c.Host, c.Workload, c.Proto, c.Direction, c.Peer, c.PeerHost, "", 0}] {
 			tr := s.Pairs[p]
 			tr.Connections += int(r.Value)
 			s.Pairs[p] = tr

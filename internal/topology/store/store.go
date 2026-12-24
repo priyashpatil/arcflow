@@ -130,7 +130,8 @@ func slug(s string) string {
 	}, s)
 }
 
-// netKey is the external for a network peer no published range holds.
+// netKey is the external of its own an address or network peer had, or has
+// when it is private and nothing else names it.
 func netKey(network, peer string) string { return "external:" + network + "/" + peer }
 
 func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ipranges.Ranges, now time.Time) ([]Link, error) {
@@ -198,9 +199,9 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 	}
 
 	// Peers no node explains become devices (an `up` target has their
-	// address), provider externals (a published range holds them), or
-	// externals of their own; public peers share one external per network.
-	// A peer that gains a provider releases its own external.
+	// address), or are named outside the network (see outside); a private
+	// one no range holds is an external of its own. A peer named outside
+	// releases the external of its own it may have had.
 	var ipPeers db.UnresolvedPeerIPsParams
 	others := map[string]nodeRow{}
 	var released []string
@@ -211,41 +212,43 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 			ipPeers.Peers = append(ipPeers.Peers, c.Peer)
 			ipPeers.Protos = append(ipPeers.Protos, c.Proto)
 			ipPeers.Ports = append(ipPeers.Ports, int32(c.Port))
-		case topology.PeerNet:
-			k := netKey(c.Network, c.Peer)
-			if rn, ok := rangeNode(ranges, c.Network, c.Peer); ok {
-				others[rn.key] = rn
-				released = append(released, k)
-			} else {
-				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: c.Peer,
-					endpoints: []string{c.Network + "/" + c.Peer}}
+		case topology.PeerNet, topology.PeerPublic:
+			if r, ok := outside(ranges, c); ok {
+				merge(others, r)
 			}
-		case topology.PeerPublic:
-			k := "external:" + c.Network + "/public"
-			others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: "Internet"}
+			if topology.PeerForm(c.Peer) == topology.PeerNet {
+				released = append(released, netKey(c.Network, c.Peer))
+			}
 		}
 	}
 	if len(ipPeers.Peers) > 0 {
-		unresolved, err := q.UnresolvedPeerIPs(ctx, ipPeers)
+		rows, err := q.UnresolvedPeerIPs(ctx, ipPeers)
 		if err != nil {
 			return nil, fmt.Errorf("find unresolved peers: %w", err)
+		}
+		unresolved := map[string]bool{}
+		for _, u := range rows {
+			unresolved[u.Network+"/"+u.Peer] = true
 		}
 		targets := map[string]topology.Target{}
 		for _, t := range st.Targets {
 			targets[t.Address] = t
 		}
-		for _, u := range unresolved {
-			ep := []string{u.Network + "/" + u.Peer}
-			if t, ok := targets[u.Peer]; ok {
-				k := "device:" + u.Network + "/" + u.Peer
-				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + u.Network, name: u.Peer,
-					attrs: map[string]string{"job": t.Job, "instance": t.Instance}, endpoints: ep}
-			} else if rn, ok := rangeNode(ranges, u.Network, u.Peer); ok {
-				others[rn.key] = rn
-				released = append(released, "external:"+u.Network+"/"+u.Peer)
+		for _, c := range st.Conns {
+			ep := c.Network + "/" + c.Peer
+			if topology.PeerForm(c.Peer) != topology.PeerIP || !unresolved[ep] {
+				continue
+			}
+			if t, ok := targets[c.Peer]; ok {
+				k := "device:" + ep
+				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + c.Network, name: c.Peer,
+					attrs: map[string]string{"job": t.Job, "instance": t.Instance}, endpoints: []string{ep}}
+			} else if r, ok := outside(ranges, c); ok {
+				merge(others, r)
+				released = append(released, netKey(c.Network, c.Peer))
 			} else {
-				k := "external:" + u.Network + "/" + u.Peer
-				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + u.Network, name: u.Peer, endpoints: ep}
+				k := netKey(c.Network, c.Peer)
+				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: c.Peer, endpoints: []string{ep}}
 			}
 		}
 	}
@@ -306,8 +309,8 @@ func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *
 		p.WorkloadKeys = append(p.WorkloadKeys, workloadKey(c.Network, c.Workload))
 		p.HostKeys = append(p.HostKeys, hostKey(c.Network, c.Host))
 		form, rangeKey := topology.PeerForm(c.Peer), ""
-		if rn, ok := rangeNode(ranges, c.Network, c.Peer); ok && (form == topology.PeerIP || form == topology.PeerNet) {
-			rangeKey = rn.key
+		if r, ok := outside(ranges, c); ok && form != topology.PeerWorkload {
+			rangeKey = r.key
 		} else if form == topology.PeerNet {
 			rangeKey = netKey(c.Network, c.Peer)
 		}

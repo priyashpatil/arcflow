@@ -42,6 +42,9 @@ type Workload struct {
 type Conn struct {
 	Network, Host, Workload, Proto, Direction, Peer, PeerHost string
 	Port                                                      int
+	// PeerDomain is the registered domain an outbound public peer was
+	// dialed by, and PeerNames the full names under it, joined by ", ".
+	PeerDomain, PeerNames string
 	// Via is the interface of the host address an outbound IP peer is,
 	// such as wg0, when one host in the poll has that address.
 	Via string
@@ -80,11 +83,12 @@ func structureQueries(sel string) map[string]string {
 		"workloads": Series(contract.WorkloadInfo, sel),
 		"listeners": Series(contract.Listener, sel, `netns="host"`),
 		"mappings":  Series(contract.PortMapping, sel),
-		"conns": `max by (network, host, workload, proto, direction, peer, peer_host, port) (max_over_time(` +
-			Series(contract.Connections, sel) + `[5m])) > 0 or max by (network, host, workload, proto, direction, peer, peer_host, port) (increase(` +
+		"conns": `max by (network, host, workload, proto, direction, peer, peer_host, peer_domain, port) (max_over_time(` +
+			Series(contract.Connections, sel) + `[5m])) > 0 or max by (network, host, workload, proto, direction, peer, peer_host, peer_domain, port) (increase(` +
 			Series(contract.ConnectionBytes, sel) + `[5m])) > 0`,
-		"unix": `max by (network, host, workload, peer) (max_over_time(` + Series(contract.UnixConnections, sel) + `[5m])) > 0`,
-		"up":   `up`,
+		"names": `max by (network, peer, peer_domain, name) (max_over_time(` + Series(contract.PeerName, sel) + `[5m]))`,
+		"unix":  `max by (network, host, workload, peer) (max_over_time(` + Series(contract.UnixConnections, sel) + `[5m])) > 0`,
+		"up":    `up`,
 	}
 }
 
@@ -228,12 +232,21 @@ func Decode(res map[string][]promql.Sample) Structure {
 			exporterAddrs[h.Network+"/"+a] = true
 		}
 	}
+	names := map[[3]string][]string{} // network, peer, domain -> names
+	for _, r := range res["names"] {
+		l := r.Labels
+		k := [3]string{l[contract.LabelNetwork], l[contract.LabelPeer], l[contract.LabelPeerDomain]}
+		names[k] = append(names[k], l[contract.LabelName])
+	}
 	for _, r := range res["conns"] {
 		l := r.Labels
 		c := Conn{
 			Network: l[contract.LabelNetwork], Host: l[contract.LabelHost], Workload: l[contract.LabelWorkload],
 			Proto: l[contract.LabelProto], Direction: l[contract.LabelDirection],
-			Peer: l[contract.LabelPeer], PeerHost: l[contract.LabelPeerHost],
+			Peer: l[contract.LabelPeer], PeerHost: l[contract.LabelPeerHost], PeerDomain: l[contract.LabelPeerDomain],
+		}
+		if c.PeerDomain != "" {
+			c.PeerNames = strings.Join(slices.Compact(slices.Sorted(slices.Values(names[[3]string{c.Network, c.Peer, c.PeerDomain}]))), ", ")
 		}
 		port, err := strconv.Atoi(l[contract.LabelPort])
 		// A protocol outside the contract would fail the whole write.

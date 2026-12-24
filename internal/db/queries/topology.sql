@@ -32,11 +32,11 @@ WHERE n.key = ANY(sqlc.arg(keys)::text[]) AND o.id <> n.id AND o.endpoints && n.
 
 -- name: ArchiveClaimedExternals :exec
 -- A device or external whose address another node now owns leaves the map,
--- with its edges. The Internet and provider externals have no addresses.
+-- with its edges. The Internet, domain, and provider externals need none.
 WITH gone AS (
     UPDATE nodes SET archived_at = sqlc.arg(now)::timestamptz
     WHERE type IN ('external', 'device') AND key NOT LIKE '%/public' AND archived_at IS NULL
-      AND cardinality(endpoints) = 0 AND attributes->>'provider' IS NULL
+      AND cardinality(endpoints) = 0 AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL
     RETURNING id
 )
 UPDATE edges SET archived_at = sqlc.arg(now)::timestamptz
@@ -51,26 +51,28 @@ WHERE key = ANY(sqlc.arg(keys)::text[]) AND type = 'external' AND cardinality(en
 
 -- name: UnresolvedPeerIPs :many
 -- Peer IPs no host or workload explains: unknown, or known only as their own
--- device or external node, which the caller upserts to keep it seen.
+-- device or external node or as one the Internet lists, which the caller
+-- upserts to keep it seen.
 SELECT DISTINCT p.network::text AS network, p.peer::text AS peer
 FROM (SELECT unnest(sqlc.arg(networks)::text[]) AS network, unnest(sqlc.arg(peers)::text[]) AS peer,
              unnest(sqlc.arg(protos)::text[]) AS proto, unnest(sqlc.arg(ports)::int[]) AS port) p
 LEFT JOIN nodes n ON n.id = resolve_peer_ip(p.network, p.peer, p.proto, p.port)
 WHERE n.id IS NULL
-   OR n.key IN ('device:' || p.network || '/' || p.peer, 'external:' || p.network || '/' || p.peer);
+   OR n.key IN ('device:' || p.network || '/' || p.peer, 'external:' || p.network || '/' || p.peer, 'external:' || p.network || '/public');
 
 -- name: ResolveConnections :many
 -- One row per input connection, in input order, with both ends resolved;
--- one branch per peer form, which the caller gives (topology.PeerForm). An
--- address or network no node owns resolves to its provider external, by
--- range_key, when it has one. to_id is NULL when the peer is unknown.
+-- one branch per peer form, which the caller gives (topology.PeerForm). A
+-- public peer, or an address or network no node owns, resolves to the
+-- external outside names, by range_key, when it has one. to_id is NULL
+-- when the peer is unknown.
 WITH input AS (
     SELECT unnest(sqlc.arg(networks)::text[]) AS network, unnest(sqlc.arg(workload_keys)::text[]) AS workload_key, unnest(sqlc.arg(host_keys)::text[]) AS host_key, unnest(sqlc.arg(peers)::text[]) AS peer, unnest(sqlc.arg(forms)::text[]) AS form, unnest(sqlc.arg(range_keys)::text[]) AS range_key, unnest(sqlc.arg(peer_hosts)::text[]) AS peer_host, unnest(sqlc.arg(protos)::text[]) AS proto, unnest(sqlc.arg(ports)::int[]) AS port, unnest(sqlc.arg(ords)::int[]) AS ord
 ), resolved AS (
     SELECT i.ord,
            CASE
              WHEN i.form = 'public' THEN
-               (SELECT id FROM nodes WHERE key = 'external:' || i.network || '/public')
+               (SELECT id FROM nodes WHERE key = COALESCE(NULLIF(i.range_key, ''), 'external:' || i.network || '/public'))
              WHEN i.form = 'workload' THEN
                (SELECT id FROM nodes WHERE key = 'workload:' || i.network || '/' || i.peer)
              ELSE COALESCE(CASE WHEN i.form = 'ip' THEN resolve_peer_ip(i.network, i.peer, i.proto, i.port) END,

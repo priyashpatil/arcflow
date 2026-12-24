@@ -387,7 +387,7 @@ func (s *Server) registerNodes() {
 					}
 					sel = append(sel, labels(contract.LabelNetwork, c.Network, contract.LabelHost, c.Host,
 						contract.LabelWorkload, c.Workload, contract.LabelProto, c.Proto, contract.LabelDirection, c.Direction,
-						contract.LabelPeer, c.Peer, contract.LabelPort, strconv.Itoa(c.Port)))
+						contract.LabelPeer, c.Peer, contract.LabelPeerDomain, c.PeerDomain, contract.LabelPort, strconv.Itoa(c.Port)))
 				}
 			}
 			first := d.Links[0]
@@ -504,8 +504,9 @@ func labels(kv ...string) string {
 	return strings.Join(parts, ",")
 }
 
-// nodeSelectors picks the exporter series a node's traffic shows in; a
-// provider external's are those of the peers its edges carry.
+// nodeSelectors picks the exporter series a node's traffic shows in; those
+// of an external that stands for many peers, such as a domain, a provider,
+// or the Internet, are the peers its edges carry.
 func nodeSelectors(n NodeRow, edges []db.Edge, s *Server) []string {
 	typ, rest, _ := strings.Cut(n.Key, ":")
 	network, local, _ := strings.Cut(rest, "/")
@@ -517,24 +518,18 @@ func nodeSelectors(n NodeRow, edges []db.Edge, s *Server) []string {
 	case "workload":
 		return []string{labels(contract.LabelNetwork, network, contract.LabelWorkload, local)}
 	case "device", "external":
-		if n.Attributes["provider"] == "" {
+		if n.Attributes["org"] == "" {
 			return []string{labels(contract.LabelNetwork, network, contract.LabelPeer, local)}
 		}
-		var peers []string
-		seen := map[string]bool{}
+		var sel []string
 		for _, e := range edges {
 			for _, l := range s.polls.LinksOf(e.ID) {
-				if p := l.Conn.Peer; !seen[p] && len(peers) < 50 {
-					seen[p] = true
-					peers = append(peers, regexp.QuoteMeta(p))
-				}
+				sel = append(sel, labels(contract.LabelNetwork, network, contract.LabelPeer, l.Conn.Peer, contract.LabelPeerDomain, l.Conn.PeerDomain))
 			}
 		}
-		if len(peers) == 0 {
-			return nil
-		}
-		slices.Sort(peers)
-		return []string{labels(contract.LabelNetwork, network) + "," + contract.LabelPeer + "=~" + strconv.Quote(strings.Join(peers, "|"))}
+		slices.Sort(sel)
+		sel = slices.Compact(sel)
+		return sel[:min(len(sel), maxSparkSeries)]
 	case "group":
 		st, _ := s.polls.Hub.Current()
 		if st.Graph == nil || st.Graph.ByKey[n.Key] == nil {
