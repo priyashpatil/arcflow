@@ -57,6 +57,7 @@ import {
   outsideRegion,
   nodeSize,
   outsideId,
+  zoneFrames,
   placeStubs,
   synthetic,
   systemServices,
@@ -876,7 +877,10 @@ function Canvas(props: {
   const nodes = useKeep(
     useMemo(
       () =>
-        outsideRegion(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1)), data.edges ?? []),
+        outsideRegion(
+          zoneFrames(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1))),
+          data.edges ?? [],
+        ),
       [data.nodes, data.edges, data.path],
     ),
   );

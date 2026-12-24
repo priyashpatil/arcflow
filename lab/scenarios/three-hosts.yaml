@@ -1,17 +1,20 @@
 # A small shop: a web tier, an API, and a database host, plus a switch, a
-# private peer without an exporter, and a worker that joins later.
+# private peer without an exporter, and a worker that joins later. The hosts
+# share a private /24 they talk over, and a public /20 they never use.
 network: lab
 
 hosts:
   - name: web-1
-    address: 10.10.0.11
+    address: 10.10.0.11/24
+    interfaces: { eth1: 198.51.100.11/20 }
     labels: { site: blr-1, env: lab }
     workloads:
       - { key: compose/shop/web, kind: compose, group: shop, role: frontend,
           name: web, image: "nginx:1.27", listen: [tcp/80] }
 
   - name: app-1
-    address: 10.10.0.21
+    address: 10.10.0.21/24
+    interfaces: { eth1: 198.51.100.21/20 }
     labels: { site: blr-1, env: lab }
     workloads:
       - { key: compose/shop/api, kind: compose, group: shop, role: backend,
@@ -20,7 +23,8 @@ hosts:
           name: node_exporter.service, listen: [tcp/9100] }
 
   - name: db-1
-    address: 10.10.0.31
+    address: 10.10.0.31/24
+    interfaces: { eth1: 198.51.100.31/20 }
     labels: { site: blr-1, env: lab }
     workloads:
       - { key: compose/shop/db, kind: compose, group: shop, role: database,
@@ -29,7 +33,7 @@ hosts:
           name: cache, image: "redis:7", listen: [tcp/6379] }
 
   - name: worker-1
-    address: 10.10.0.41
+    address: 10.10.0.41/24
     labels: { site: blr-1, env: lab }
     join_at: 4m
     workloads:

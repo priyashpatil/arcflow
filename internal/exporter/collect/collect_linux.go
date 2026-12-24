@@ -98,7 +98,13 @@ func readNamespace(f *os.File, own bool, c Collectors, errs func(string, error))
 		if !ok || ip.IsLinkLocalUnicast() {
 			continue
 		}
-		ns.Addrs = append(ns.Addrs, Addr{Interface: names[a.LinkIndex], IP: ip.Unmap()})
+		ad := Addr{Interface: names[a.LinkIndex], IP: ip.Unmap()}
+		if a.IPNet != nil {
+			if ones, bits := a.Mask.Size(); bits == ad.IP.BitLen() {
+				ad.Prefix = netip.PrefixFrom(ad.IP, ones).Masked()
+			}
+		}
+		ns.Addrs = append(ns.Addrs, ad)
 	}
 
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {

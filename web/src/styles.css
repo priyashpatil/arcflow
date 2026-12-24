@@ -804,6 +804,30 @@ h3 small {
 .frame.degraded {
   border-color: var(--degraded);
 }
+/* A zone inside a network: a subtle tint of its own, and a solid edge. */
+.frame.zone {
+  border-style: solid;
+  background: var(--zone-bg);
+}
+.frame.zone:not(.degraded, .down) {
+  border-color: var(--zone-edge);
+}
+.frame.zone.tint-0 {
+  --zone-bg: rgba(59, 130, 246, 0.06);
+  --zone-edge: rgba(59, 130, 246, 0.28);
+}
+.frame.zone.tint-1 {
+  --zone-bg: rgba(60, 207, 142, 0.055);
+  --zone-edge: rgba(60, 207, 142, 0.26);
+}
+.frame.zone.tint-2 {
+  --zone-bg: rgba(168, 120, 255, 0.06);
+  --zone-edge: rgba(168, 120, 255, 0.28);
+}
+.frame.zone.tint-3 {
+  --zone-bg: rgba(242, 176, 65, 0.05);
+  --zone-edge: rgba(242, 176, 65, 0.26);
+}
 .frame.down {
   border-color: var(--down);
 }

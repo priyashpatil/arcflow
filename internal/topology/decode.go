@@ -5,6 +5,7 @@ package topology
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -29,6 +30,7 @@ type Host struct {
 	Network, Name, Instance string
 	Addrs                   []string          // network-scope addresses
 	Ifaces                  map[string]string // interface by address
+	Subnets                 map[string]string // subnet by address, when the exporter reports it
 	Attrs                   map[string]string
 }
 
@@ -162,6 +164,12 @@ func Decode(res map[string][]promql.Sample) Structure {
 					h.Ifaces = map[string]string{}
 				}
 				h.Ifaces[a.Unmap().String()] = l[contract.LabelInterface]
+				if p, err := netip.ParsePrefix(l[contract.LabelPrefix]); err == nil && p.Contains(a.Unmap()) {
+					if h.Subnets == nil {
+						h.Subnets = map[string]string{}
+					}
+					h.Subnets[a.Unmap().String()] = p.Masked().String()
+				}
 			}
 		}
 	}
@@ -269,6 +277,7 @@ func Decode(res map[string][]promql.Sample) Structure {
 			s.Conns = append(s.Conns, c)
 		}
 	}
+	zones(slices.Collect(maps.Values(hosts)), s.Conns)
 
 	for _, r := range res["up"] {
 		inst := r.Labels["instance"]
@@ -293,6 +302,92 @@ func Decode(res map[string][]promql.Sample) Structure {
 		return strings.Compare(a.Network+"/"+a.Key+"/"+a.Host, b.Network+"/"+b.Key+"/"+b.Host)
 	})
 	return s
+}
+
+// zones sets each host's zone attribute: the subnet it shares with another
+// host when traffic between hosts flows over that subnet, as when one
+// dials the other's address on it. A subnet hosts share but never talk
+// over, such as a provider's public range, makes no zone. A host on
+// several zones joins the one most of its links run over.
+func zones(hosts []*Host, conns []Conn) {
+	byName := map[string]*Host{}
+	owner := map[string]*Host{} // network/address -> the one host that has it
+	for _, h := range hosts {
+		byName[h.Network+"/"+h.Name] = h
+		for _, a := range h.Addrs {
+			k := h.Network + "/" + a
+			if _, shared := owner[k]; shared {
+				owner[k] = nil
+			} else {
+				owner[k] = h
+			}
+		}
+	}
+	// on reports whether h has an address in subnet.
+	on := func(h *Host, subnet string) bool {
+		for _, s := range h.Subnets {
+			if s == subnet {
+				return true
+			}
+		}
+		return false
+	}
+	type zone struct{ network, subnet string }
+	used := map[zone]bool{}
+	links := map[*Host]map[string]int{} // host -> subnet -> links over it
+	for _, c := range conns {
+		if c.Direction != contract.DirectionOutbound || PeerForm(c.Peer) != PeerIP {
+			continue
+		}
+		from, to := byName[c.Network+"/"+c.Host], owner[c.Network+"/"+c.Peer]
+		if from == nil || to == nil || from == to {
+			continue
+		}
+		subnet := to.Subnets[c.Peer]
+		if subnet == "" || !on(from, subnet) {
+			continue
+		}
+		used[zone{c.Network, subnet}] = true
+		for _, h := range []*Host{from, to} {
+			if links[h] == nil {
+				links[h] = map[string]int{}
+			}
+			links[h][subnet]++
+		}
+	}
+	members := map[zone]int{}
+	for _, h := range hosts {
+		for _, s := range slices.Compact(slices.Sorted(maps.Values(h.Subnets))) {
+			members[zone{h.Network, s}]++
+		}
+	}
+	pick := map[*Host]string{}
+	for _, h := range hosts {
+		best := ""
+		for _, s := range slices.Compact(slices.Sorted(maps.Values(h.Subnets))) {
+			z := zone{h.Network, s}
+			if !used[z] || members[z] < 2 {
+				continue
+			}
+			if best == "" || links[h][s] > links[h][best] ||
+				(links[h][s] == links[h][best] && members[z] > members[zone{h.Network, best}]) {
+				best = s
+			}
+		}
+		if best != "" {
+			pick[h] = best
+		}
+	}
+	// A zone its members all left for another is no zone.
+	picked := map[zone]int{}
+	for h, s := range pick {
+		picked[zone{h.Network, s}]++
+	}
+	for h, s := range pick {
+		if picked[zone{h.Network, s}] >= 2 {
+			h.Attrs["zone"] = s
+		}
+	}
 }
 
 // UnixConn reads a Unix connection series as a connection from the client to

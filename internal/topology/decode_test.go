@@ -3,6 +3,7 @@ package topology
 import (
 	"context"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -164,5 +165,56 @@ func TestConnPeerDomain(t *testing.T) {
 	}
 	if len(st.Conns) != 1 || st.Conns[0].PeerDomain != "amazonaws.com" || st.Conns[0].PeerNames != "s3.ap-south-1.amazonaws.com, sts.amazonaws.com" {
 		t.Errorf("conns = %+v", st.Conns)
+	}
+}
+
+// Hosts on a subnet that traffic between them runs over share a zone. A
+// subnet they share but never talk over, such as a provider's public range
+// or an anchor range, makes none, and neither does an address without a
+// reported prefix.
+func TestZones(t *testing.T) {
+	s := func(l ...string) promql.Sample {
+		m := map[string]string{contract.LabelNetwork: "n"}
+		for i := 0; i+1 < len(l); i += 2 {
+			m[l[i]] = l[i+1]
+		}
+		return promql.Sample{Labels: m, Value: 1}
+	}
+	info := func(h string) promql.Sample {
+		return s(contract.LabelHost, h, contract.LabelContract, contract.Version, "instance", h+":9810")
+	}
+	addr := func(h, iface, cidr string) promql.Sample {
+		p := netip.MustParsePrefix(cidr)
+		return s(contract.LabelHost, h, contract.LabelInterface, iface, contract.LabelAddress, p.Addr().String(),
+			contract.LabelPrefix, p.Masked().String())
+	}
+	conn := func(from, peer string) promql.Sample {
+		return s(contract.LabelHost, from, contract.LabelWorkload, "w", contract.LabelProto, "tcp",
+			contract.LabelDirection, contract.DirectionOutbound, contract.LabelPeer, peer, contract.LabelPort, "5432")
+	}
+	f := &fake{res: map[string][]promql.Sample{
+		contract.ExporterInfo: {info("a"), info("b"), info("c"), info("d"), info("e"), info("f"), info("g")},
+		contract.HostAddress: {
+			addr("a", "eth0", "203.0.113.11/20"), addr("a", "eth0", "10.47.0.5/16"), addr("a", "eth1", "10.10.0.11/20"),
+			addr("b", "eth0", "203.0.113.21/20"), addr("b", "eth0", "10.47.0.6/16"), addr("b", "eth1", "10.10.0.21/20"),
+			addr("c", "eth0", "203.0.113.31/20"), addr("c", "eth1", "10.10.0.31/20"),
+			addr("d", "eth0", "198.51.100.4/24"),
+			addr("f", "eth0", "203.0.113.41/20"), addr("g", "eth0", "203.0.113.51/20"),
+			s(contract.LabelHost, "e", contract.LabelInterface, "eth0", contract.LabelAddress, "192.168.5.2"),
+		},
+		contract.WorkloadInfo:                    {s(contract.LabelHost, "a", contract.LabelWorkload, "w"), s(contract.LabelHost, "e", contract.LabelWorkload, "w")},
+		"max by (network, host, workload, proto": {conn("a", "10.10.0.21"), conn("a", "8.8.8.8"), conn("e", "10.10.0.31")},
+	}}
+	st, err := Poll(context.Background(), f, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, h := range st.Hosts {
+		got[h.Name] = h.Attrs["zone"]
+	}
+	want := map[string]string{"a": "10.10.0.0/20", "b": "10.10.0.0/20", "c": "10.10.0.0/20", "d": "", "e": "", "f": "", "g": ""}
+	if !maps.Equal(got, want) {
+		t.Errorf("zones = %v, want %v", got, want)
 	}
 }

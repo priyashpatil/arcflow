@@ -66,10 +66,12 @@ type UnixSocket struct {
 	Name        string
 }
 
-// Addr is an address assigned to an interface.
+// Addr is an address assigned to an interface. Prefix is the subnet it
+// is on, such as 10.10.0.0/20; invalid when unknown.
 type Addr struct {
 	Interface string
 	IP        netip.Addr
+	Prefix    netip.Prefix
 }
 
 // Socket is one TCP or UDP socket. UDP sockets have no byte counters.

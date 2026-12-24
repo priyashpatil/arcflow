@@ -24,7 +24,7 @@ func snapshot(apiToCacheSent uint64) collect.Snapshot {
 	host := collect.Namespace{Inode: 1, Host: true,
 		Addrs: []collect.Addr{
 			{Interface: "lo", IP: netip.MustParseAddr("127.0.0.1")},
-			{Interface: "eth0", IP: netip.MustParseAddr("10.0.0.5")},
+			{Interface: "eth0", IP: netip.MustParseAddr("10.0.0.5"), Prefix: netip.MustParsePrefix("10.0.0.0/24")},
 			{Interface: "br-1", IP: netip.MustParseAddr("172.18.0.1")},
 		},
 		Sockets: []collect.Socket{
@@ -108,8 +108,8 @@ func TestUpdateClassifiesAndAccumulates(t *testing.T) {
 		`arcflow_connection_bytes_total{direction="inbound",flow="sent",` + common + `,peer="public",peer_host="",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 900`,
 		`arcflow_listener{address="0.0.0.0",host="h1",netns="host",network="lab",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 1`,
 		`arcflow_listener{address="0.0.0.0",host="h1",netns="private",network="lab",port="6379",proto="tcp",workload="compose/shop/cache"} 1`,
-		`arcflow_host_address{address="172.18.0.1",host="h1",interface="br-1",network="lab",scope="host"} 1`,
-		`arcflow_host_address{address="10.0.0.5",host="h1",interface="eth0",network="lab",scope="network"} 1`,
+		`arcflow_host_address{address="172.18.0.1",host="h1",interface="br-1",network="lab",prefix="",scope="host"} 1`,
+		`arcflow_host_address{address="10.0.0.5",host="h1",interface="eth0",network="lab",prefix="10.0.0.0/24",scope="network"} 1`,
 		// DNS, Docker's resolver included, is dropped and counted.
 		`arcflow_exporter_filtered_total{collector="tcp",` + common + `} 4`,
 	}, []string{`port="53"`, "dockerd"})

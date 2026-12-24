@@ -22,7 +22,7 @@ arcflow_exporter_filtered_total{collector}                           counter
 arcflow_exporter_last_sample_timestamp_seconds                       gauge
 
 # host and workloads
-arcflow_host_address{interface, address, scope}                      1
+arcflow_host_address{interface, address, scope, prefix}              1
 arcflow_workload_info{workload, kind, group, role, name, image}      1
 
 # TCP and UDP
@@ -66,6 +66,9 @@ per exporter, so carrying it everywhere adds no series.
   sockets cannot be tied to the processes that own them.
 - **scope**: `host` for loopback and Docker bridge addresses, which never
   link across hosts; `network` for addresses other hosts can reach.
+- **prefix**: the subnet an address is on, from its interface's netmask,
+  such as `10.10.0.0/20`; empty when unknown, as from exporters before
+  v0.1.31.
 - **workload**: the workload key; see below.
 - **kind**: how the workload was identified: `compose`, `k8s`, `container`,
   `systemd`, `process`.

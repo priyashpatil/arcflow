@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -135,9 +138,21 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 		contract.LabelVersion:  "sim",
 		contract.LabelMode:     contract.ModeStandard,
 	}), 1)
+	var prefix string
+	if h.Prefix.IsValid() {
+		prefix = h.Prefix.String()
+	}
 	w.Add(contract.HostAddress, contract.Gauge, base(contract.Labels{
 		contract.LabelInterface: "eth0", contract.LabelAddress: h.Address, contract.LabelScope: contract.ScopeNetwork,
+		contract.LabelPrefix: prefix,
 	}), 1)
+	for _, i := range slices.Sorted(maps.Keys(h.Interfaces)) {
+		p := netip.MustParsePrefix(h.Interfaces[i])
+		w.Add(contract.HostAddress, contract.Gauge, base(contract.Labels{
+			contract.LabelInterface: i, contract.LabelAddress: p.Addr().String(), contract.LabelScope: contract.ScopeNetwork,
+			contract.LabelPrefix: p.Masked().String(),
+		}), 1)
+	}
 	w.Add(contract.HostAddress, contract.Gauge, base(contract.Labels{
 		contract.LabelInterface: "lo", contract.LabelAddress: "127.0.0.1", contract.LabelScope: contract.ScopeHost,
 	}), 1)

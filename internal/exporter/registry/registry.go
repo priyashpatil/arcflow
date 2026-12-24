@@ -912,9 +912,13 @@ func (r *Registry) render() *contract.Writer {
 	}
 
 	for _, a := range r.addrs {
+		var prefix string
+		if a.Prefix.IsValid() {
+			prefix = a.Prefix.String()
+		}
 		w.Add(contract.HostAddress, contract.Gauge, base(
 			contract.LabelInterface, a.Interface, contract.LabelAddress, a.IP.String(),
-			contract.LabelScope, scope(a)), 1)
+			contract.LabelScope, scope(a), contract.LabelPrefix, prefix), 1)
 	}
 	for _, wl := range r.workloads {
 		if r.dropped[wl.Key] {

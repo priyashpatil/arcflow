@@ -40,6 +40,7 @@ const (
 	LabelInterface     = "interface"
 	LabelAddress       = "address"
 	LabelScope         = "scope"
+	LabelPrefix        = "prefix"
 	LabelWorkload      = "workload"
 	LabelKind          = "kind"
 	LabelGroup         = "group"

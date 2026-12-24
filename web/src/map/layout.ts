@@ -180,6 +180,59 @@ export function foldOrgs(t: Topology, open: Set<string>): { topology: Topology; 
   };
 }
 
+// zoneName names a zone by its range: Private for RFC 1918 and unique local
+// addresses, Shared for the carrier-grade NAT range, else Public.
+export function zoneName(cidr: string) {
+  const [a, b] = cidr.split('.').map(Number);
+  const v6 = cidr.includes(':');
+  const priv = v6 ? /^f[cd]/i.test(cidr) : a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
+  const shared = !v6 && a === 100 && b >= 64 && b < 128;
+  return `${priv ? 'Private' : shared ? 'Shared' : 'Public'} ${cidr}`;
+}
+
+// zoneFrames frames the hosts of a network that share a zone, the subnet
+// traffic between them runs over (their zone attribute), each zone tinted
+// apart from the others in its network.
+export function zoneFrames(nodes: Node[]): Node[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const zones = new Map<string, Node[]>();
+  for (const n of nodes) {
+    const z = n.attributes?.zone;
+    const p = n.parent_id ? byId.get(n.parent_id) : undefined;
+    if (!z || (n.parent_id && p?.type !== 'network')) continue;
+    const id = `~zone/${n.parent_id ?? ''}/${z}`;
+    zones.set(id, [...(zones.get(id) ?? []), n]);
+  }
+  const frames: Node[] = [];
+  const into = new Map<string, string>();
+  const tint = new Map<string, number>(); // next tint by network
+  for (const id of [...zones.keys()].sort()) {
+    const ns = zones.get(id)!;
+    if (ns.length < 2) continue;
+    const z = ns[0].attributes!.zone;
+    const parent = ns[0].parent_id;
+    const t = tint.get(parent ?? '') ?? 0;
+    tint.set(parent ?? '', t + 1);
+    for (const n of ns) into.set(n.id, id);
+    frames.push({
+      id,
+      node_id: '',
+      key: id,
+      type: 'network',
+      parent_id: parent,
+      name: zoneName(z),
+      icon_url: null,
+      status: severity.find((s) => ns.some((n) => n.status === s)) ?? 'healthy',
+      collapsed: false,
+      child_count: ns.length,
+      alert_count: 0,
+      attributes: { zone: z, caption: 'zone', tint: String(t % 4) },
+    });
+  }
+  if (!frames.length) return nodes;
+  return [...frames, ...nodes.map((n) => (into.has(n.id) ? { ...n, parent_id: into.get(n.id)! } : n))];
+}
+
 // outsideRegion gathers the externals beside the view's networks into one
 // region, one frame per organization with more than one service there, so
 // what lies outside reads apart from what is inside. Its services and

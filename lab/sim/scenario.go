@@ -22,11 +22,17 @@ type Scenario struct {
 
 // Host is a machine running an arcflow-exporter.
 type Host struct {
-	Name      string            `yaml:"name"`
-	Address   string            `yaml:"address"`
-	Labels    map[string]string `yaml:"labels"` // target labels from service discovery
-	JoinAt    Duration          `yaml:"join_at"`
-	Workloads []Workload        `yaml:"workloads"`
+	Name string `yaml:"name"`
+	// Address is eth0's, optionally with its prefix length, as in
+	// 10.10.0.11/24; Prefix holds the subnet then.
+	Address string       `yaml:"address"`
+	Prefix  netip.Prefix `yaml:"-"`
+	// Interfaces are further addresses by interface, each with its prefix
+	// length, such as eth1: 198.51.100.11/20.
+	Interfaces map[string]string `yaml:"interfaces"`
+	Labels     map[string]string `yaml:"labels"` // target labels from service discovery
+	JoinAt     Duration          `yaml:"join_at"`
+	Workloads  []Workload        `yaml:"workloads"`
 }
 
 // Workload is one service on a host.
@@ -116,8 +122,16 @@ func (s *Scenario) validate() error {
 	}
 	for i := range s.Hosts {
 		h := &s.Hosts[i]
+		if p, err := netip.ParsePrefix(h.Address); err == nil {
+			h.Address, h.Prefix = p.Addr().String(), p.Masked()
+		}
 		if _, err := netip.ParseAddr(h.Address); err != nil {
 			return fmt.Errorf("host %q: %w", h.Name, err)
+		}
+		for i, a := range h.Interfaces {
+			if _, err := netip.ParsePrefix(a); err != nil {
+				return fmt.Errorf("host %q interface %q: %w", h.Name, i, err)
+			}
 		}
 		for _, w := range h.Workloads {
 			for _, l := range w.Listen {

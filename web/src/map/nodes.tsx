@@ -242,7 +242,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
 export function FrameNode({ data, selected }: NodeProps<MapNode>) {
   const n = data.node;
   return (
-    <div className={`frame ${n.status} ${selected ? 'selected' : ''}`}>
+    <div className={`frame ${n.status} ${selected ? 'selected' : ''} ${n.attributes?.zone ? `zone tint-${n.attributes.tint}` : ''}`}>
       <Handles dir={data.dir} />
       <div className="frame-head">
         <ToggleButton data={data} close />
