@@ -591,6 +591,8 @@ func gatewaySnapshot() collect.Snapshot {
 			{Proto: collect.TCP, OrigSrc: ap("100.92.3.3:50010"), OrigDst: ap("10.0.0.21:443"), ReplySrc: ap("10.0.0.21:443"), BytesOrig: 40, BytesReply: 400},
 			// Tunnel client out to the internet through the exit node.
 			{Proto: collect.TCP, OrigSrc: ap("100.92.3.3:50011"), OrigDst: ap("198.51.100.7:443"), ReplySrc: ap("198.51.100.7:443"), BytesOrig: 9, BytesReply: 9},
+			// One tunnel client to another.
+			{Proto: collect.TCP, OrigSrc: ap("100.92.3.3:50013"), OrigDst: ap("100.92.4.4:22"), ReplySrc: ap("100.92.4.4:22"), BytesOrig: 9, BytesReply: 9},
 			// Something unfolded routed between two other hosts.
 			{Proto: collect.UDP, OrigSrc: ap("10.0.0.30:50012"), OrigDst: ap("10.0.0.21:53"), ReplySrc: ap("10.0.0.21:53"), BytesOrig: 9, BytesReply: 9},
 		},
@@ -623,6 +625,15 @@ func TestFoldClients(t *testing.T) {
 	expect(t, scrape(r), []string{
 		`arcflow_connections{direction="inbound",` + common + `,peer="public",peer_host="",port="443",proto="tcp",workload="systemd/h1/nginx.service"} 1`,
 	}, []string{`clients/`, `direction="forwarded"`})
+
+	// Without an address filter, a flow from one client to another still
+	// publishes neither address.
+	r = New(Options{Host: "h1", Network: "lab", Version: "test", Folds: []filter.Fold{vpn}})
+	r.Update(gatewaySnapshot(), resolve)
+	r.Update(gatewaySnapshot(), resolve)
+	expect(t, scrape(r), []string{
+		`arcflow_connection_bytes_total{direction="forwarded",flow="received",` + common + `,peer="10.0.0.21",peer_host="",port="443",proto="tcp",workload="clients/vpn-clients"} 400`,
+	}, []string{`peer="100.92.`, `port="22"`})
 }
 
 func TestParseFold(t *testing.T) {

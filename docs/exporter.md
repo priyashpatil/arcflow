@@ -10,7 +10,8 @@ works is in [architecture/exporter.md](architecture/exporter.md).
 - A Linux host, amd64 or arm64.
 - Four capabilities, which root has: `CAP_SYS_ADMIN` to enter network
   namespaces, `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` to find which
-  process owns each socket, and `CAP_NET_ADMIN` for conntrack's flows.
+  process owns each socket, and `CAP_NET_ADMIN` for conntrack's flows,
+  whose bytes need `net.netfilter.nf_conntrack_acct=1`.
   Both setups below give it only these, not root, but together they are
   close to root: weigh them per host. Without `CAP_SYS_ADMIN` it reads only
   its own namespace, the host's when it runs as the unit or with

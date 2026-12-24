@@ -86,6 +86,9 @@ func main() {
 	}
 	// Forwarded TCP flows matter only to fold rules.
 	collectors.ForwardedTCP = len(folds) > 0
+	if acct, err := os.ReadFile(filepath.Join(*procRoot, "sys/net/netfilter/nf_conntrack_acct")); collectors.Conntrack && err == nil && strings.TrimSpace(string(acct)) == "0" {
+		slog.Warn("Conntrack accounting is off, so UDP and forwarded flows count no bytes; set net.netfilter.nf_conntrack_acct=1")
+	}
 	missing := missingCaps()
 	collectors.OwnNamespaceOnly = slices.Contains(missing, "CAP_SYS_ADMIN")
 	if len(missing) > 0 {

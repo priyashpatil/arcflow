@@ -408,16 +408,28 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	}
 	// fold names the client group a client at src reaching port folds
 	// into, when a fold rule matches it.
-	fold := func(ns uint64, src netip.Addr, port uint16) (string, bool) {
-		on := func(iface string, a netip.Addr) bool {
+	on := func(ns uint64) func(string, netip.Addr) bool {
+		return func(iface string, a netip.Addr) bool {
 			return slices.ContainsFunc(nsAddrs[ns], func(x collect.Addr) bool { return x.Interface == iface && x.Prefix.Contains(a) })
 		}
+	}
+	fold := func(ns uint64, src netip.Addr, port uint16) (string, bool) {
 		for _, fo := range r.opt.Folds {
-			if fo.Match(src.Unmap(), port, on) {
+			if fo.Match(src.Unmap(), port, on(ns)) {
 				return contract.PeerClients + fo.Name, true
 			}
 		}
 		return "", false
+	}
+	// isClient says an address is one a fold rule's sources hold, whatever
+	// the port: a client's own.
+	isClient := func(ns uint64, a netip.Addr) bool {
+		for _, fo := range r.opt.Folds {
+			if fo.Ports = nil; fo.Match(a.Unmap(), 0, on(ns)) {
+				return true
+			}
+		}
+		return false
 	}
 	// clientPeer names an inbound connection's client that no local socket
 	// matches: the workload owning its namespace, else its client group,
@@ -588,8 +600,9 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 
 			// A flow neither from nor to this namespace is one it forwards,
 			// such as a router's or a VPN gateway's. It is published only
-			// from a folded client to an address that is not public, so
-			// traffic routed out to the internet stays hidden.
+			// from a folded client to an address that is neither public nor
+			// another client's, so traffic routed out to the internet, or
+			// between clients, stays hidden.
 			_, fromHere := nsOf(ns.Inode, fl.OrigSrc.Addr())
 			_, toHere := nsOf(ns.Inode, fl.ReplySrc.Addr())
 			if !fromHere && !toHere {
@@ -598,7 +611,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				k := connKey{workload: name, proto: proto, direction: contract.DirectionForwarded, peer: dst, port: fl.ReplySrc.Port()}
 				switch {
 				case !folded, !known, dst == contract.PeerPublic:
-				case !addrOK(fl.ReplySrc.Addr()) || f.Ports.Excludes(k.port):
+				case isClient(ns.Inode, fl.ReplySrc.Addr()), !addrOK(fl.ReplySrc.Addr()), f.Ports.Excludes(k.port):
 					filtered[proto]++
 				default:
 					add(k, 0, dOrig, dReply, true)

@@ -41,9 +41,21 @@ later. Set up the exporter first, as in [exporter.md](exporter.md).
 2. Keep `--collector.conntrack` on, the default. It reports what the
    gateway forwards from folded clients to private addresses, such as a
    VPN routing peer's traffic to an app host. Forwarded traffic to public
-   addresses, such as a VPN exit node's, is never published.
+   addresses or to other clients is never published.
 
-3. Restart the exporter.
+3. Set `--filter.address-include` to your own ranges, such as
+   `--filter.address-include=10.0.0.0/8`: a router forwards clients to
+   private addresses outside your networks too, such as a customer's LAN.
+
+4. Turn on conntrack accounting, or forwarded flows count no bytes; the
+   exporter warns at startup when it is off:
+
+   ```sh
+   echo net.netfilter.nf_conntrack_acct=1 | sudo tee /etc/sysctl.d/90-conntrack-acct.conf
+   sudo sysctl -p /etc/sysctl.d/90-conntrack-acct.conf
+   ```
+
+5. Restart the exporter.
 
 Check: the gateway publishes the group and none of its members' addresses.
 
@@ -65,5 +77,5 @@ show an entry badge with the port.
   devices reach it over the internet. Fold it with
   `--peer.fold=vpn-clients=0.0.0.0/0,::/0,port:51820` or drop it with
   `--filter.port-exclude=53,51820`.
-- **Forwarded flows show no traffic**: turn on conntrack accounting with
-  `sysctl -w net.netfilter.nf_conntrack_acct=1`.
+- **Forwarded flows show no traffic**: conntrack accounting is off; see
+  step 4.
