@@ -1223,13 +1223,13 @@ function Canvas(props: {
     const r = el.getBoundingClientRect();
     const out = { x0: 0, y0: 0, x1: el.clientWidth, y1: el.clientHeight };
     const map = el.closest('.map');
-    // Where the panel ends up, while it still slides in.
+    // Where the panel ends up, while it still slides in: its layout box,
+    // which its slide's transform doesn't move.
     const panel = map?.querySelector<HTMLElement>('.panel');
-    if (panel) {
-      const t = new DOMMatrixReadOnly(getComputedStyle(panel).transform);
-      const pb = panel.getBoundingClientRect();
-      const left = pb.left - t.m41 - r.left;
-      const top = pb.top - t.m42 - r.top;
+    const home = panel?.offsetParent?.getBoundingClientRect();
+    if (panel && home) {
+      const left = home.left + panel.offsetLeft - r.left;
+      const top = home.top + panel.offsetTop - r.top;
       if (left > 200) out.x1 = Math.min(out.x1, left);
       else if (top > 100) out.y1 = Math.min(out.y1, top);
     }
@@ -1384,13 +1384,20 @@ function Canvas(props: {
       const { order, entry } = tabOrder();
       const i = order.indexOf(el as HTMLElement);
       if (i < 0) return;
-      const next = order[i + (ev.shiftKey ? -1 : 1)];
+      // Past either end, the page's tab stop before or after the map's entry
+      // card, as the browser would go on from it.
+      const away = (back: boolean) => {
+        if (!entry) return undefined;
+        const stops = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter(
+          (s) => s.tabIndex >= 0 && !s.matches(':disabled') && s.getClientRects().length > 0 && s !== entry,
+        );
+        const after = (s: HTMLElement) => entry.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING;
+        return back ? stops.filter((s) => !after(s)).at(-1) : stops.find(after);
+      };
+      const next = order[i + (ev.shiftKey ? -1 : 1)] ?? away(ev.shiftKey);
       if (next) {
         ev.preventDefault();
         next.focus();
-      } else {
-        // Leaving the map: the browser moves on from its entry card.
-        entry?.focus();
       }
       return;
     }

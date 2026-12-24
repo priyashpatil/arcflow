@@ -817,6 +817,8 @@ h3 small {
   align-items: center;
   gap: 8px;
   padding: 17px 12px 11px 10px;
+  /* As tall as with its close button, so every frame's title sits level. */
+  min-height: 52px;
   color: var(--muted);
 }
 .frame-head b {
