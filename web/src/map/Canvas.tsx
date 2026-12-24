@@ -347,8 +347,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
       : undefined;
   // A poll can drop a link for a moment, such as while its hosts are
   // re-resolved; its panel then stays with the last values it had.
+  // A stored edge can ride on two links, as forwarded traffic does on the
+  // legs to and from its gateway: the link picked last wins.
   const lastEdge = useRef<Edge>(undefined);
-  const found = selKind === 'link' ? data?.edges?.find((e) => e.edge_ids?.includes(selRef)) : undefined;
+  const pickedLink = useRef<string>(undefined);
+  const carriers = selKind === 'link' ? (data?.edges ?? []).filter((e) => e.edge_ids?.includes(selRef)) : [];
+  const found = carriers.find((e) => e.id === pickedLink.current) ?? carriers[0];
   if (found) lastEdge.current = found;
   const selEdge = found ?? (selKind === 'link' && lastEdge.current?.edge_ids?.includes(selRef) ? lastEdge.current : undefined);
   const selAlert = selKind === 'alert' ? alerts.find((a) => a.id === selRef) : undefined;
@@ -370,15 +374,19 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
       picked.current = n?.id;
       v = n && `node:${n.node_id}`;
     } else if (s?.kind === 'edge') {
-      const e = data?.edges?.find((x) => x.id === s.id)?.edge_ids?.[0];
+      // Named by a stored edge no other link carries, when it has one.
+      const link = data?.edges?.find((x) => x.id === s.id);
+      const ids = link?.edge_ids ?? [];
+      const e = ids.find((id) => !data?.edges?.some((o) => o !== link && o.edge_ids?.includes(id))) ?? ids[0];
+      pickedLink.current = link?.id;
       v = e && `link:${e}`;
     } else if (s) v = s.kind === 'alert' ? `alert:${s.id}` : 'alerts';
     if (v !== search.select) navigate({ to: '.', search: (old) => ({ ...old, select: v }), replace });
   };
   // Closing a panel leaves focus on the card or link it is on; from the
-  // panel or nowhere, it goes back to the card last focused, such as the
-  // one a link's panel was opened from, else to what opened the panel: the
-  // card, the link, or the alerts button.
+  // panel or nowhere, a card's panel goes back to the card, a link's to the
+  // card last focused, such as the one it was opened from, and else to the
+  // link; the alerts' to the alerts button.
   const closePanel = () => {
     const s = sel;
     setSel(null);
@@ -386,7 +394,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     const opener =
       s?.kind === 'alert' || s?.kind === 'alerts' ? '.alerts-chip' : s && `.react-flow__${s.kind}[data-id="${CSS.escape(s.id)}"]`;
     requestAnimationFrame(() => {
-      const back = s?.kind === 'node' || s?.kind === 'edge' ? cardEl(lastCard) : null;
+      const back = s?.kind === 'edge' ? cardEl(lastCard) : null;
       const to = on?.isConnected ? on : back ?? (opener && document.querySelector<HTMLElement>(opener));
       if (to && to !== document.activeElement) focusQuietly(to);
     });
@@ -1026,17 +1034,20 @@ function Canvas(props: {
       fitOrFocus();
     } else if (refit.current) fitOrFocus();
     // The card and its toggle button are redrawn, so focus moves to the new
-    // one.
+    // one, without moving the camera, which the anchor holds.
     if (toggled?.focus && landed)
       requestAnimationFrame(() =>
         focusQuietly(
           wrap.current?.querySelector<HTMLElement>(
             `.react-flow__node[data-id="${CSS.escape(toggled.id)}"]${toggled.focus === 'button' ? ' button.expand' : ''}`,
           ),
+          true,
         ),
       );
-    // An organization opened past the canvas's edge pans into view.
-    if (toggled?.open && landed && toggled.id.startsWith(`${outsideId}/`)) {
+    // An organization opened past the canvas's edge pans into view, unless
+    // a selected card holds the camera.
+    const holds = sel?.kind === 'node' && !!old && !!absolute(old, sel.id) && !!absolute(gen, sel.id);
+    if (toggled?.open && landed && !holds && toggled.id.startsWith(`${outsideId}/`)) {
       const b = absolute(gen, toggled.id);
       if (b) showBox(b, { ...b, height: 56 });
     }
@@ -1431,26 +1442,50 @@ function Canvas(props: {
     const z = now < floor ? Math.min(1, Math.max(floor, fits)) : Math.max(floor, Math.min(now, fits));
     return Math.max(z, minZoom);
   };
-  // focusLink centres a link with its ends and label in the canvas clear of
-  // the panel, the minimap and the controls, at linkScale or larger; else
-  // its label with its more telling end, else with its other end; else its
-  // label with the end nearer it, as large as that fits. A link always
-  // shows with one of its ends.
+  // focusLink centres a link with its ends and label clear of the panel,
+  // the minimap and the controls, at linkScale or larger; else its label
+  // with its more telling end, else with its other end; else its label
+  // with the end nearer it, as large as that fits. A link always shows
+  // with one of its ends.
   const focusLink = (l: NonNullable<ReturnType<typeof linkBoxes>>) => {
     if (!wrap.current) return;
     const label = l.label ?? l.mid;
     const span = (bs: Box[]) => around(bs.flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]));
     const gap = (b: Box) => Math.hypot(b.x + b.width / 2 - (label.x + label.width / 2), b.y + b.height / 2 - (label.y + label.height / 2));
     const near = [...l.ends].sort((p, q) => gap(p) - gap(q))[0];
-    const tries = [l.whole, ...l.ends.map((e) => span([label, e])), near ? span([label, near]) : label];
-    for (const [i, b] of tries.entries()) {
-      const [w, h] = [b.width || 1, b.height || 1];
-      const a = area(w, h);
-      const fits = Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
-      if (fits < linkScale && i < tries.length - 1) continue;
-      const z = fits < linkScale ? Math.max(fits, minZoom) : scaleFor(fits, linkScale);
-      return moveTo({ x: (a.x0 + a.x1) / 2 - (b.x + w / 2) * z, y: (a.y0 + a.y1) / 2 - (b.y + h / 2) * z, zoom: z }, 450);
+    const last: Box[] = near ? [label, near] : [label];
+    const tries: Box[][] = [[label, ...l.ends], ...l.ends.map((e) => [label, e]), last];
+    for (const [i, keep] of tries.entries()) {
+      const v = frameIn(i ? span(keep) : l.whole, keep, i === tries.length - 1);
+      if (v) return moveTo(v, 450);
     }
+  };
+  // frameIn centres box b at linkScale or larger: in the canvas clear of
+  // the minimap and the controls (see area), else in the whole free canvas
+  // when the boxes in keep stay clear of them there; with any, at whatever
+  // scale fits, else nowhere.
+  const frameIn = (b: Box, keep: Box[], any: boolean): Viewport | undefined => {
+    const [w, h] = [b.width || 1, b.height || 1];
+    const at = (a: { x0: number; y0: number; x1: number; y1: number }, z: number) => ({
+      x: (a.x0 + a.x1) / 2 - (b.x + w / 2) * z,
+      y: (a.y0 + a.y1) / 2 - (b.y + h / 2) * z,
+      zoom: z,
+    });
+    const clear = (v: Viewport) =>
+      !keep.some((k) => {
+        const [x0, y0] = [k.x * v.zoom + v.x, k.y * v.zoom + v.y];
+        const [x1, y1] = [x0 + k.width * v.zoom, y0 + k.height * v.zoom];
+        return covers().some((c) => x0 < c.x1 + 8 && x1 > c.x0 - 8 && y0 < c.y1 + 8 && y1 > c.y0 - 8);
+      });
+    const a = area(w, h);
+    const inA = Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
+    if (inA >= linkScale) return at(a, scaleFor(inA, linkScale));
+    const f = free();
+    const g = { x0: f.x0 + 16, y0: f.y0 + 16, x1: f.x1 - 16, y1: f.y1 - 16 };
+    const inG = Math.min((g.x1 - g.x0) / w, (g.y1 - g.y0) / h);
+    const v = inG >= linkScale ? at(g, scaleFor(inG, linkScale)) : any ? at(g, Math.max(inG, minZoom)) : undefined;
+    if (v && clear(v)) return v;
+    return any ? at(a, Math.max(inA, minZoom)) : undefined;
   };
   // linkBoxes are the boxes a link shows by: its route with its label, just
   // the label, and the middle of the route by length, which a long link's
