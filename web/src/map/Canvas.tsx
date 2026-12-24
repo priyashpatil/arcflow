@@ -52,6 +52,7 @@ import {
   foldOrgs,
   frameMembers,
   hereId,
+  isZone,
   layout,
   liftExternals,
   outsideRegion,
@@ -141,12 +142,21 @@ const ariaLabels = {
 
 // quiet is set while the code moves focus itself, such as back to what
 // opened a panel, so the map doesn't take it for focus tabbed in.
+// still also keeps the camera where it is, as while it centres a selection.
 let quiet = false;
-const focusQuietly = (el: HTMLElement | null | undefined) => {
-  quiet = true;
+let still = false;
+const focusQuietly = (el: HTMLElement | null | undefined, keep = false) => {
+  [quiet, still] = [true, keep];
   el?.focus();
-  quiet = false;
+  [quiet, still] = [false, false];
 };
+// lastCard is the card that last had focus, which Escape from a panel
+// returns to. claim is set by a selection made from the panel, whose
+// button may go away with it: the selection then takes focus.
+let lastCard: string | undefined;
+let claim = false;
+const cardEl = (id: string | undefined) =>
+  id ? document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`) : null;
 
 // same compares plain data deeply; functions compare by identity.
 function same(a: unknown, b: unknown): boolean {
@@ -352,14 +362,21 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     } else if (s) v = s.kind === 'alert' ? `alert:${s.id}` : 'alerts';
     if (v !== search.select) navigate({ to: '.', search: (old) => ({ ...old, select: v }), replace });
   };
-  // Closing a panel puts focus back on what opened it: the card, the link,
-  // or the alerts button.
+  // Closing a panel leaves focus on the card or link it is on; from the
+  // panel or nowhere, it goes back to the card last focused, such as the
+  // one a link's panel was opened from, else to what opened the panel: the
+  // card, the link, or the alerts button.
   const closePanel = () => {
     const s = sel;
     setSel(null);
+    const on = document.activeElement?.closest<HTMLElement>('.react-flow__node, .react-flow__edge');
     const opener =
       s?.kind === 'alert' || s?.kind === 'alerts' ? '.alerts-chip' : s && `.react-flow__${s.kind}[data-id="${CSS.escape(s.id)}"]`;
-    if (opener) requestAnimationFrame(() => focusQuietly(document.querySelector<HTMLElement>(opener)));
+    requestAnimationFrame(() => {
+      const back = s?.kind === 'node' || s?.kind === 'edge' ? cardEl(lastCard) : null;
+      const to = on?.isConnected ? on : back ?? (opener && document.querySelector<HTMLElement>(opener));
+      if (to && to !== document.activeElement) focusQuietly(to);
+    });
   };
 
   // A selection the view doesn't hold, such as a card in a host just closed
@@ -639,9 +656,13 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               edges={drawn?.edges ?? []}
               onSelect={(s) => {
                 if (s?.kind === 'node') reveal.current = { id: s.id };
+                claim = true;
                 setSel(s);
               }}
-              onOpen={(id) => openNode(id)}
+              onOpen={(id) => {
+                claim = true;
+                openNode(id);
+              }}
               replay={replay ? { ...replay, at: frame?.at } : undefined}
               canEdit={canEdit && !replay}
               live={!replay}
@@ -979,10 +1000,12 @@ function Canvas(props: {
     if (landed) anchor.current = undefined;
     if (toggled) refit.current = !!toggled.fit;
     // A view loaded with a selection, such as from a link, centres it
-    // instead of fitting the map.
+    // instead of fitting the map; one with a group or host open in place
+    // is about that.
     const fitOrFocus = () => {
+      const open = nodes.find((n) => n.type !== 'network' && expand.includes(n.node_id) && gen.frames.has(n.id))?.id;
       if (!(sel && (sel.kind === 'node' || sel.kind === 'edge') && focusOn(gen, sel.id)))
-        fit(gen, 0.5, toggled?.fit ? toggled.id : undefined);
+        fit(gen, 0.5, toggled ? (toggled.fit ? toggled.id : undefined) : open);
     };
     if (fitted.current !== view) {
       fitted.current = view;
@@ -999,6 +1022,11 @@ function Canvas(props: {
           ),
         ),
       );
+    // An organization opened past the canvas's edge pans into view.
+    if (toggled?.open && landed && toggled.id.startsWith(`${outsideId}/`)) {
+      const b = absolute(gen, toggled.id);
+      if (b) showBox(b, { ...b, height: 56 });
+    }
     if (!old) return;
     setSettling(true);
     const t = setTimeout(() => setSettling(false), 340);
@@ -1126,6 +1154,10 @@ function Canvas(props: {
   const litEdge = (e: Edge) =>
     !lit || (sel?.kind === 'edge' ? e.id === sel.id : e.source === sel?.id || e.target === sel?.id);
 
+  // rove is the card that last had focus: the map's stop in the page's tab
+  // sequence while the view holds it.
+  const [rove, setRove] = useState<string>();
+
   // Labels are measured in the card font, so measure again once it loads.
   const [font, setFont] = useState(false);
   useEffect(() => {
@@ -1139,14 +1171,18 @@ function Canvas(props: {
     if (!gen) return [];
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const depthOf = (n?: Node): number => (n?.parent_id ? 1 + depthOf(byId.get(n.parent_id)) : 0);
+    const zoneOf = (n: Node) => {
+      const p = n.parent_id ? byId.get(n.parent_id) : undefined;
+      return p && isZone(p) ? p.name : undefined;
+    };
     const before = prev.current && prev.current !== gen ? prev.current : undefined;
-    // The map is one stop in the page's tab sequence: the selected card, else
-    // the first card in reading order. Arrow keys move between cards.
+    // The map is one stop in the page's tab sequence: the card that last had
+    // focus, else the selected card, else the first card in reading order.
+    // Arrow keys move between cards.
     const focusable = (n?: Node) => !!n && takesFocus(n);
     const entry =
-      sel?.kind === 'node' && gen.boxes.has(sel.id) && focusable(byId.get(sel.id))
-        ? sel.id
-        : readingOrder(gen, direction).find((id) => focusable(byId.get(id)));
+      [rove, sel?.kind === 'node' ? sel.id : undefined].find((id) => id && gen.boxes.has(id) && focusable(byId.get(id))) ??
+      readingOrder(gen, direction).find((id) => focusable(byId.get(id)));
     return nodes
       .filter((n) => gen.boxes.has(n.id) && gen.parents.get(n.id) === (n.parent_id ?? null))
       .map((n) => ({ n, d: depthOf(n) }))
@@ -1172,14 +1208,18 @@ function Canvas(props: {
             label: labels.get(n.id),
             hidden: hidden.get(n.id),
           },
+          // A zone is announced as a group, and every card in it says so.
+          ...(isZone(n) ? { ariaRole: 'group' as const } : {}),
           ariaLabel:
             n.type === 'stub'
               ? `${n.name}, outside this view`
-              : synthetic(n.id) && canExpand(n)
-                ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
-                : n.id.startsWith(`${outsideId}/`)
-                  ? `${n.name}, organization, open; press enter to close it`
-                  : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}${canExpand(n) ? ', closed' : isFrame ? ', open' : ''}`,
+              : isZone(n)
+                ? `${n.name}, ${n.child_count} inside`
+                : synthetic(n.id) && canExpand(n)
+                  ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
+                  : n.id.startsWith(`${outsideId}/`)
+                    ? `${n.name}, organization, open; press enter to close it`
+                    : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}${canExpand(n) ? ', closed' : isFrame ? ', open' : ''}${zoneOf(n) ? `, in ${zoneOf(n)}` : ''}`,
           draggable: false,
           deletable: false,
           // Frames the map adds, such as the one around the members of the
@@ -1192,7 +1232,7 @@ function Canvas(props: {
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
       });
-  }, [gen, nodes, direction, lens, expand, sel, lit, onToggle, labels, hidden]);
+  }, [gen, nodes, direction, lens, expand, sel, rove, lit, onToggle, labels, hidden]);
 
   const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
   // Stable, so links are not redrawn when setSel changes.
@@ -1250,7 +1290,7 @@ function Canvas(props: {
     return back ? stops.filter((s) => !after(s)).at(-1) : stops.find(after);
   };
   // step finds the card an arrow key moves to: the nearest whose centre lies
-  // that way, preferring ones in line. A frame counts by its head, so its
+  // that way, preferring ones in line; none when nothing does. A frame counts by its head, so its
   // cards lie below it.
   const step = (g: Gen, from: string, key: string, ids: string[]) => {
     const at = (id: string) => {
@@ -1267,7 +1307,8 @@ function Canvas(props: {
       const [dx, dy] = [p.x - o.x, p.y - o.y];
       const [along, across] =
         key === 'ArrowRight' ? [dx, dy] : key === 'ArrowLeft' ? [-dx, dy] : key === 'ArrowDown' ? [dy, dx] : [-dy, dx];
-      if (along < 1) continue;
+      // Only cards within 45 degrees of the arrow count.
+      if (along < 1 || Math.abs(across) > along) continue;
       const s = along + 2 * Math.abs(across);
       if (s < score) [best, score] = [id, s];
     }
@@ -1387,6 +1428,19 @@ function Canvas(props: {
   // selection.
   const selKey = sel && `${sel.kind}:${sel.id}`;
   useEffect(() => {
+    if (sel?.kind === 'node') setRove(sel.id);
+  }, [selKey]);
+  // A selection made from the panel takes focus once the map shows it: a
+  // card's on the card, a link's on its panel's heading.
+  useEffect(() => {
+    if (!claim || !sel || !gen) return;
+    if (sel.kind === 'node' && !gen.boxes.has(sel.id)) return;
+    claim = false;
+    requestAnimationFrame(() =>
+      focusQuietly(sel.kind === 'node' ? cardEl(sel.id) : document.querySelector<HTMLElement>('.panel h2[tabindex]'), true),
+    );
+  }, [selKey, gen]);
+  useEffect(() => {
     if (!sel || !gen || reveal.current || anchor.current) return;
     if (sel.kind !== 'node' && sel.kind !== 'edge') return;
     refit.current = false;
@@ -1418,7 +1472,11 @@ function Canvas(props: {
     const { entry } = cardEls();
     if (!quiet && keyboard && inMap(el) && !inMap(from) && entry && entry !== el) return entry.focus();
     const id = el.getAttribute('data-id');
-    if (gen && id && keyboard) {
+    if (id && el.classList.contains('react-flow__node')) {
+      lastCard = id;
+      setRove(id);
+    }
+    if (gen && id && keyboard && !still) {
       const link = el.classList.contains('react-flow__edge') ? linkBoxes(gen, id) : undefined;
       if (link) showBox(link.whole, link.label);
       else if (el.classList.contains('react-flow__node')) showBox(absolute(gen, id)!);

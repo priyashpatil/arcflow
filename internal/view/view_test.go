@@ -483,3 +483,44 @@ func TestCategory(t *testing.T) {
 		}
 	}
 }
+
+// A group or workload sits in a zone when every host it runs on is in it,
+// and a device when its address lies in one of its network's zones.
+func TestZone(t *testing.T) {
+	net := &GNode{ID: uuid.New(), Type: "network"}
+	host := func(zone string) *GNode {
+		return &GNode{ID: uuid.New(), Type: "host", ParentID: net.ID, Attrs: map[string]string{"zone": zone}}
+	}
+	h1, h2, h3 := host("10.10.0.0/16"), host("10.10.0.0/16"), host("")
+	work := func() *GNode { return &GNode{ID: uuid.New(), Type: "workload", Attrs: map[string]string{}} }
+	w1, w2, w3 := work(), work(), work()
+	inZone := &GNode{ID: uuid.New(), Type: "group", ParentID: net.ID}
+	spans := &GNode{ID: uuid.New(), Type: "group", ParentID: net.ID}
+	dev := func(addr string) *GNode {
+		return &GNode{ID: uuid.New(), Type: "device", ParentID: net.ID, Endpoints: []string{"lab/" + addr}}
+	}
+	inside, beyond := dev("10.10.255.254"), dev("192.168.1.9")
+	g := &Graph{Nodes: map[uuid.UUID]*GNode{}, Children: map[uuid.UUID][]*GNode{
+		inZone.ID: {w1, w2},
+		spans.ID:  {w1, w3},
+	}, HostsOf: map[uuid.UUID][]*GNode{w1.ID: {h1}, w2.ID: {h2, h1}, w3.ID: {h3}}}
+	for _, n := range []*GNode{net, h1, h2, h3, w1, w2, w3, inZone, spans, inside, beyond} {
+		g.Nodes[n.ID] = n
+	}
+	b := &builder{g: g}
+	for name, c := range map[string]struct {
+		n    *GNode
+		want string
+	}{
+		"group on zone hosts":      {inZone, "10.10.0.0/16"},
+		"group spanning no zone":   {spans, ""},
+		"workload on a zone host":  {w1, "10.10.0.0/16"},
+		"workload on no zone host": {w3, ""},
+		"device in the zone":       {inside, "10.10.0.0/16"},
+		"device outside it":        {beyond, ""},
+	} {
+		if got := b.zone(c.n); got != c.want {
+			t.Errorf("%s: zone = %q, want %q", name, got, c.want)
+		}
+	}
+}

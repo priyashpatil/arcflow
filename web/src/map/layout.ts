@@ -187,12 +187,15 @@ export function zoneName(cidr: string) {
   const v6 = cidr.includes(':');
   const priv = v6 ? /^f[cd]/i.test(cidr) : a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
   const shared = !v6 && a === 100 && b >= 64 && b < 128;
-  return `${priv ? 'Private' : shared ? 'Shared' : 'Public'} ${cidr}`;
+  return `${priv ? 'Private' : shared ? 'Shared' : 'Public'} zone ${cidr}`;
 }
 
-// zoneFrames frames the hosts of a network that share a zone, the subnet
-// traffic between them runs over (their zone attribute), each zone tinted
-// apart from the others in its network.
+export const isZone = (n: Node) => n.id.startsWith('~zone/');
+
+// zoneFrames frames what of a network sits in one zone, the subnet traffic
+// between its hosts runs over (their zone attribute): the hosts, the groups
+// and workloads running only on them, and the devices on it, each zone
+// tinted apart from the others in its network.
 export function zoneFrames(nodes: Node[]): Node[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const zones = new Map<string, Node[]>();
@@ -226,7 +229,7 @@ export function zoneFrames(nodes: Node[]): Node[] {
       collapsed: false,
       child_count: ns.length,
       alert_count: 0,
-      attributes: { zone: z, caption: 'zone', tint: String(t % 4) },
+      attributes: { zone: z, tint: String(t % 4) },
     });
   }
   if (!frames.length) return nodes;
@@ -442,6 +445,8 @@ export async function layout(
             ...level,
             'elk.padding': '[top=56,left=24,bottom=24,right=24]',
             'elk.portConstraints': 'FIXED_SIDE',
+            // Links come in and go out below the frame's head.
+            'elk.spacing.portsSurrounding': '[top=56,left=0,bottom=0,right=0]',
             // Each layer starts at the frame's head, not centred below it.
             'elk.layered.nodePlacement.bk.fixedAlignment': 'LEFTUP',
           }
@@ -472,9 +477,17 @@ export async function layout(
   // key order: ELK places a frame's cards in the order of the ports their
   // links come by.
   const portEnd = new Map<string, string>();
+  // A link from a service outside into the view's networks, such as an
+  // old inbound one, is laid out the other way, as the outbound links to
+  // Outside are, so it comes in on the side facing Outside instead of
+  // wrapping around the frames; its route is turned back after.
+  const node = new Map(nodes.map((n) => [n.id, n]));
+  const away = (id: string) => node.get(id)?.type === 'external' && !isClients(node.get(id)!);
+  const turned = new Set(edges.filter((e) => away(e.source) && !away(e.target)).map((e) => e.id));
   for (const e of [...edges].sort((a, b) => a.id.localeCompare(b.id))) {
-    const up = chain(e.source);
-    const down = chain(e.target);
+    const [source, target] = turned.has(e.id) ? [e.target, e.source] : [e.source, e.target];
+    const up = chain(source);
+    const down = chain(target);
     // top is the innermost frame holding both ends, or null for the root.
     const top = up.find((id) => down.includes(id)) ?? null;
     const climb = top ? up.slice(0, up.indexOf(top)) : up;
@@ -512,11 +525,11 @@ export async function layout(
     // through a port on its own border.
     let from = climb[0] ?? port(top!, false, e.id);
     for (const f of climb.slice(1)) {
-      const p = port(f, true, e.source);
+      const p = port(f, true, source);
       piece(f, from, p);
       from = p;
     }
-    const entries = descend.slice(1).map((f) => port(f, false, e.target));
+    const entries = descend.slice(1).map((f) => port(f, false, target));
     piece(top, from, entries.at(-1) ?? descend[0] ?? port(top!, true, e.id), true);
     for (let i = descend.length - 1; i >= 1; i--) piece(descend[i], entries[i - 1], i === 1 ? descend[0] : entries[i - 2]);
     pieces.set(e.id, ids);
@@ -646,6 +659,7 @@ export async function layout(
       const l = e!.labels?.[0];
       if (l?.x != null) label = { x: o.x + l.x + (l.width ?? 0) / 2, y: o.y + (l.y ?? 0) + (l.height ?? 0) / 2 };
     }
+    if (turned.has(id)) points.reverse();
     if (points.length) routes.set(id, { points, label });
   }
   return { boxes, routes };

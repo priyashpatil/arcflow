@@ -13,7 +13,7 @@ import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
-import { isUnix, outsideId, portChips, stubLabel, viaChips, type Route, type XY } from './layout';
+import { isUnix, isZone, outsideId, portChips, stubLabel, viaChips, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
@@ -258,13 +258,13 @@ function EntryBadge({ n }: { n: Node }) {
 export function FrameNode({ data, selected }: NodeProps<MapNode>) {
   const n = data.node;
   return (
-    <div className={`frame ${n.status} ${selected ? 'selected' : ''} ${n.attributes?.zone ? `zone tint-${n.attributes.tint}` : ''}`}>
+    <div className={`frame ${n.status} ${selected ? 'selected' : ''} ${isZone(n) ? `zone tint-${n.attributes?.tint}` : ''}`}>
       <Handles dir={data.dir} />
       <div className="frame-head">
         <ToggleButton data={data} close />
         <NodeIcon node={n} size={16} />
         <b>{n.name}</b>
-        <small>{n.attributes?.caption ?? n.type}</small>
+        {!isZone(n) && <small>{n.attributes?.caption ?? n.type}</small>}
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
         <AlertBadge n={n} />
         {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}

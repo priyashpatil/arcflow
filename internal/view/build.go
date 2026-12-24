@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,7 +144,8 @@ type builder struct {
 	req  Request
 	memo map[uuid.UUID]string
 	vis  map[uuid.UUID]*vnode
-	pair map[[2]uuid.UUID]*vnode // service: (workload, host); host lens: (host, workload)
+	pair map[[2]uuid.UUID]*vnode      // service: (workload, host); host lens: (host, workload)
+	nets map[uuid.UUID][]netip.Prefix // network -> its hosts' zones, built on first use
 }
 
 // Build makes one view. It reads only g and h, so views for many
@@ -609,8 +611,78 @@ func (b *builder) node(v *vnode) Node {
 		pid := v.parent.id
 		n.ParentID = &pid
 	}
+	if z := b.zone(v.g); z != "" && v.g.Attrs["zone"] == "" {
+		n.Attributes = maps.Clone(v.g.Attrs)
+		if n.Attributes == nil {
+			n.Attributes = map[string]string{}
+		}
+		n.Attributes["zone"] = z
+	}
 	n.Collapsed = !v.expanded && n.ChildCount > 0
 	return n
+}
+
+// zone is the zone a group, workload or device sits in, as a host's zone
+// attribute names it: a group's or workload's when every host it runs on
+// is in that one zone, a device's when its address lies in a zone of its
+// network's hosts; empty otherwise.
+func (b *builder) zone(n *GNode) string {
+	switch n.Type {
+	case "group", "workload":
+		z := ""
+		for _, h := range b.hostsUnder(n) {
+			if hz := h.Attrs["zone"]; hz == "" || z != "" && hz != z {
+				return ""
+			} else {
+				z = hz
+			}
+		}
+		return z
+	case "device":
+		if b.nets == nil {
+			b.nets = map[uuid.UUID][]netip.Prefix{}
+			for _, h := range b.g.Nodes {
+				if p, err := netip.ParsePrefix(h.Attrs["zone"]); h.Type == "host" && err == nil && !slices.Contains(b.nets[h.ParentID], p) {
+					b.nets[h.ParentID] = append(b.nets[h.ParentID], p)
+				}
+			}
+		}
+		best := netip.Prefix{}
+		for _, e := range n.Endpoints {
+			parts := strings.Split(e, "/") // network/address
+			if len(parts) < 2 {
+				continue
+			}
+			a, err := netip.ParseAddr(parts[1])
+			if err != nil {
+				continue
+			}
+			for _, p := range b.nets[n.ParentID] {
+				if p.Contains(a.Unmap()) && p.Bits() > best.Bits() {
+					best = p
+				}
+			}
+		}
+		if best.IsValid() {
+			return best.String()
+		}
+	}
+	return ""
+}
+
+// hostsUnder lists the hosts a workload runs on, or a group's workloads run
+// on.
+func (b *builder) hostsUnder(n *GNode) []*GNode {
+	if n.Type == "workload" {
+		return b.g.HostsOf[n.ID]
+	}
+	var out []*GNode
+	for _, c := range b.g.Children[n.ID] {
+		if c.Type == "group" || c.Type == "workload" {
+			out = append(out, b.hostsUnder(c)...)
+		}
+	}
+	return out
 }
 
 func (b *builder) name(n *GNode) string {

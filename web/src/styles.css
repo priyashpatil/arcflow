@@ -719,6 +719,14 @@ label.check small {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+/* A focused card shows a solid ring, and in full even when dimmed. */
+.react-flow__node:focus-visible > :is(.card, .frame, .stub) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.react-flow__node.dim:focus-visible {
+  opacity: 1;
+}
 .react-flow__node:focus-visible,
 .react-flow__edge:focus-visible {
   outline: none;

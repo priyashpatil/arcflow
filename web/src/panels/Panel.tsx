@@ -31,7 +31,7 @@ import {
 } from '../components/ui';
 import type { Selection } from '../map/Canvas';
 import type { ReplayWindow } from '../map/Replay';
-import { isUnix } from '../map/layout';
+import { isUnix, zoneName } from '../map/layout';
 import { inside } from '../map/nodes';
 import type { Lens } from '../prefs';
 
@@ -296,6 +296,29 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
       {detail.error ? <ErrorBox error={detail.error} /> : !d ? <Empty>Loading...</Empty> : null}
       {d && (
         <>
+          {d.type === 'host' && (d.attributes?.zone || (d.endpoints?.length ?? 0) > 0) && (
+            <Section title="Network">
+              <Rows
+                rows={[
+                  ...(d.attributes?.zone ? [['Zone', zoneName(d.attributes.zone)] as [string, ReactNode]] : []),
+                  ...(d.endpoints?.length
+                    ? [
+                        [
+                          'Addresses',
+                          <ul className="list">
+                            {d.endpoints.map((e) => (
+                              <li key={e}>
+                                <code>{e.slice(e.indexOf('/') + 1)}</code>
+                              </li>
+                            ))}
+                          </ul>,
+                        ] as [string, ReactNode],
+                      ]
+                    : []),
+                ]}
+              />
+            </Section>
+          )}
           <Section title={chart.title}>
             <Sparkline points={d.sparkline.rate_bps} mark={chart.mark} />
           </Section>
@@ -358,7 +381,9 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
               rows={[
                 ['Name', d.name],
                 ['Key', <code>{d.key}</code>],
-                ...Object.entries(d.attributes ?? {}).map(([k, v]): [string, ReactNode] => [k, String(v)]),
+                ...Object.entries(d.attributes ?? {})
+                  .filter(([k]) => d.type !== 'host' || k !== 'zone')
+                  .map(([k, v]): [string, ReactNode] => [k, String(v)]),
                 ...(d.endpoints?.length ? [['Endpoints', d.endpoints.join(', ')] as [string, ReactNode]] : []),
                 ['First seen', fmtTime(d.first_seen_at)],
                 ['Last seen', fmtTime(d.last_seen_at)],
@@ -596,7 +621,7 @@ function EdgePanel({ edge, nodes, canEdit, live, replay }: Props & { edge: Edge 
     <>
       <header className="panel-head">
         <div>
-          <h2>
+          <h2 tabIndex={-1}>
             {nameOf(edge.source)} <ArrowRight size={16} /> {nameOf(edge.target)}
           </h2>
           <div className="sub">
