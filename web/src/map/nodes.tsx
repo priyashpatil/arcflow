@@ -30,7 +30,8 @@ export type NodeData = {
 };
 // noData: a replayed moment when the exporter that counts the link's
 // traffic had not reported. focused: the link has keyboard focus.
-export type EdgeData = { edge: Edge; route?: Route; noData?: boolean; focused?: boolean };
+// onPick selects the link, from a click on its label.
+export type EdgeData = { edge: Edge; route?: Route; noData?: boolean; focused?: boolean; onPick?: (id: string) => void };
 export type MapNode = FlowNode<NodeData>;
 export type MapEdge = FlowEdge<EdgeData>;
 
@@ -311,6 +312,10 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
         <div
           className={`edge-label nopan ${selected ? 'selected' : ''} ${data!.focused ? 'focused' : ''}`}
           style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            data!.onPick?.(id);
+          }}
           title={`${ports.join(', ')}${e.via?.length ? ` via ${e.via.join(', ')}` : ''}\n${unix || (e.connections === 0 && rate > 0) ? amount : `${amount}, ${plural(e.connections, 'connection')}`}`}
         >
           {e.name && <span className="name">{e.name}</span>}

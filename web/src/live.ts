@@ -51,12 +51,19 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
     // An open node or link panel refetches when the map changes, so its
     // traffic is from the same poll as the map. Events that arrive together
     // make one refetch, and a refetch already running is kept, not replaced.
+    // A panel fetched in the last 2 s is current already, and one replaying
+    // a window that ends at a set time never changes.
     let refresh: ReturnType<typeof setTimeout> | undefined;
     const refreshDetails = () => {
       clearTimeout(refresh);
       refresh = setTimeout(() =>
         qc.invalidateQueries(
-          { predicate: (query) => ['getNode', 'getEdge'].includes((query.queryKey[0] as { _id?: string })._id ?? '') },
+          {
+            predicate: (query) => {
+              const k = query.queryKey[0] as { _id?: string; query?: { to?: string } };
+              return ['getNode', 'getEdge'].includes(k._id ?? '') && !k.query?.to && Date.now() - query.state.dataUpdatedAt > 2000;
+            },
+          },
           { cancelRefetch: false },
         ),
       200);

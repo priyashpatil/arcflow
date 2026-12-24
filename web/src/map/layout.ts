@@ -131,7 +131,7 @@ export function outsideRegion(nodes: Node[]): Node[] {
     collapsed: false,
     child_count: count,
     alert_count: 0,
-    attributes: { caption: plural(count, 'service') },
+    attributes: { caption: plural(count, 'service'), ...(parent ? { org: name } : {}) },
   });
   const byOrg = new Map<string, Node[]>();
   for (const n of ext) byOrg.set(org(n) || n.name, [...(byOrg.get(org(n) || n.name) ?? []), n]);

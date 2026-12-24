@@ -113,11 +113,33 @@ export function TypeIcon({ type, category, size = 18 }: { type: string; category
 }
 
 // NodeIcon shows the node's icon URL through <img> only, falling back to a
-// generic shape by category or type when it is missing or fails to load.
-export function NodeIcon({ node, size = 20 }: { node: Pick<Node, 'icon_url' | 'type' | 'category'>; size?: number }) {
+// generic shape by category or type when it is missing or fails to load. A
+// named outside service without one gets a tile with its organization's
+// first letter, in a colour from the name; the cloud is for the Internet.
+export function NodeIcon({
+  node,
+  size = 20,
+}: {
+  node: Pick<Node, 'icon_url' | 'type' | 'category' | 'attributes'>;
+  size?: number;
+}) {
   const [failed, setFailed] = useState<string | null>(null);
   const url = node.icon_url;
-  if (!url || failed === url) return <TypeIcon type={node.type} category={node.category} size={size} />;
+  const org = node.type === 'external' ? (node.attributes?.org ?? '') : '';
+  if (!url || failed === url) {
+    if (!org || org === 'Internet') return <TypeIcon type={node.type} category={node.category} size={size} />;
+    let h = 0;
+    for (const c of org) h = (h * 31 + c.charCodeAt(0)) % 360;
+    return (
+      <span
+        className="monogram"
+        aria-hidden
+        style={{ width: size, height: size, fontSize: size * 0.6, background: `hsl(${h} 42% 30%)`, color: `hsl(${h} 80% 88%)` }}
+      >
+        {org.replace(/^www\./, '').charAt(0).toUpperCase()}
+      </span>
+    );
+  }
   return (
     <img
       src={url}
@@ -238,7 +260,7 @@ export function Sparkline({ points, now, mark }: { points?: SparkPoint[] | null;
       <div className="spark-legend">
         <span>peak {fmtRate(max)}</span>
         <span>
-          {fmtClock(mark && at ? mark : shown.t)} {fmtRate(shown.v)}
+          {mark && at ? fmtClock(mark, { seconds: true }) : fmtClock(shown.t)} {fmtRate(shown.v)}
         </span>
       </div>
     </div>

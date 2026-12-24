@@ -732,6 +732,19 @@ label.check small {
   flex: none;
   color: var(--muted);
 }
+h3 small {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  color: var(--faint);
+}
+.monogram {
+  display: grid;
+  place-content: center;
+  border-radius: 5px;
+  font-weight: 600;
+  line-height: 1;
+}
 .panel-head .icon {
   width: 44px;
   height: 44px;
@@ -912,7 +925,8 @@ label.check small {
 }
 .edge-label {
   position: absolute;
-  pointer-events: none;
+  pointer-events: all;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -979,6 +993,10 @@ label.check small {
   .map.has-panel :is(.notices, .replay) {
     left: calc((100% - 424px) / 2);
     width: min(640px, calc(100% - 448px));
+  }
+  /* The zoom controls sit beside the panel rather than under it. */
+  .map.has-panel .react-flow__controls {
+    margin-right: 424px;
   }
 }
 

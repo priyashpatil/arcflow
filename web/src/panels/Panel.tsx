@@ -57,12 +57,20 @@ type Props = {
 };
 
 // spark picks a detail chart: the last hour, or while replaying the hour or
-// window to the replay's end, with the frame shown marked.
-function spark(replay: Props['replay']) {
+// window to the replay's end, with the frame shown marked and named in the
+// heading, so the heading follows the slider.
+function spark(replay: Props['replay']): { title: ReactNode; query: { range?: string; to?: string }; mark?: string } {
   if (!replay) return { title: 'Traffic, last hour', query: {} };
   const minutes = Math.max(60, replay.minutes);
+  const span = `${minutes > 60 ? `${minutes / 60} hours` : 'hour'} to ${fmtClock(replay.to)}`;
   return {
-    title: `Traffic, ${minutes > 60 ? `${minutes / 60} hours` : 'hour'} to ${fmtClock(replay.to)}`,
+    title: replay.at ? (
+      <>
+        Traffic at {fmtClock(replay.at, { seconds: true })} <small>in the {span}</small>
+      </>
+    ) : (
+      `Traffic, ${span}`
+    ),
     query: { range: `${minutes}m`, to: replay.to },
     mark: replay.at,
   };
@@ -204,7 +212,7 @@ function AlertsPanel({ alerts, onPick }: { alerts: MapAlert[]; onPick: (a: MapAl
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, children }: { title: ReactNode; children: ReactNode }) {
   return (
     <section>
       <h3>{title}</h3>
@@ -263,7 +271,12 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           A guess: this network holds only {node.attributes.provider}'s published IP ranges, but no range holds all of it.
         </p>
       )}
-      {node.attributes?.match === 'dns' && <p className="muted">Named from the DNS lookups of the hosts that reach it.</p>}
+      {node.attributes?.match === 'dns' && (
+        <p className="muted">
+          Named from the DNS lookups of the hosts that reach it
+          {node.attributes.hosted_on ? `; hosted on ${node.attributes.hosted_on}` : ''}.
+        </p>
+      )}
       {node.child_count > 0 && node.type !== 'stub' && (
         <Link
           to="/"

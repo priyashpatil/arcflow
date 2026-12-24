@@ -50,6 +50,7 @@ import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import {
   edgeLabel,
   frameMembers,
+  hereId,
   layout,
   liftExternals,
   outsideRegion,
@@ -318,14 +319,22 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     if (opener) requestAnimationFrame(() => focusQuietly(document.querySelector<HTMLElement>(opener)));
   };
 
-  // A selection the view doesn't hold, such as a card in a host closed by
-  // Back or an ID from an old link, is dropped from the URL once the view
-  // has loaded, so nothing stays dimmed around it.
+  // A selection the view doesn't hold, such as a card in a host just closed
+  // or an ID from an old link, is dropped from the URL once the view has
+  // loaded, so nothing stays dimmed around it. A node the page was opened
+  // with, as from a shared link without expand, opens the way to it instead.
   const pending = useRef<{ path: string[]; until: number; view: string; frame?: boolean }>(undefined);
   const gone = !!search.select && !!fresh && !sel && !pending.current;
+  const opened = useRef(search.select);
   useEffect(() => {
-    if (gone) navigate({ to: '.', search: (old) => ({ ...old, select: undefined }), replace: true });
-  }, [gone]);
+    if (!fresh) return;
+    const first = opened.current;
+    opened.current = undefined;
+    if (!gone) return;
+    const drop = () => navigate({ to: '.', search: (old) => ({ ...old, select: undefined }), replace: true });
+    if (selKind === 'node' && first === search.select) openNode(selRef, true).then((ok) => void (ok || drop()), drop);
+    else drop();
+  }, [gone, !!fresh]);
 
   // Picking an alert on a node, or a panel's peer outside the view, opens
   // the nodes on the way to it in place, holding the outermost still, and
@@ -374,14 +383,15 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const pickAlert = (a: MapAlert, replace = false, frame = false) =>
     a.node_id && a.path?.length ? pickPath(a.path, { replace, frame }) : setSel({ kind: 'alert', id: a.id });
   // openNode goes to a stored node by its path in the lens, such as a
-  // panel's peer that the view doesn't show.
+  // panel's peer that the view doesn't show, and reports whether it could.
   const queryClient = useQueryClient();
-  const openNode = async (id: string) => {
+  const openNode = async (id: string, replace = false) => {
     const path = (await queryClient.fetchQuery(getNodeOptions({ path: { id }, query: { lens } }))).path ?? [];
     const i = search.parent ? path.indexOf(search.parent) : -1;
-    if (!path.length || i === path.length - 1) return;
-    if (search.parent && i < 0) pickPath(path, { away: true });
-    else pickPath(path.slice(i + 1));
+    if (!path.length || i === path.length - 1) return false;
+    if (search.parent && i < 0) pickPath(path, { away: true, replace });
+    else pickPath(path.slice(i + 1), { replace });
+    return true;
   };
 
   // The tour moves to the next stop every tour seconds, rebuilding the list
@@ -588,7 +598,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 if (s?.kind === 'node') reveal.current = { id: s.id };
                 setSel(s);
               }}
-              onOpen={openNode}
+              onOpen={(id) => openNode(id)}
               replay={replay ? { ...replay, at: frame?.at } : undefined}
               canEdit={canEdit && !replay}
               live={!replay}
@@ -748,6 +758,18 @@ function around(pts: XY[]): Box {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
+// halfway is the point half a polyline's length along it.
+function halfway(pts: XY[]): XY {
+  const len = (i: number) => Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+  let left = pts.slice(1).reduce((sum, _, i) => sum + len(i), 0) / 2;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const l = len(i);
+    if (left <= l && l > 0) return { x: pts[i].x + ((pts[i + 1].x - pts[i].x) * left) / l, y: pts[i].y + ((pts[i + 1].y - pts[i].y) * left) / l };
+    left -= l;
+  }
+  return pts[0];
+}
+
 // absolute returns a box's position on the canvas: ELK's are relative to
 // the parent frame.
 function absolute(g: Gen, id: string): Box | undefined {
@@ -868,7 +890,8 @@ function Canvas(props: {
     // A view loaded with a selection, such as from a link, centres it
     // instead of fitting the map.
     const fitOrFocus = () => {
-      if (!(sel && (sel.kind === 'node' || sel.kind === 'edge') && focusOn(gen, sel.id))) fit(gen);
+      if (!(sel && (sel.kind === 'node' || sel.kind === 'edge') && focusOn(gen, sel.id)))
+        fit(gen, 0.5, toggled?.fit ? toggled.id : undefined);
     };
     if (fitted.current !== view) {
       fitted.current = view;
@@ -893,9 +916,28 @@ function Canvas(props: {
     for (const r of g.routes.values()) for (const p of r.points) xs.push(p.x), ys.push(p.y);
     return { xs, ys };
   };
-  const fit = (g: Gen) => {
+  // fit shows the whole map, or with floor no smaller than that scale: a
+  // map too large for it starts at the head of the network it is about, the
+  // one just opened, the view's own, or the largest open, the rest a pan
+  // away. The Fit button shows the whole map at any scale.
+  const fit = (g: Gen, floor = 0, about?: string) => {
     const { xs, ys } = bounds(g);
-    if (xs.length) frame(xs, ys, 1.1, 0);
+    if (!xs.length) return;
+    const [x, y] = [Math.min(...xs), Math.min(...ys)];
+    const [w, h] = [Math.max(...xs) - x || 1, Math.max(...ys) - y || 1];
+    const a = area(w, h);
+    if (Math.min(1.1, (a.x1 - a.x0) / w, (a.y1 - a.y0) / h) >= floor) return frame(xs, ys, 1.1, 0);
+    const open = [...g.frames].filter((id) => id === hereId || (!g.parents.get(id) && !synthetic(id)));
+    const size = (id: string) => (g.boxes.get(id)?.width ?? 0) * (g.boxes.get(id)?.height ?? 0);
+    const id = [about, open.includes(hereId) ? hereId : undefined, open.sort((p, q) => size(q) - size(p))[0]].find(
+      (id) => id && g.boxes.has(id),
+    );
+    const b = (id && absolute(g, id)) || { x, y, width: w, height: h };
+    const f = free();
+    const [x0, y0] = [Math.max(a.x0, f.x0 + 16), Math.max(a.y0, f.y0 + 16)];
+    if (b.width * floor <= a.x1 - x0 && b.height * floor <= a.y1 - y0)
+      return frame([b.x, b.x + b.width], [b.y, b.y + b.height], 1.1, floor);
+    flow.setViewport({ x: x0 - b.x * floor, y: y0 - b.y * floor, zoom: floor }, { duration: 320 });
   };
 
   // area is the canvas left uncovered by the minimap and the controls:
@@ -1011,6 +1053,10 @@ function Canvas(props: {
   }, [gen, nodes, direction, lens, expand, sel, lit, onToggle, labels, hidden]);
 
   const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
+  // Stable, so links are not redrawn when setSel changes.
+  const setSelRef = useRef(setSel);
+  setSelRef.current = setSel;
+  const pickEdge = useCallback((id: string) => setSelRef.current({ kind: 'edge', id }), []);
   const flowEdges: MapEdge[] = useMemo(
     () =>
       edges
@@ -1022,7 +1068,7 @@ function Canvas(props: {
           type: 'traffic',
           ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}`,
           deletable: false,
-          data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge },
+          data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge, onPick: pickEdge },
           zIndex: sel?.id === e.id ? 2 : 1,
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
@@ -1149,19 +1195,22 @@ function Canvas(props: {
     const at = { x: (f.x0 + f.x1) / 2 - (b.x + b.width / 2) * z, y: (f.y0 + f.y1) / 2 - (b.y + b.height / 2) * z, zoom: z };
     flow.setViewport(at, { duration: 450 });
   };
-  // linkBoxes are the boxes a link shows by: its route with its label, and
-  // just the label; with ends, the cards at its two ends too.
+  // linkBoxes are the boxes a link shows by: its route with its label, just
+  // the label, and the middle of the route by length, which a long link's
+  // label can sit far from; with ends, the cards at its two ends too.
   const linkBoxes = (g: Gen, id: string, ends = false) => {
     const route = g.routes.get(id);
     if (!route) return undefined;
     const label = route.label && { x: route.label.x - 80, y: route.label.y - 16, width: 160, height: 32 };
+    const m = halfway(route.points);
+    const mid = { x: m.x - 80, y: m.y - 16, width: 160, height: 32 };
     const e = ends ? edges.find((x) => x.id === id) : undefined;
     const cards = e ? [absolute(g, e.source), absolute(g, e.target)].filter((b): b is Box => !!b) : [];
     const pts = [
       ...route.points,
       ...[...(label ? [label] : []), ...cards].flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]),
     ];
-    return { whole: around(pts), label };
+    return { whole: around(pts), label, mid };
   };
   // nodeBoxes are a card's box and, for a frame, its head.
   const nodeBoxes = (g: Gen, id: string) => {
@@ -1175,7 +1224,7 @@ function Canvas(props: {
     const n = nodeBoxes(g, id);
     if (n) return focus(n.whole, n.head), true;
     const l = linkBoxes(g, id, true);
-    if (l) return focus(l.whole, l.label), true;
+    if (l) return focus(l.whole, l.mid), true;
     return false;
   };
   // Every new selection of a card or link is centred, however it was made:
