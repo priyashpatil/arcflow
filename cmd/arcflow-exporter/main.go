@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log/slog"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/priyashpatil/arcflow/internal/exporter/collect"
+	"github.com/priyashpatil/arcflow/internal/exporter/dns"
 	"github.com/priyashpatil/arcflow/internal/exporter/filter"
 	"github.com/priyashpatil/arcflow/internal/exporter/registry"
 	"github.com/priyashpatil/arcflow/internal/exporter/workload"
@@ -49,12 +51,14 @@ func main() {
 		netnsExcl   = flag.String("filter.netns-exclude", "", "regexp of workload keys whose private network namespace to drop, with every workload in it")
 		maxSeries   = flag.Int("limit.series", 2000, "most series to publish")
 		maxPeers    = flag.Int("limit.peers-per-workload", 100, "most peers to publish per workload")
+		dnsSocket   = flag.String("collector.dns.socket", dns.DefaultSocket, "systemd-resolved Monitor varlink socket, or a relay to it")
 		collectors  collect.Collectors
 	)
 	flag.BoolVar(&collectors.TCP, "collector.tcp", true, "collect TCP sockets; --no-collector.tcp disables")
 	flag.BoolVar(&collectors.UDP, "collector.udp", true, "collect UDP sockets; --no-collector.udp disables")
 	flag.BoolVar(&collectors.Unix, "collector.unix", true, "collect Unix sockets; --no-collector.unix disables")
 	flag.BoolVar(&collectors.Conntrack, "collector.conntrack", true, "collect UDP flows from conntrack; --no-collector.conntrack disables")
+	dnsNames := flag.Bool("collector.dns", false, "name outbound public peers by the domains the host resolved them from, through systemd-resolved; needs server v0.1.22 or later")
 	flag.CommandLine.Parse(negatedFlags(os.Args[1:]))
 
 	var set filter.Set
@@ -87,12 +91,18 @@ func main() {
 		slog.Warn("Docker socket unavailable; containers are named as processes until it appears", "socket", *docker, "err", err)
 	}
 
-	reg := registry.New(registry.Options{
+	opt := registry.Options{
 		Host: *host, Network: *network, Version: version,
 		PublicPeers: *publicPeers, PublicPrefixes: *publicNets, Filter: set,
 		MaxSeries: *maxSeries, MaxPeers: *maxPeers,
 		EphemeralLow: ephemeralLow(*procRoot),
-	})
+	}
+	if *dnsNames {
+		names := dns.NewCache(4096, time.Hour)
+		go dns.Watch(context.Background(), *dnsSocket, names, slog.Default())
+		opt.Names = names
+	}
+	reg := registry.New(opt)
 	res := workload.New(*host, *procRoot, *docker)
 	sample := func() {
 		snap, err := collect.Sample(*procRoot, collectors, func(collector string, err error) {

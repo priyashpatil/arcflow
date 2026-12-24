@@ -28,11 +28,12 @@ arcflow_workload_info{workload, kind, group, role, name, image}      1
 # TCP and UDP
 arcflow_listener{workload, proto, address, port, netns}              1
 arcflow_connections{workload, proto, direction, peer, peer_host,
-                    port}                                            gauge
+                    peer_domain, port}                               gauge
 arcflow_connection_bytes_total{workload, proto, direction, peer,
-                               peer_host, port, flow}                counter
+                               peer_host, peer_domain, port, flow}   counter
 arcflow_port_mapping{proto, host_address, host_port, workload,
                      container_port}                                 1
+arcflow_peer_name{peer, peer_domain, name}                           1
 
 # Unix sockets (both ends on this host)
 arcflow_unix_listener{workload, path}                                1
@@ -98,6 +99,13 @@ per exporter, so carrying it everywhere adds no series.
     IPv4-mapped address.
 - **peer_host**: the host a workload-key peer runs on, when the exporter
   knows it (Kubernetes `nodeName`, this host); empty otherwise.
+- **peer_domain**: with `--collector.dns`, the registrable domain (the
+  public suffix plus one label) of the name this host last looked an
+  outbound public peer up by, such as `amazonaws.com`; absent otherwise.
+  Connections to one `peer` value split into a series per domain.
+- **name**: on `arcflow_peer_name`, a full name looked up for a peer and
+  domain, such as `s3.ap-south-1.amazonaws.com`; at most 100 per host, each
+  kept for an hour after its last use.
 - **flow**: `sent` or `received`.
 - **protocol**: L7 protocol, such as `http`, `grpc`, `postgres`, `redis`.
 - **status_class**: `1xx` to `5xx` for HTTP and gRPC; `ok` or `error` for
@@ -123,7 +131,8 @@ aggregation: it appears in no metric, label, or log, and only its count shows
 in `arcflow_exporter_filtered_total`.
 
 ```text
---collector.<name> / --no-collector.<name>   tcp, udp, unix, conntrack
+--collector.<name> / --no-collector.<name>   tcp, udp, unix, conntrack;
+                                             dns, off by default
 --network=<name>                             the network label
 --peer.public-addresses                      keep outbound public IPs
 --peer.public-prefixes                       keep them as their /24 or /48
@@ -172,6 +181,8 @@ scaling.
   known. A port mapping replaces the `docker-proxy` listener on that port.
 - Unix sockets: the kernel's peer information; no byte counters exist, so
   these links show connection counts only.
+- Peer domains: systemd-resolved's Monitor, its cache and the results of
+  later lookups, through `--collector.dns.socket`.
 - L7: eBPF, later.
 
 ## Collection

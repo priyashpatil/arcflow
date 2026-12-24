@@ -20,8 +20,8 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
              │                                │ cgroups, Kubernetes API
              ▼                                ▼
 ╭─────────────────────────────────────────────────────────╮
-│ metric registry (contract v1alpha1)                     │
-│ aggregates per workload and peer, bounds cardinality    │
+│ metric registry (contract v1alpha1)                     │◀── DNS names
+│ aggregates per workload and peer, bounds cardinality    │    (resolved)
 ╰────────────────────────────┬────────────────────────────╯
                              │ GET /metrics
                              ▼
@@ -48,8 +48,12 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
   include and exclude flags for collectors, addresses, interfaces, workloads,
   and ports; applied before the registry, so filtered data never leaves the
   process.
+- **DNS names** (`internal/exporter/dns`): optional; follows
+  systemd-resolved's Monitor and keeps a bounded map of public addresses to
+  the names the host looked them up by.
 - **Registry** (`internal/exporter/registry`): turns collector output into
-  metrics defined by the contract.
+  metrics defined by the contract, labelling outbound public peers with
+  their domain.
 - **Metric contract** (`pkg/contract`): metric names, labels, and the contract
   version, shared with the server.
 

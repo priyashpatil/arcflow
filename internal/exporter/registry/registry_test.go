@@ -66,7 +66,7 @@ func resolve(pid int) (workload.Workload, error) {
 
 const common = `host="h1",network="lab"`
 
-func dns() filter.Set {
+func dnsPortDropped() filter.Set {
 	p, _ := filter.ParsePorts("53")
 	return filter.Set{Ports: p}
 }
@@ -95,7 +95,7 @@ func expect(t *testing.T, got string, want, absent []string) {
 }
 
 func TestUpdateClassifiesAndAccumulates(t *testing.T) {
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped()})
 	r.Update(snapshot(1000), resolve)
 	r.Update(snapshot(1500), resolve) // same sockets, 500 more bytes
 
@@ -118,7 +118,7 @@ func TestUpdateClassifiesAndAccumulates(t *testing.T) {
 // With public prefixes, an outbound public peer is its /24 network, and an
 // inbound one stays public.
 func TestPublicPrefixes(t *testing.T) {
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns(), PublicPrefixes: true})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped(), PublicPrefixes: true})
 	r.Update(snapshot(1000), resolve)
 	expect(t, scrape(r), []string{
 		`arcflow_connections{direction="outbound",` + common + `,peer="1.1.1.0/24",peer_host="",port="443",proto="tcp",workload="compose/shop/api"} 1`,
@@ -126,8 +126,26 @@ func TestPublicPrefixes(t *testing.T) {
 	}, []string{`peer="1.1.1.1"`})
 }
 
+type names map[string]string
+
+func (n names) Lookup(a netip.Addr) (string, bool) { s, ok := n[a.String()]; return s, ok }
+
+// With names, an outbound public peer carries the domain it was dialed by,
+// and the full name is published beside it; inbound and private peers
+// carry none.
+func TestPeerDomains(t *testing.T) {
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped(),
+		Names: names{"1.1.1.1": "one.one.one.one", "8.8.4.4": "dns.google", "172.18.0.2": "cache.lan"}})
+	r.Update(snapshot(1000), resolve)
+	expect(t, scrape(r), []string{
+		`arcflow_connections{direction="outbound",` + common + `,peer="public",peer_domain="one.one",peer_host="",port="443",proto="tcp",workload="compose/shop/api"} 1`,
+		`arcflow_peer_name{host="h1",name="one.one.one.one",network="lab",peer="public",peer_domain="one.one"} 1`,
+		`arcflow_connection_bytes_total{direction="inbound",flow="sent",` + common + `,peer="public",peer_host="",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 900`,
+	}, []string{"dns.google", "cache.lan"})
+}
+
 func TestFilters(t *testing.T) {
-	set := dns()
+	set := dnsPortDropped()
 	set.WorkloadExclude, _ = filter.ParseRegexp("/cache$")
 	set.AddressExclude, _ = filter.ParsePrefixes("1.1.1.1")
 	set.InterfaceExclude, _ = filter.ParseRegexp("^eth0$")
@@ -389,7 +407,7 @@ func TestUDPFlows(t *testing.T) {
 }
 
 func TestMissedSampleDoesNotDoubleCount(t *testing.T) {
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped()})
 	r.Update(snapshot(1000), resolve)
 	missed := snapshot(1000)
 	missed.Namespaces = slices.Delete(missed.Namespaces, 1, 2) // cache's namespace read failed
@@ -406,7 +424,7 @@ func TestMissedSampleDoesNotDoubleCount(t *testing.T) {
 }
 
 func TestAcceptedConnectionOutlivesListener(t *testing.T) {
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped()})
 	r.Update(snapshot(1000), resolve)
 	closed := snapshot(1500)
 	closed.Namespaces[1].Sockets = closed.Namespaces[1].Sockets[1:] // cache stopped listening
@@ -425,7 +443,7 @@ func TestUnresolvedInboundPeer(t *testing.T) {
 	s.Namespaces[1].Sockets = append(s.Namespaces[1].Sockets,
 		collect.Socket{Cookie: 6, State: collect.StateEstablished, Local: ap("172.18.0.2:6379"), Remote: ap("172.18.0.1:45000"), Inode: 22})
 	s.Owners[22] = 200
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped()})
 	r.Update(s, resolve)
 
 	expect(t, scrape(r), []string{
@@ -447,7 +465,7 @@ func TestMappingFilteredByPort(t *testing.T) {
 }
 
 func TestSeriesCapCoversListeners(t *testing.T) {
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns(), MaxSeries: 1})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped(), MaxSeries: 1})
 	r.Update(snapshot(1000), resolve)
 	got := scrape(r)
 	expect(t, got, nil, []string{"arcflow_listener{", "arcflow_workload_info{"})
@@ -533,7 +551,7 @@ func TestImageFollowsRedeploy(t *testing.T) {
 		}
 		return w, err
 	}
-	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dns()})
+	r := New(Options{Host: "h1", Network: "lab", Version: "test", Filter: dnsPortDropped()})
 	r.Update(snapshot(1000), resolve)
 	image, started = "redis:8", time.Unix(200, 0)
 	r.Update(snapshot(1000), resolve)

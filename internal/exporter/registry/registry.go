@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/priyashpatil/arcflow/internal/exporter/collect"
+	"github.com/priyashpatil/arcflow/internal/exporter/dns"
 	"github.com/priyashpatil/arcflow/internal/exporter/filter"
 	"github.com/priyashpatil/arcflow/internal/exporter/ports"
 	"github.com/priyashpatil/arcflow/internal/exporter/workload"
@@ -33,6 +34,12 @@ type Options struct {
 	Filter                 filter.Set
 	MaxSeries, MaxPeers    int    // per host and per workload; zero is unlimited
 	EphemeralLow           uint16 // start of the ephemeral port range; zero is Linux's default
+	Names                  Namer  // names public peers by the domain they were dialed by; nil for none
+}
+
+// Namer returns the name a public address was last resolved from.
+type Namer interface {
+	Lookup(netip.Addr) (string, bool)
 }
 
 const (
@@ -50,6 +57,11 @@ const (
 	// forgotten; until then a read that missed it does not restart its
 	// counts.
 	missedSamples = 3
+	// Most domains on public peers, and most names published with them;
+	// past these, new ones go unnamed until old ones are unused for
+	// staleAfter.
+	maxDomains = 64
+	maxNames   = 100
 )
 
 const (
@@ -58,11 +70,15 @@ const (
 )
 
 // connKey is one aggregated connection series; proto is collect.Unix for
-// Unix sockets, which use path and leave direction and port empty.
+// Unix sockets, which use path and leave direction and port empty. domain is
+// the registered domain an outbound public peer was dialed by.
 type connKey struct {
-	workload, proto, direction, peer, peerHost, path string
-	port                                             uint16
+	workload, proto, direction, peer, peerHost, path, domain string
+	port                                                     uint16
 }
+
+// peerName is a full name an outbound public peer was dialed by.
+type peerName struct{ peer, domain, name string }
 
 type listenerKey struct {
 	workload, proto string
@@ -121,6 +137,8 @@ type Registry struct {
 	filtered      map[string]uint64      // per collector
 	truncated     map[string]uint64      // per collector
 	sampled       time.Time              // end of the last Update
+	domains       map[string]time.Time   // domains on peers, last used
+	names         map[peerName]time.Time // names behind them, last used
 }
 
 // New returns an empty registry.
@@ -144,7 +162,30 @@ func New(opt Options) *Registry {
 		errors:        map[string]uint64{},
 		filtered:      map[string]uint64{},
 		truncated:     map[string]uint64{},
+		domains:       map[string]time.Time{},
+		names:         map[peerName]time.Time{},
 	}
+}
+
+// domainOf returns the domain a public peer address was dialed by, under
+// the caps, and remembers the full name for publishing.
+func (r *Registry) domainOf(peer string, ip netip.Addr, now time.Time) string {
+	if r.opt.Names == nil || !dns.Public(ip) {
+		return ""
+	}
+	name, ok := r.opt.Names.Lookup(ip)
+	d := dns.Domain(name)
+	if !ok || d == "" {
+		return ""
+	}
+	if _, seen := r.domains[d]; !seen && len(r.domains) >= maxDomains {
+		return ""
+	}
+	r.domains[d] = now
+	if n := (peerName{peer, d, name}); r.names[n] != (time.Time{}) || len(r.names) < maxNames {
+		r.names[n] = now
+	}
+	return d
 }
 
 // Error counts a failure in collector.
@@ -417,6 +458,9 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		} else {
 			k.direction = contract.DirectionOutbound
 			k.peer, k.peerHost, k.port, ok = outboundPeer(contract.ProtoTCP, ns, so.Remote)
+			if ok && k.peerHost == "" {
+				k.domain = r.domainOf(k.peer, so.Remote.Addr(), r.now())
+			}
 			if proxies[pid] && published[k.peer] {
 				return k, false
 			}
@@ -533,6 +577,9 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				k := connKey{workload: l.workload, proto: contract.ProtoUDP, direction: contract.DirectionOutbound}
 				var known bool
 				k.peer, k.peerHost, k.port, known = outboundPeer(contract.ProtoUDP, ns.Inode, fl.OrigDst)
+				if known && k.peerHost == "" {
+					k.domain = r.domainOf(k.peer, fl.OrigDst.Addr(), r.now())
+				}
 				switch {
 				case !known, proxies[l.pid] && published[k.peer]:
 				case !allowed(k, fl.OrigSrc.Addr(), fl.OrigDst.Addr()):
@@ -647,6 +694,16 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		r.workloads[k] = w
 	}
 	maps.DeleteFunc(r.socks, func(_ sockKey, st *sockState) bool { return st.missed >= missedSamples })
+	for k, n := range r.conns {
+		if n > 0 && k.domain != "" {
+			r.domains[k.domain] = now // a long-lived connection keeps its domain
+		}
+	}
+	maps.DeleteFunc(r.domains, func(_ string, t time.Time) bool { return now.Sub(t) > staleAfter })
+	maps.DeleteFunc(r.names, func(n peerName, t time.Time) bool {
+		_, ok := r.domains[n.domain]
+		return !ok || now.Sub(t) > staleAfter
+	})
 	for a := range r.localAddrs {
 		r.localAddrs[a]++
 	}
@@ -806,7 +863,7 @@ var (
 
 // fixedSeries counts the series WriteTo always writes.
 func (r *Registry) fixedSeries() int {
-	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs)
+	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs) + len(r.names)
 }
 
 // seriesOf counts the series a connection key writes: Unix sockets and UDP
@@ -902,11 +959,15 @@ func (r *Registry) render() *contract.Writer {
 			continue
 		}
 		conn := func(kv ...string) contract.Labels {
-			return base(append([]string{
+			l := base(append([]string{
 				contract.LabelWorkload, k.workload, contract.LabelProto, k.proto,
 				contract.LabelDirection, k.direction, contract.LabelPeer, k.peer,
 				contract.LabelPeerHost, k.peerHost, contract.LabelPort, strconv.Itoa(int(k.port)),
 			}, kv...)...)
+			if k.domain != "" {
+				l[contract.LabelPeerDomain] = k.domain
+			}
+			return l
 		}
 		w.Add(contract.Connections, contract.Gauge, conn(), float64(r.conns[k]))
 		if r.seriesOf(k) == 3 {
@@ -914,6 +975,10 @@ func (r *Registry) render() *contract.Writer {
 			w.Add(contract.ConnectionBytes, contract.Counter, conn(contract.LabelFlow, contract.FlowSent), float64(b[0]))
 			w.Add(contract.ConnectionBytes, contract.Counter, conn(contract.LabelFlow, contract.FlowReceived), float64(b[1]))
 		}
+	}
+	for n := range r.names {
+		w.Add(contract.PeerName, contract.Gauge, base(
+			contract.LabelPeer, n.peer, contract.LabelPeerDomain, n.domain, contract.LabelName, n.name), 1)
 	}
 	w.Add(contract.ExporterSeries, contract.Gauge, base(), float64(w.Len()+1))
 	return w
@@ -994,7 +1059,7 @@ func compareListeners(a, b listenerKey) int {
 func compareKeys(a, b connKey) int {
 	return cmp.Or(strings.Compare(a.workload, b.workload), strings.Compare(a.proto, b.proto),
 		strings.Compare(a.direction, b.direction), strings.Compare(a.peer, b.peer),
-		strings.Compare(a.path, b.path), cmp.Compare(a.port, b.port))
+		strings.Compare(a.path, b.path), strings.Compare(a.domain, b.domain), cmp.Compare(a.port, b.port))
 }
 
 // sub returns a-b, or a when the counter went backwards.

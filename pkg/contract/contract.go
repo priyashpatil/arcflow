@@ -25,6 +25,8 @@ const (
 
 	UnixListener    = "arcflow_unix_listener"
 	UnixConnections = "arcflow_unix_connections"
+
+	PeerName = "arcflow_peer_name"
 )
 
 // Label names.
@@ -50,6 +52,7 @@ const (
 	LabelDirection     = "direction"
 	LabelPeer          = "peer"
 	LabelPeerHost      = "peer_host"
+	LabelPeerDomain    = "peer_domain"
 	LabelFlow          = "flow"
 	LabelHostAddress   = "host_address"
 	LabelHostPort      = "host_port"

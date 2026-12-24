@@ -245,12 +245,15 @@ never hidden this way. Workload keys are listed in the
 | `--collector.udp`               | on                 | UDP sockets              |
 | `--collector.unix`              | on                 | Unix sockets             |
 | `--collector.conntrack`         | on                 | UDP flows from conntrack |
+| `--collector.dns`               | off                | peers' domains           |
+| `--collector.dns.socket`        | resolved's Monitor | where to read lookups    |
 
 Turn a collector off with `--no-collector.<name>`, such as
-`--no-collector.unix`. Outbound public addresses show as one `public` node
-unless `--peer.public-addresses` or `--peer.public-prefixes` is set; the
-server then names those it finds in providers' published ranges, such as
-"AWS S3 ap-south-1". Prefer `--peer.public-prefixes` where peers change
+`--no-collector.unix`; `--collector.dns` needs the setup in
+[exporter-dns.md](exporter-dns.md). Outbound public addresses show as one
+`Internet` node unless that or `--peer.public-addresses` or
+`--peer.public-prefixes` names them; the server names addresses it finds
+in providers' published ranges, such as "AWS S3 ap-south-1". Prefer `--peer.public-prefixes` where peers change
 addresses often, as object storage does: it keeps one series per network.
 It wins over `--peer.public-addresses`, needs server v0.1.19 or later,
 which earlier servers drop, and a network never resolves to one of your
