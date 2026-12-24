@@ -43,11 +43,21 @@ UPDATE edges SET archived_at = sqlc.arg(now)::timestamptz
 WHERE archived_at IS NULL
   AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone));
 
--- name: OwnExternalKeys :many
--- The keys of externals that stand for one address or network of their own.
-SELECT key FROM nodes
-WHERE type = 'external' AND archived_at IS NULL AND key NOT LIKE '%/public'
-  AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL;
+-- name: LiveExternals :many
+-- Every external on the map, and whether it still owns an address.
+SELECT key, cardinality(endpoints) > 0 AS owned FROM nodes
+WHERE type = 'external' AND archived_at IS NULL;
+
+-- name: ArchiveNodes :exec
+-- Archives the given nodes with their edges.
+WITH gone AS (
+    UPDATE nodes SET archived_at = sqlc.arg(now)::timestamptz
+    WHERE key = ANY(sqlc.arg(keys)::text[]) AND archived_at IS NULL
+    RETURNING id
+)
+UPDATE edges SET archived_at = sqlc.arg(now)::timestamptz
+WHERE archived_at IS NULL
+  AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone));
 
 -- name: ReleaseExternals :exec
 -- Clears the addresses of per-address externals whose peers a provider

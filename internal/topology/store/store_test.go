@@ -78,10 +78,11 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	ctx := context.Background()
 	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour}, nil)
 	now := time.Now().UTC().Truncate(time.Second)
-	// Left from before: the unknown private peer as an external of its own,
-	// and a public /24 that the Internet now lists.
+	// Left from before: unknown private peers as externals of their own, one
+	// not dialed in this poll, and a public /24 that the Internet now lists.
 	legacy := map[string]nodeRow{
 		"external:lab/10.0.0.99":      {key: "external:lab/10.0.0.99", typ: "external", name: "10.0.0.99", endpoints: []string{"lab/10.0.0.99"}},
+		"external:lab/10.0.255.254":   {key: "external:lab/10.0.255.254", typ: "external", name: "10.0.255.254", endpoints: []string{"lab/10.0.255.254"}},
 		"external:lab/159.69.66.0/24": {key: "external:lab/159.69.66.0/24", typ: "external", name: "159.69.66.0/24", endpoints: []string{"lab/159.69.66.0/24"}},
 	}
 	if err := upsertNodes(ctx, db.New(pool), legacy, now.Add(-time.Hour)); err != nil {
@@ -125,6 +126,11 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT count(*) FROM nodes WHERE key LIKE 'external:lab/1%' AND archived_at IS NULL`).Scan(&left)
 	if left != 0 {
 		t.Errorf("%d externals of their own left on the map, want them archived at once", left)
+	}
+	var resolver []string
+	pool.QueryRow(ctx, `SELECT endpoints FROM nodes WHERE key = 'device:lab/10.0.255.254' AND archived_at IS NULL`).Scan(&resolver)
+	if !slices.Equal(resolver, []string{"lab/10.0.255.254"}) {
+		t.Errorf("private external not dialed this poll is device with %q, want its address", resolver)
 	}
 
 	var via []string
@@ -201,8 +207,8 @@ func TestSharedAddressBelongsToNoHost(t *testing.T) {
 	}
 }
 
-// Outside peers are named in order: by the domain they were dialed by
-// (refined by a published range of the same organization), by a published
+// Outside peers are named in order: by the domain they were dialed by (a
+// domain on its own organization's range joins the range), by a published
 // range, by a likely one, or else as the Internet, which lists them. A named
 // peer leaves the Internet's list; replay resolves to the same edges.
 func TestProviderExternals(t *testing.T) {
@@ -226,12 +232,20 @@ func TestProviderExternals(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"fastly.json": `{"addresses":["151.101.0.0/16"]}`,
-		"aws.json":    `{"prefixes":[{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"S3"}]}`,
-		"github.json": `{"api":["20.207.73.82/32"]}`,
+		"aws.json": `{"prefixes":[{"ip_prefix":"52.219.64.0/22","region":"ap-south-1","service":"S3"},
+			{"ip_prefix":"13.32.0.0/15","region":"GLOBAL","service":"CLOUDFRONT"}]}`,
+		"github.json":       `{"api":["20.207.73.82/32"]}`,
+		"cloudflare-v4.txt": "104.16.0.0/13\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Left from before: a domain keyed by the range it was on.
+	legacy := map[string]nodeRow{"external:lab/domains/amazonaws.com/s3/ap-south-1": {key: "external:lab/domains/amazonaws.com/s3/ap-south-1",
+		typ: "external", name: "AWS S3 ap-south-1", attrs: map[string]string{"domain": "amazonaws.com", "provider": "AWS"}}}
+	if err := upsertNodes(ctx, db.New(pool), legacy, now); err != nil {
+		t.Fatal(err)
 	}
 	s := New(pool, win, ipranges.New(ipranges.Config{Dir: dir}))
 	named := func(peer, domain, names string) topology.Conn {
@@ -242,7 +256,9 @@ func TestProviderExternals(t *testing.T) {
 	st.Conns = append(st.Conns, conn("151.101.2.2", 443), conn("52.219.64.0/24", 443), conn("198.51.100.0/24", 443), conn("20.207.73.0/24", 443),
 		named("52.219.64.0/24", "amazonaws.com", "s3.ap-south-1.amazonaws.com"),
 		named("public", "backblazeb2.com", "s3.eu-central-003.backblazeb2.com"),
-		named("151.101.3.3", "example.com", "shop.example.com"))
+		named("151.101.3.3", "example.com", "shop.example.com"),
+		named("13.32.1.1", "amazonaws.com", "ip-ranges.amazonaws.com"),
+		named("104.16.1.1", "example.net", "example.net"))
 	for i := range 2 {
 		if _, err := s.Apply(ctx, st, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
 			t.Fatal(err)
@@ -261,9 +277,10 @@ func TestProviderExternals(t *testing.T) {
 		got = append(got, v)
 	}
 	want := []string{
-		"external:lab/domains/amazonaws.com/s3/ap-south-1 AWS S3 ap-south-1 AWS",
+		"external:lab/domains/amazonaws.com amazonaws.com AWS",
 		"external:lab/domains/backblazeb2.com backblazeb2.com Backblaze",
 		"external:lab/domains/example.com example.com example.com",
+		"external:lab/domains/example.net example.net Cloudflare",
 		"external:lab/public Internet Internet",
 		"external:lab/ranges/aws/s3/ap-south-1 AWS S3 ap-south-1 AWS",
 		"external:lab/ranges/fastly/-/- Fastly Fastly",
@@ -282,10 +299,22 @@ func TestProviderExternals(t *testing.T) {
 	if names != "s3.eu-central-003.backblazeb2.com" {
 		t.Errorf("domain names %q", names)
 	}
-	var host string
-	pool.QueryRow(ctx, `SELECT attributes->>'hosted_on' FROM nodes WHERE key = 'external:lab/domains/example.com'`).Scan(&host)
-	if host != "Fastly" {
-		t.Errorf("example.com hosted on %q, want Fastly", host)
+	for key, want := range map[string]string{
+		"external:lab/domains/example.com":      `{"hosted_on": "Fastly"}`,
+		"external:lab/domains/amazonaws.com":    `{"served_by": "AWS CloudFront"}`,
+		"external:lab/domains/example.net":      `{"proxied_by": "Cloudflare"}`,
+		"external:lab/ranges/aws/s3/ap-south-1": `{"names": "s3.ap-south-1.amazonaws.com"}`,
+	} {
+		var has bool
+		pool.QueryRow(ctx, `SELECT attributes @> $2::jsonb FROM nodes WHERE key = $1`, key, want).Scan(&has)
+		if !has {
+			t.Errorf("%s lacks %s", key, want)
+		}
+	}
+	var old bool
+	pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = 'external:lab/domains/amazonaws.com/s3/ap-south-1'`).Scan(&old)
+	if !old {
+		t.Error("domain keyed by its range left on the map, want it archived at once")
 	}
 
 	links, err := s.Resolve(ctx, st.Conns)

@@ -252,16 +252,30 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 			}
 		}
 	}
-	// Public peers are always named outside, so a public external of its
-	// own is left from before, such as a /24 that a domain now names or the
-	// Internet now lists: it goes at once rather than when it goes unseen.
-	own, err := q.OwnExternalKeys(ctx)
+	// Externals the rules above no longer make are left from before and go
+	// at once rather than when they go unseen: a public address or network
+	// of its own, which outside now names; a private address of its own,
+	// which becomes its device; and a domain keyed by its range, which now
+	// joins the range or is keyed by the domain alone.
+	exts, err := q.LiveExternals(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list own externals: %w", err)
+		return nil, fmt.Errorf("list externals: %w", err)
 	}
-	for _, k := range own {
-		if _, peer, ok := strings.Cut(strings.TrimPrefix(k, "external:"), "/"); ok && public(peer) {
-			released = append(released, k)
+	var gone []string
+	for _, e := range exts {
+		nw, local, _ := strings.Cut(strings.TrimPrefix(e.Key, "external:"), "/")
+		domain, ranged := strings.CutPrefix(local, "domains/")
+		_, addrErr := netip.ParseAddr(local)
+		switch {
+		case public(local):
+			released = append(released, e.Key)
+		case addrErr == nil && e.Owned:
+			k := "device:" + nw + "/" + local
+			if _, ok := others[k]; !ok {
+				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + nw, name: local, endpoints: []string{nw + "/" + local}}
+			}
+		case ranged && strings.Contains(domain, "/"):
+			gone = append(gone, e.Key)
 		}
 	}
 	if err := upsertNodes(ctx, q, others, now); err != nil {
@@ -270,6 +284,11 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 	if len(released) > 0 {
 		if err := q.ReleaseExternals(ctx, released); err != nil {
 			return nil, fmt.Errorf("release externals: %w", err)
+		}
+	}
+	if len(gone) > 0 {
+		if err := q.ArchiveNodes(ctx, db.ArchiveNodesParams{Now: now, Keys: gone}); err != nil {
+			return nil, fmt.Errorf("archive old domain externals: %w", err)
 		}
 	}
 	if err := q.ArchiveClaimedExternals(ctx, now); err != nil {

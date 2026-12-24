@@ -32,6 +32,28 @@ func (q *Queries) ArchiveClaimedExternals(ctx context.Context, now time.Time) er
 	return err
 }
 
+const archiveNodes = `-- name: ArchiveNodes :exec
+WITH gone AS (
+    UPDATE nodes SET archived_at = $1::timestamptz
+    WHERE key = ANY($2::text[]) AND archived_at IS NULL
+    RETURNING id
+)
+UPDATE edges SET archived_at = $1::timestamptz
+WHERE archived_at IS NULL
+  AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone))
+`
+
+type ArchiveNodesParams struct {
+	Now  time.Time
+	Keys []string
+}
+
+// Archives the given nodes with their edges.
+func (q *Queries) ArchiveNodes(ctx context.Context, arg ArchiveNodesParams) error {
+	_, err := q.db.Exec(ctx, archiveNodes, arg.Now, arg.Keys)
+	return err
+}
+
 const archiveUnseenEdges = `-- name: ArchiveUnseenEdges :execrows
 UPDATE edges SET archived_at = $1::timestamptz
 WHERE archived_at IS NULL AND last_seen_at < $2::timestamptz
@@ -237,6 +259,37 @@ func (q *Queries) EdgesAt(ctx context.Context, arg EdgesAtParams) ([]EdgesAtRow,
 	return items, nil
 }
 
+const liveExternals = `-- name: LiveExternals :many
+SELECT key, cardinality(endpoints) > 0 AS owned FROM nodes
+WHERE type = 'external' AND archived_at IS NULL
+`
+
+type LiveExternalsRow struct {
+	Key   string
+	Owned bool
+}
+
+// Every external on the map, and whether it still owns an address.
+func (q *Queries) LiveExternals(ctx context.Context) ([]LiveExternalsRow, error) {
+	rows, err := q.db.Query(ctx, liveExternals)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LiveExternalsRow{}
+	for rows.Next() {
+		var i LiveExternalsRow
+		if err := rows.Scan(&i.Key, &i.Owned); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nodesAt = `-- name: NodesAt :many
 SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at
 FROM nodes
@@ -286,33 +339,6 @@ func (q *Queries) NodesAt(ctx context.Context, arg NodesAtParams) ([]NodesAtRow,
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const ownExternalKeys = `-- name: OwnExternalKeys :many
-SELECT key FROM nodes
-WHERE type = 'external' AND archived_at IS NULL AND key NOT LIKE '%/public'
-  AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL
-`
-
-// The keys of externals that stand for one address or network of their own.
-func (q *Queries) OwnExternalKeys(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, ownExternalKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		items = append(items, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

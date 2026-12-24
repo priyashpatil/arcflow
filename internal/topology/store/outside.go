@@ -16,6 +16,11 @@ const maxNames = 20
 // by, by a published range that holds it, by a range that likely does, or
 // else, when it is public, as part of its network's Internet, which lists
 // it. ok is false for a private peer, which keeps an external of its own.
+//
+// A domain on a published range of its own organization is that range's
+// service, so it joins the range's node, unless the range only fronts other
+// endpoints (see fronts). On a proxy's range (see proxies) the domain groups
+// with the proxy, which is all its addresses say.
 func outside(ranges *ipranges.Ranges, c topology.Conn) (nodeRow, bool) {
 	form := topology.PeerForm(c.Peer)
 	var rg ipranges.Range
@@ -26,18 +31,21 @@ func outside(ranges *ipranges.Ranges, c topology.Conn) (nodeRow, bool) {
 	parent := "network:" + c.Network
 	if c.PeerDomain != "" {
 		org := orgOf(c.PeerDomain)
-		k, name := "external:"+c.Network+"/domains/"+slug(c.PeerDomain), c.PeerDomain
-		attrs := map[string]string{"domain": c.PeerDomain, "match": "dns", "names": c.PeerNames}
+		attrs := map[string]string{"domain": c.PeerDomain, "match": "dns", "names": c.PeerNames, "org": org}
 		switch {
-		case inRange && !rg.Likely && providerOrg(rg.Provider) == org:
-			k += "/" + slug(rg.Service) + "/" + slug(rg.Region)
-			name = rg.Label()
-			attrs["provider"], attrs["service"], attrs["region"] = rg.Provider, rg.Service, rg.Region
-		case inRange && !rg.Likely:
+		case !inRange || rg.Likely:
+		case fronts[[2]string{rg.Provider, rg.Service}]:
+			attrs["served_by"] = rg.Provider + " " + rg.Service
+		case providerOrg(rg.Provider) == org:
+			rn, _ := rangeNode(ranges, c.Network, c.Peer)
+			rn.attrs["org"], rn.attrs["names"] = org, c.PeerNames
+			return rn, true
+		case proxies[rg.Provider]:
+			attrs["org"], attrs["proxied_by"] = rg.Provider, rg.Provider
+		default:
 			attrs["hosted_on"] = providerOrg(rg.Provider) // someone's own domain on a provider
 		}
-		attrs["org"] = org
-		return nodeRow{key: k, typ: "external", parent: parent, name: name, attrs: attrs}, true
+		return nodeRow{key: domainKey(c.Network, c.PeerDomain), typ: "external", parent: parent, name: c.PeerDomain, attrs: attrs}, true
 	}
 	if rn, ok := rangeNode(ranges, c.Network, c.Peer); ok && inRange {
 		rn.attrs["org"] = providerOrg(rg.Provider)
@@ -60,6 +68,18 @@ func internet(network string) nodeRow {
 }
 
 func internetKey(network string) string { return "external:" + network + "/public" }
+
+func domainKey(network, domain string) string {
+	return "external:" + network + "/domains/" + slug(domain)
+}
+
+// fronts are published services that carry other endpoints' traffic, such
+// as a CDN: a domain on one is named by the domain, served by the service.
+var fronts = map[[2]string]bool{{"AWS", "CloudFront"}: true, {"AWS", "Global Accelerator"}: true}
+
+// proxies are providers whose ranges hold only their reverse proxy, which
+// hides where a domain behind it is hosted.
+var proxies = map[string]bool{"Cloudflare": true}
 
 // public reports whether a peer address or network is on the internet at
 // large, outside private, shared, and link-local space.
