@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,10 +303,24 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 				Name   string
 			}
 		}
+		Hosts []struct {
+			NodeID string `json:"node_id"`
+		}
+		Path []string
 	}
 	_ = json.Unmarshal(b, &nd)
 	if len(nd.Edges) == 0 {
 		t.Errorf("node detail has no links: %s", b)
+	}
+	// Its path leads from the network to it: through its group in the
+	// service lens, through its host in the host lens.
+	lab := nodeID["network:lab"]
+	if want := []string{lab, group, web}; !slices.Equal(nd.Path, want) {
+		t.Errorf("service path %v, want %v", nd.Path, want)
+	}
+	_ = json.Unmarshal(e.want(t, 200, "GET", "/api/v1alpha1/nodes/"+web+"?lens=host&to=2026-01-01T00:00:00Z", viewer, "", ""), &nd)
+	if want := []string{lab, nd.Hosts[0].NodeID, web}; !slices.Equal(nd.Path, want) {
+		t.Errorf("host path %v, want %v", nd.Path, want)
 	}
 	for _, l := range nd.Edges {
 		if l.From.Name == "" || l.To.Name == "" || (l.From.NodeID != web && l.To.NodeID != web) {

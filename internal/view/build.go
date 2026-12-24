@@ -1,6 +1,7 @@
 package view
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
@@ -400,6 +401,22 @@ func (b *builder) index(v *vnode) {
 
 // ancestors returns n's lens ancestry, network first and n last. In the host
 // lens a workload sits under host when known.
+// Path lists the stored nodes from stored node id's network down to it in
+// the lens, as an alert's path does; a workload in the host lens goes under
+// its first host. It is nil for a node the graph doesn't hold.
+func Path(g *Graph, lens string, id uuid.UUID) []uuid.UUID {
+	n := g.Nodes[id]
+	if n == nil {
+		return nil
+	}
+	b := &builder{g: g, req: Request{Lens: cmp.Or(lens, LensService)}}
+	var out []uuid.UUID
+	for _, a := range b.ancestors(n, uuid.Nil) {
+		out = append(out, a.ID)
+	}
+	return out
+}
+
 func (b *builder) ancestors(n *GNode, host uuid.UUID) []*GNode {
 	var chain []*GNode
 	if b.req.Lens == LensHost && n.Type == "workload" {

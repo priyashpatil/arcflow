@@ -19,6 +19,7 @@ import (
 	"github.com/priyashpatil/arcflow/internal/db"
 	"github.com/priyashpatil/arcflow/internal/live"
 	"github.com/priyashpatil/arcflow/internal/poll"
+	"github.com/priyashpatil/arcflow/internal/view"
 	"github.com/priyashpatil/arcflow/pkg/contract"
 )
 
@@ -113,6 +114,7 @@ type NodeDetail struct {
 	Hosts     []NodeRef     `json:"hosts" doc:"Hosts a workload runs on"`
 	Workloads []NodeRef     `json:"workloads" doc:"Workloads placed on a host"`
 	Edges     []EdgeLink    `json:"edges" doc:"The node's own links, with both ends named"`
+	Path      []uuid.UUID   `json:"path" doc:"Stored nodes from its network down to it in the lens, for opening the way to it"`
 	Sparkline Sparkline     `json:"sparkline"`
 }
 
@@ -160,15 +162,22 @@ type nodesInput struct {
 	Archived       bool      `query:"archived"`
 }
 
+// SparkQuery picks a detail sparkline's range and end.
+type SparkQuery struct {
+	Range string    `query:"range" default:"1h" doc:"Sparkline range, a duration such as 1h or 30m, at most 7 days"`
+	To    time.Time `query:"to" doc:"Sparkline end, for a replayed moment; omitted means now"`
+}
+
 type detailInput struct {
-	ID    string `path:"id" format:"uuid"`
-	Range string `query:"range" default:"1h" doc:"Sparkline range, a duration such as 1h or 30m, at most 7 days"`
+	ID string `path:"id" format:"uuid"`
+	SparkQuery
+	Lens string `query:"lens" enum:"service,host" default:"service" doc:"The lens to give the path in"`
 }
 
 type edgeDetailInput struct {
-	ID    string   `path:"id" format:"uuid"`
-	Range string   `query:"range" default:"1h" doc:"Sparkline range, a duration such as 1h or 30m, at most 7 days"`
-	With  []string `query:"with" maxItems:"100" doc:"More stored edges of the same map link, such as its edge_ids; unknown ones are ignored"`
+	ID string `path:"id" format:"uuid"`
+	SparkQuery
+	With []string `query:"with" maxItems:"100" doc:"More stored edges of the same map link, such as its edge_ids; unknown ones are ignored"`
 }
 
 type nodeOverridesInput struct {
@@ -298,7 +307,13 @@ func (s *Server) registerNodes() {
 				}
 				d.Edges = append(d.Edges, l)
 			}
-			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, edges, s), rng)
+			if st.Graph != nil {
+				d.Path = view.Path(st.Graph, in.Lens, id)
+			}
+			if d.Path == nil {
+				d.Path = []uuid.UUID{}
+			}
+			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, edges, s), rng, in.To)
 			return &struct{ Body NodeDetail }{d}, nil
 		})
 
@@ -380,7 +395,7 @@ func (s *Server) registerNodes() {
 			if o, err := s.q.GetOverride(ctx, db.GetOverrideParams{TargetType: "edge", TargetKey: e.Key}); err == nil {
 				_ = json.Unmarshal(o.Fields, &d.Overrides)
 			}
-			d.Sparkline = s.sparkline(ctx, sel, rng)
+			d.Sparkline = s.sparkline(ctx, sel, rng, in.To)
 			return &struct{ Body EdgeDetail }{d}, nil
 		})
 
@@ -542,11 +557,11 @@ func nodeSelectors(n NodeRow, edges []db.Edge, s *Server) []string {
 // maxSparkSeries caps the connection series one edge sparkline selects.
 const maxSparkSeries = 100
 
-// sparkline sums the byte rate of the selected series over rng, taking the
-// larger value where several datasources report the same point. It is best
-// effort: a datasource that fails leaves its points out, and with every
-// query slot taken it is empty.
-func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Duration) Sparkline {
+// sparkline sums the byte rate of the selected series over rng up to end,
+// or now when end is zero, taking the larger value where several
+// datasources report the same point. It is best effort: a datasource that
+// fails leaves its points out, and with every query slot taken it is empty.
+func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Duration, end time.Time) Sparkline {
 	step := max(rng/60, 15*time.Second).Truncate(time.Second)
 	out := Sparkline{StepSeconds: int(step.Seconds()), RateBps: []SparkPoint{}}
 	if len(selectors) == 0 {
@@ -557,7 +572,10 @@ func (s *Server) sparkline(ctx context.Context, selectors []string, rng time.Dur
 		return out
 	}
 	defer release()
-	end := time.Now().Truncate(step)
+	if end.IsZero() || end.After(time.Now()) {
+		end = time.Now()
+	}
+	end = end.Truncate(step)
 	byT := map[time.Time]float64{}
 	for _, c := range s.polls.Clients() {
 		parts := make([]string, len(selectors))

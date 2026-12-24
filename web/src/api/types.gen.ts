@@ -440,6 +440,10 @@ export type NodeDetail = {
     name: string;
     overrides: NodeOverrides;
     parent_id: string | null;
+    /**
+     * Stored nodes from its network down to it in the lens, for opening the way to it
+     */
+    path: Array<string> | null;
     sparkline: Sparkline;
     status: 'healthy' | 'degraded' | 'down' | 'stale';
     type: 'network' | 'group' | 'host' | 'workload' | 'device' | 'external';
@@ -1136,6 +1140,10 @@ export type GetEdgeData = {
          */
         range?: string;
         /**
+         * Sparkline end, for a replayed moment; omitted means now
+         */
+        to?: string;
+        /**
          * More stored edges of the same map link, such as its edge_ids; unknown ones are ignored
          */
         with?: Array<string> | null;
@@ -1297,6 +1305,14 @@ export type GetNodeData = {
          * Sparkline range, a duration such as 1h or 30m, at most 7 days
          */
         range?: string;
+        /**
+         * Sparkline end, for a replayed moment; omitted means now
+         */
+        to?: string;
+        /**
+         * The lens to give the path in
+         */
+        lens?: 'service' | 'host';
     };
     url: '/api/v1alpha1/nodes/{id}';
 };

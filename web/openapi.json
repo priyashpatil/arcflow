@@ -1490,6 +1490,16 @@
               "null"
             ]
           },
+          "path": {
+            "description": "Stored nodes from its network down to it in the lens, for opening the way to it",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "sparkline": {
             "$ref": "#/components/schemas/Sparkline"
           },
@@ -1531,6 +1541,7 @@
           "hosts",
           "workloads",
           "edges",
+          "path",
           "sparkline",
           "id",
           "key",
@@ -3094,6 +3105,17 @@
             }
           },
           {
+            "description": "Sparkline end, for a replayed moment; omitted means now",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Sparkline end, for a replayed moment; omitted means now",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
             "description": "More stored edges of the same map link, such as its edge_ids; unknown ones are ignored",
             "explode": false,
             "in": "query",
@@ -3478,6 +3500,32 @@
             "schema": {
               "default": "1h",
               "description": "Sparkline range, a duration such as 1h or 30m, at most 7 days",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sparkline end, for a replayed moment; omitted means now",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Sparkline end, for a replayed moment; omitted means now",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The lens to give the path in",
+            "explode": false,
+            "in": "query",
+            "name": "lens",
+            "schema": {
+              "default": "service",
+              "description": "The lens to give the path in",
+              "enum": [
+                "service",
+                "host"
+              ],
               "type": "string"
             }
           }
