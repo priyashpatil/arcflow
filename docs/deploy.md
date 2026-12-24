@@ -218,23 +218,21 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_IP_RANGES_DOWNLOAD`   | `true`               | fetch provider ranges   |
 | `ARCFLOW_IP_RANGES_DIR`        | none                 | range files and cache   |
 
-- `ARCFLOW_DATABASE_URL`, `ARCFLOW_SECRETS_KEY`,
-  `ARCFLOW_SECRETS_PREVIOUS_KEY`, and `ARCFLOW_OPENBAO_TOKEN` can instead be
-  read from a file: set `ARCFLOW_DATABASE_URL_FILE`,
-  `ARCFLOW_SECRETS_KEY_FILE`, `ARCFLOW_SECRETS_PREVIOUS_KEY_FILE`, or
-  `ARCFLOW_OPENBAO_TOKEN_FILE` to its path.
+- `ARCFLOW_DATABASE_URL`, `ARCFLOW_SECRETS_KEY`, `ARCFLOW_SECRETS_PREVIOUS_KEY`,
+  and `ARCFLOW_OPENBAO_TOKEN` can instead be read from a file: set
+  `ARCFLOW_DATABASE_URL_FILE`, `ARCFLOW_SECRETS_KEY_FILE`,
+  `ARCFLOW_SECRETS_PREVIOUS_KEY_FILE`, or `ARCFLOW_OPENBAO_TOKEN_FILE` to its path.
 - `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval, and
-  `ARCFLOW_RETIRE_AFTER` lies between twice that interval and it.
-  `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`.
-  `ARCFLOW_TIMEZONE` is a name such as `UTC` or `Asia/Kolkata`; Settings
-  can override it per browser.
+  `ARCFLOW_RETIRE_AFTER` between twice that interval and the archive window.
+  `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`. Settings
+  can override `ARCFLOW_TIMEZONE`, a name such as `Asia/Kolkata`, per browser.
 - With `openbao`, the token needs `encrypt`, `decrypt`, and `rewrap` on the
   Transit key. Prefer AppRole: set `ARCFLOW_OPENBAO_ROLE_ID` and
-  `ARCFLOW_OPENBAO_SECRET_ID_FILE`, and `ARCFLOW_OPENBAO_APPROLE_MOUNT`
-  when AppRole is enabled at another path; ArcFlow logs in again,
-  rereading the secret ID, whenever OpenBao refuses its token. Or point `ARCFLOW_OPENBAO_TOKEN_FILE` at an OpenBao Agent file
-  sink, which ArcFlow rereads then. A token in `ARCFLOW_OPENBAO_TOKEN` must
-  outlive the server or be renewed from outside.
+  `ARCFLOW_OPENBAO_SECRET_ID_FILE`, and `ARCFLOW_OPENBAO_APPROLE_MOUNT` for
+  another AppRole path; ArcFlow logs in again, rereading the secret ID, when
+  OpenBao refuses its token. Or point `ARCFLOW_OPENBAO_TOKEN_FILE` at an
+  OpenBao Agent file sink, reread then. A token in `ARCFLOW_OPENBAO_TOKEN`
+  must outlive the server or be renewed from outside.
 - By default, a workload whose image or unit name matches a
   [dashboard-icons](https://github.com/homarr-labs/dashboard-icons) icon
   shows it, loaded by the browser from jsDelivr at the upstream commit
