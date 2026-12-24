@@ -30,7 +30,12 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: false,
-  stringifySearch: (s) => defaultStringifySearch(canonicalSearch(s)),
+  // kiosk is a bare flag, ?kiosk, not kiosk=true.
+  stringifySearch: (s) => {
+    const { kiosk, ...rest } = canonicalSearch(s);
+    const q = defaultStringifySearch(rest);
+    return kiosk ? `${q || '?'}${q ? '&' : ''}kiosk` : q;
+  },
   defaultErrorComponent: ({ error }) => (
     <div className="page">
       <ErrorBox error={error} />

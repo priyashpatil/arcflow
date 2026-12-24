@@ -1,6 +1,6 @@
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createEventSource } from 'eventsource-client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from 'react-oidc-context';
 import { getTopologyQueryKey } from './api/@tanstack/react-query.gen';
 import type { Patch, Topology } from './api';
@@ -32,9 +32,14 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
   const [epoch, setEpoch] = useState(0);
   const key = getTopologyQueryKey({ query: q });
   const keyText = JSON.stringify(key);
+  const opened = useRef('');
 
   useEffect(() => {
     if (!enabled || !token) return;
+    // A new view's first snapshot is from the poll the open panel already
+    // shows, so only later snapshots, after a reconnect, refetch it.
+    let fresh = opened.current !== keyText;
+    opened.current = keyText;
     const setError = (e: unknown) =>
       setFailure((cur) => {
         const error = typeof e === 'function' ? e(cur?.view === keyText ? cur.error : undefined) : e;
@@ -88,7 +93,8 @@ export function useLiveTopology(q: TopologyQuery, enabled: boolean) {
         if (event === 'snapshot') {
           qc.setQueryData<Topology>(key, JSON.parse(data));
           setError(undefined);
-          refreshDetails();
+          if (!fresh) refreshDetails();
+          fresh = false;
         } else if (event === 'patch') {
           const p: Patch = JSON.parse(data);
           const cur = qc.getQueryData<Topology>(key);

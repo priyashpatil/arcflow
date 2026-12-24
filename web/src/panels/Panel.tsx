@@ -230,7 +230,8 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
   const chart = spark(replay);
   const detail = useQuery({
     ...getNodeOptions({ path: { id: node.node_id }, query: { lens, ...chart.query } }),
-    refetchOnMount: 'always',
+    // Fresh on each opening, unless just fetched, as by going to a peer.
+    refetchOnMount: (q) => (Date.now() - q.state.dataUpdatedAt > 2000 ? 'always' : false),
   });
   const d = detail.data;
   const [alert, setAlert] = useState<Alert>();

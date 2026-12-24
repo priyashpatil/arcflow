@@ -111,6 +111,8 @@ type Anchor = { id: string; open: boolean; until: number; fit: boolean; focus: b
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
 const minimap = { width: 160, height: 110 };
+// The scale a selection is shown at, at least: a 240 px card is 180 px wide.
+const readable = 0.75;
 
 // The map is read-only: keyboard hints say how to select, not delete.
 const ariaLabels = {
@@ -406,9 +408,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     }
   };
   const touring = !!search.tour && !paused && !!drawn;
+  // A kiosk's pause goes on from the next stop; a new tour starts over.
+  useEffect(() => {
+    pass.current = { stops: [], i: 0 };
+  }, [search.tour]);
   useEffect(() => {
     if (!touring) return;
-    pass.current = { stops: [], i: 0 };
     advance.current?.();
     const t = setInterval(() => advance.current?.(), search.tour! * 1000);
     return () => clearInterval(t);
@@ -424,6 +429,19 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     clearTimeout(idle.current);
     idle.current = setTimeout(() => setPaused(false), 60_000);
   };
+  // Keys are heard on the whole page while touring, since focus is often
+  // on the page itself: Escape anywhere, other keys on the map or the page.
+  const interruptRef = useRef(interrupt);
+  interruptRef.current = interrupt;
+  useEffect(() => {
+    if (!search.tour) return;
+    const onKey = (ev: globalThis.KeyboardEvent) => {
+      const t = ev.target as Element | null;
+      if (ev.key === 'Escape' || !t || t === document.body || t.closest('.map')) interruptRef.current(ev);
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [search.tour]);
   const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
 
   return (
@@ -504,11 +522,10 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
           className={`map ${offline ? 'offline' : ''} ${(selNode || selEdge || selAlert || selAlerts) && data ? 'has-panel' : ''}`}
           onPointerDownCapture={interrupt}
           onWheelCapture={interrupt}
-          onKeyDownCapture={interrupt}
         >
           <div className="notices">
             {search.tour && !kiosk && (
-              <div className="banner">Touring the map every {search.tour} s; click or press a key on the map to stop.</div>
+              <div className="banner">Touring the map every {search.tour} s; click the map or press a key to stop.</div>
             )}
             {search.tour && kiosk && paused && (
               <div className="banner">Tour paused; it goes on after a minute without a click or key.</div>
@@ -848,11 +865,16 @@ function Canvas(props: {
     const landed = !toggled || gen.frames.has(toggled.id) === toggled.open || Date.now() > toggled.until;
     if (landed) anchor.current = undefined;
     if (toggled) refit.current = !!toggled.fit;
+    // A view loaded with a selection, such as from a link, centres it
+    // instead of fitting the map.
+    const fitOrFocus = () => {
+      if (!(sel && (sel.kind === 'node' || sel.kind === 'edge') && focusOn(gen, sel.id))) fit(gen);
+    };
     if (fitted.current !== view) {
       fitted.current = view;
       refit.current = true;
-      fit(gen);
-    } else if (refit.current) fit(gen);
+      fitOrFocus();
+    } else if (refit.current) fitOrFocus();
     // The toggle button is redrawn with the node, so focus moves to the new one.
     if (toggled?.focus && landed)
       requestAnimationFrame(() =>
@@ -1065,43 +1087,67 @@ function Canvas(props: {
     const page = [...root.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex], .react-flow__node[tabindex], .react-flow__node button')];
     return { cards, links, order: [...cards, ...links], first: page[0], last: page.at(-1) };
   };
-  // showBox brings a box into the part of the canvas the detail panel
-  // leaves uncovered, left of it beside the map or above it as a bottom
-  // sheet: by the least pan, or centered at the same zoom; frame also zooms,
-  // to fit the box but no closer than 1:1. A box too large to show whole
-  // gives way to else, when given.
-  const showBox = (b: Box, mode: 'pan' | 'center' | 'frame' = 'pan', orElse?: Box) => {
-    const el = wrap.current;
-    if (!el) return;
+  // free is the part of the canvas nothing covers, in canvas pixels: left
+  // of the detail panel beside the map or above it as a bottom sheet, below
+  // the banners, and above the replay bar.
+  const free = () => {
+    const el = wrap.current!;
+    const r = el.getBoundingClientRect();
+    const out = { x0: 0, y0: 0, x1: el.clientWidth, y1: el.clientHeight };
+    const map = el.closest('.map');
+    // Where the panel ends up, while it still slides in.
+    const panel = map?.querySelector<HTMLElement>('.panel');
+    if (panel) {
+      const t = new DOMMatrixReadOnly(getComputedStyle(panel).transform);
+      const pb = panel.getBoundingClientRect();
+      const left = pb.left - t.m41 - r.left;
+      const top = pb.top - t.m42 - r.top;
+      if (left > 200) out.x1 = Math.min(out.x1, left);
+      else if (top > 100) out.y1 = Math.min(out.y1, top);
+    }
+    const notices = map?.querySelector<HTMLElement>('.notices');
+    if (notices?.childElementCount) out.y0 = Math.max(out.y0, notices.getBoundingClientRect().bottom - r.top);
+    const replay = map?.querySelector<HTMLElement>('.replay');
+    if (replay) out.y1 = Math.min(out.y1, replay.getBoundingClientRect().top - r.top);
+    return out;
+  };
+
+  // showBox brings a box into the free canvas by the least pan, at the same
+  // zoom, as keyboard focus does. A box too large to show whole gives way
+  // to orElse, when given.
+  const showBox = (b: Box, orElse?: Box) => {
+    if (!wrap.current) return;
     const { x, y, zoom } = flow.getViewport();
     const m = 24;
-    const r = el.getBoundingClientRect();
-    // Where the panel ends up, while it still slides in.
-    const panel = el.parentElement?.querySelector<HTMLElement>('.panel');
-    const t = panel && new DOMMatrixReadOnly(getComputedStyle(panel).transform);
-    const pb = panel?.getBoundingClientRect();
-    const p = pb && t && { left: pb.left - t.m41, top: pb.top - t.m42 };
-    const width = p && p.left > r.left + 200 ? Math.min(el.clientWidth, p.left - r.left) : el.clientWidth;
-    const height = p && p.left <= r.left + 10 && p.top > r.top + 100 ? Math.min(el.clientHeight, p.top - r.top) : el.clientHeight;
-    if (mode !== 'pan') {
-      const z =
-        mode === 'frame'
-          ? Math.max(minZoom, Math.min(1, (width - 2 * m) / (b.width || 1), (height - 2 * m) / (b.height || 1)))
-          : zoom;
-      const at = { x: width / 2 - (b.x + b.width / 2) * z, y: height / 2 - (b.y + b.height / 2) * z, zoom: z };
-      flow.setViewport(at, { duration: 320 });
-      return;
-    }
+    const f = free();
+    if (orElse && (b.width * zoom > f.x1 - f.x0 - 2 * m || b.height * zoom > f.y1 - f.y0 - 2 * m)) b = orElse;
     // How far to move a span so it shows, its start first when it is
     // larger than the canvas, as a frame's head is.
-    if (orElse && (b.width * zoom > width - 2 * m || b.height * zoom > height - 2 * m)) b = orElse;
-    const into = (lo: number, len: number, span: number) => {
-      const shown = Math.min(len, span - 2 * m);
-      return lo < m ? m - lo : lo + shown > span - m ? span - m - lo - shown : 0;
+    const into = (lo: number, len: number, a: number, z: number) => {
+      const shown = Math.min(len, z - a - 2 * m);
+      return lo < a + m ? a + m - lo : lo + shown > z - m ? z - m - lo - shown : 0;
     };
-    const dx = into(b.x * zoom + x, b.width * zoom, width);
-    const dy = into(b.y * zoom + y, b.height * zoom, height);
+    const dx = into(b.x * zoom + x, b.width * zoom, f.x0, f.x1);
+    const dy = into(b.y * zoom + y, b.height * zoom, f.y0, f.y1);
     if (dx || dy) flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 240 });
+  };
+
+  // focus centres a selection in the free canvas at a readable scale: it
+  // keeps the zoom when that is readable and shows the whole box, else
+  // zooms to show it, between readable and 1:1. A box too large to show
+  // whole at a readable scale gives way to orElse, such as a frame's head
+  // or a link's label, so the camera never shrinks cards past reading.
+  const focus = (b: Box, orElse?: Box) => {
+    if (!wrap.current) return;
+    const m = 32;
+    const f = free();
+    const fits = Math.min((f.x1 - f.x0 - 2 * m) / (b.width || 1), (f.y1 - f.y0 - 2 * m) / (b.height || 1));
+    const now = flow.getZoom();
+    let z = now < readable ? Math.min(1, Math.max(readable, fits)) : Math.max(readable, Math.min(now, fits));
+    z = Math.max(z, minZoom);
+    if (fits < z && orElse) b = orElse;
+    const at = { x: (f.x0 + f.x1) / 2 - (b.x + b.width / 2) * z, y: (f.y0 + f.y1) / 2 - (b.y + b.height / 2) * z, zoom: z };
+    flow.setViewport(at, { duration: 450 });
   };
   // linkBoxes are the boxes a link shows by: its route with its label, and
   // just the label; with ends, the cards at its two ends too.
@@ -1123,33 +1169,37 @@ function Canvas(props: {
     return b && { whole: b, head: g.frames.has(id) ? { ...b, height: 56 } : undefined };
   };
 
-  // A new selection under the detail panel comes out from under it by the
-  // least pan, at the same zoom; one picked from elsewhere waits for reveal.
+  // focusOn centres a card, or a link with the cards at its ends, and
+  // reports whether this layout has it.
+  const focusOn = (g: Gen, id: string) => {
+    const n = nodeBoxes(g, id);
+    if (n) return focus(n.whole, n.head), true;
+    const l = linkBoxes(g, id, true);
+    if (l) return focus(l.whole, l.label), true;
+    return false;
+  };
+  // Every new selection of a card or link is centred, however it was made:
+  // a click, a key, a panel's link, Back or Forward, or the tour. One the
+  // layout doesn't hold yet waits for reveal. An expand or collapse holds
+  // its anchor instead and moves no camera, even when it changes the
+  // selection.
   const selKey = sel && `${sel.kind}:${sel.id}`;
   useEffect(() => {
-    if (!sel || !gen || reveal.current) return;
-    if (sel.kind === 'node') {
-      const b = nodeBoxes(gen, sel.id);
-      if (b) showBox(b.whole, 'pan', b.head);
-    } else if (sel.kind === 'edge') {
-      const b = linkBoxes(gen, sel.id);
-      if (b) showBox(b.whole, 'pan', b.label);
-    }
+    if (!sel || !gen || reveal.current || anchor.current) return;
+    if (sel.kind !== 'node' && sel.kind !== 'edge') return;
+    refit.current = false;
+    // A layout on its way, as after Back reopens a host, would move the
+    // card, so the selection waits for it.
+    if (gen.shape !== shape || !focusOn(gen, sel.id)) reveal.current = { id: sel.id };
   }, [selKey]);
-  // A node picked from elsewhere, such as an alert or a panel's peer, is
-  // brought into view once a layout has it: centered when the map was
-  // refitting or is too far out to read, else by the least pan, never
-  // zooming. A tour stop is framed with the links and cards around it.
+  // A selection picked from elsewhere, such as an alert or a panel's peer
+  // outside the view, is centred once a layout has it.
   useEffect(() => {
     const r = reveal.current;
-    if (!r || !gen || (!gen.boxes.has(r.id) && !gen.routes.has(r.id))) return;
+    if (!r || !gen || gen.shape !== shape || (!gen.boxes.has(r.id) && !gen.routes.has(r.id))) return;
     reveal.current = undefined;
-    const fitting = refit.current;
     refit.current = false;
-    const node = gen.boxes.has(r.id);
-    const box = node ? nodeBoxes(gen, r.id)!.whole : linkBoxes(gen, r.id, r.frame)!.whole;
-    if (r.frame) showBox(box, 'frame');
-    else showBox(box, fitting || flow.getZoom() < 0.5 ? 'center' : 'pan', node ? nodeBoxes(gen, r.id)!.head : undefined);
+    focusOn(gen, r.id);
   }, [gen, sel]);
 
   // Keyboard focus that comes into the map from outside it starts at the
@@ -1172,7 +1222,7 @@ function Canvas(props: {
     const id = el.getAttribute('data-id');
     if (gen && id && keyboard) {
       const link = el.classList.contains('react-flow__edge') ? linkBoxes(gen, id) : undefined;
-      if (link) showBox(link.whole, 'pan', link.label);
+      if (link) showBox(link.whole, link.label);
       else if (el.classList.contains('react-flow__node')) showBox(absolute(gen, id)!);
     }
     setFocusEdge(el.classList.contains('react-flow__edge') && keyboard ? id : null);
