@@ -41,7 +41,7 @@ type framesInput struct {
 	TopologyQuery
 	From time.Time `query:"from" required:"true"`
 	To   time.Time `query:"to" required:"true"`
-	Step int       `query:"step" minimum:"1" maximum:"86400" doc:"Seconds between frames; default fits 60 frames"`
+	Step int       `query:"step" minimum:"1" maximum:"86400" doc:"Seconds between frames; by default a round step giving at least 60 frames"`
 }
 
 // Frames is a replay: the map's structure over the window, and per frame the
@@ -262,7 +262,7 @@ func (s *Server) registerTopology() {
 			}
 			step := time.Duration(in.Step) * time.Second
 			if step == 0 {
-				step = max(to.Sub(from)/59, time.Second).Truncate(time.Second)
+				step = roundStep(to.Sub(from) / 59)
 			}
 			if int(to.Sub(from)/step)+1 > MaxFrames {
 				return nil, huma.Error422UnprocessableEntity("more than 300 frames; ask for a smaller window or a larger step")
@@ -299,4 +299,22 @@ func (s *Server) registerTopology() {
 			}
 			return out, nil
 		})
+}
+
+// roundSteps divide a minute, an hour, or a day, so a window ending on a
+// whole minute has a frame at its end at the short steps. Each is at most
+// five times the next, so a default stays under 300 frames.
+var roundSteps = []time.Duration{
+	24 * time.Hour, 6 * time.Hour, 2 * time.Hour, time.Hour, 30 * time.Minute, 15 * time.Minute, 10 * time.Minute, 5 * time.Minute, time.Minute,
+	30 * time.Second, 15 * time.Second, 10 * time.Second, 5 * time.Second,
+}
+
+// roundStep is the largest round step no longer than d, at least a second.
+func roundStep(d time.Duration) time.Duration {
+	for _, s := range roundSteps {
+		if s <= d {
+			return s
+		}
+	}
+	return time.Second
 }

@@ -4263,12 +4263,12 @@
             }
           },
           {
-            "description": "Seconds between frames; default fits 60 frames",
+            "description": "Seconds between frames; by default a round step giving at least 60 frames",
             "explode": false,
             "in": "query",
             "name": "step",
             "schema": {
-              "description": "Seconds between frames; default fits 60 frames",
+              "description": "Seconds between frames; by default a round step giving at least 60 frames",
               "format": "int64",
               "maximum": 86400,
               "minimum": 1,

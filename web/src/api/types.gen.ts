@@ -1603,7 +1603,7 @@ export type GetTopologyFramesData = {
         from: string;
         to: string;
         /**
-         * Seconds between frames; default fits 60 frames
+         * Seconds between frames; by default a round step giving at least 60 frames
          */
         step?: number;
     };
