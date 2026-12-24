@@ -409,6 +409,22 @@ func TestIconName(t *testing.T) {
 	}
 }
 
+func TestOutsideIcon(t *testing.T) {
+	for _, c := range []struct{ org, domain, want string }{
+		{"AWS", "amazonaws.com", "aws"},
+		{"Google Cloud", "", "google-cloud"},
+		{"DigitalOcean", "", "digital-ocean"},
+		{"Backblaze", "backblazeb2.com", "backblaze"},
+		{"sentry.io", "sentry.io", "sentry"},
+		{"Fastly", "", ""},
+		{"Internet", "", ""},
+	} {
+		if got := outsideIcon(c.org, c.domain); got != c.want {
+			t.Errorf("outsideIcon(%q, %q) = %q, want %q", c.org, c.domain, got, c.want)
+		}
+	}
+}
+
 func TestCategory(t *testing.T) {
 	for _, c := range []struct {
 		name, image string

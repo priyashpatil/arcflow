@@ -47,6 +47,28 @@ func iconName(image, name string) string {
 	return ""
 }
 
+// outsideIcon returns the listed icon for an outside service, by its
+// organization or else its domain's first label: "AWS" -> aws, "Google
+// Cloud" -> google-cloud, "DigitalOcean" -> digital-ocean, "sentry.io" ->
+// sentry; "" when none is listed.
+func outsideIcon(org, domain string) string {
+	cands := []string{orgIcons[org], strings.ToLower(strings.ReplaceAll(org, " ", "-"))}
+	for _, d := range []string{org, domain} {
+		if label, _, ok := strings.Cut(d, "."); ok {
+			cands = append(cands, label)
+		}
+	}
+	for _, c := range cands {
+		if c != "" && c != "internet" && iconNames[c] {
+			return c
+		}
+	}
+	return ""
+}
+
+// orgIcons are the organizations whose icon name their name does not give.
+var orgIcons = map[string]string{"DigitalOcean": "digital-ocean", "Let's Encrypt": "lets-encrypt"}
+
 func iconCandidates(s string) []string {
 	base := baseName(s)
 	if base == "" {

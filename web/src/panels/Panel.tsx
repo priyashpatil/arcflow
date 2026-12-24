@@ -262,6 +262,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           A guess: this network holds only {node.attributes.provider}'s published IP ranges, but no range holds all of it.
         </p>
       )}
+      {node.attributes?.match === 'dns' && <p className="muted">Named from the DNS lookups of the hosts that reach it.</p>}
       {node.child_count > 0 && node.type !== 'stub' && (
         <Link
           to="/"
@@ -305,6 +306,30 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           {(d.edges?.length ?? 0) > 0 && (
             <Section title="Links">
               <LinkGroups node={node} links={d.edges!} nodes={nodes} edges={edges} onSelect={onSelect} onOpen={onOpen} />
+            </Section>
+          )}
+          {!!d.attributes?.names && (
+            <Section title="Reached as">
+              <ul className="list">
+                {String(d.attributes.names)
+                  .split(', ')
+                  .map((n) => (
+                    <li key={n}>
+                      <code>{n}</code>
+                    </li>
+                  ))}
+              </ul>
+            </Section>
+          )}
+          {d.key.endsWith('/public') && (d.endpoints?.length ?? 0) > 0 && (
+            <Section title="Addresses without a name">
+              <ul className="list">
+                {d.endpoints!.map((e) => (
+                  <li key={e}>
+                    <code>{e.slice(e.indexOf('/') + 1)}</code>
+                  </li>
+                ))}
+              </ul>
             </Section>
           )}
           <Section title="Discovered">

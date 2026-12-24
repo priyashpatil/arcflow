@@ -1,7 +1,7 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api';
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
 import type { Edge, Node } from '../api';
-import { midTrim } from '../components/ui';
+import { midTrim, plural } from '../components/ui';
 import type { Direction } from '../prefs';
 
 const elk = new ELK({ workerFactory: () => new ElkWorker() });
@@ -100,6 +100,49 @@ export function frameMembers(nodes: Node[], here?: { node_id: string; name: stri
     alert_count: 0,
   };
   return [frame, ...nodes.map((n) => (n.parent_id || outside(n) ? n : { ...n, parent_id: hereId }))];
+}
+
+// outsideId is the region outsideRegion draws around the services outside
+// every network in the view. Ids starting with "~" are frames the map adds,
+// which stand for no stored node.
+export const outsideId = '~outside';
+export const synthetic = (id: string) => id.startsWith('~');
+
+// org is the organization behind an outside service, such as AWS.
+export const org = (n: Node) => n.attributes?.org ?? '';
+
+// outsideRegion gathers the externals beside the view's networks into one
+// region, one frame per organization with more than one service there, so
+// what lies outside reads apart from what is inside.
+export function outsideRegion(nodes: Node[]): Node[] {
+  // A private peer without an exporter is inside the network, though no
+  // node there explains it; it stays beside the network.
+  const ext = nodes.filter((n) => n.type === 'external' && !n.parent_id && org(n));
+  if (ext.length === 0 || ext.length === nodes.filter((n) => !n.parent_id).length) return nodes;
+  const frame = (id: string, name: string, parent: string | null, count: number, icon: string | null = null): Node => ({
+    id,
+    node_id: '',
+    key: id,
+    type: 'external',
+    parent_id: parent,
+    name,
+    icon_url: icon,
+    status: 'healthy',
+    collapsed: false,
+    child_count: count,
+    alert_count: 0,
+    attributes: { caption: plural(count, 'service') },
+  });
+  const byOrg = new Map<string, Node[]>();
+  for (const n of ext) byOrg.set(org(n) || n.name, [...(byOrg.get(org(n) || n.name) ?? []), n]);
+  const orgs = [...byOrg].filter(([, ns]) => ns.length > 1);
+  const parentOf = new Map(ext.map((n) => [n.id, outsideId]));
+  for (const [o, ns] of orgs) for (const n of ns) parentOf.set(n.id, `${outsideId}/${o}`);
+  return [
+    frame(outsideId, 'Outside', null, ext.length),
+    ...orgs.map(([o, ns]) => frame(`${outsideId}/${o}`, o, outsideId, ns.length, ns.find((n) => n.icon_url)?.icon_url)),
+    ...nodes.map((n) => (parentOf.has(n.id) ? { ...n, parent_id: parentOf.get(n.id)! } : n)),
+  ];
 }
 
 // placeStubs puts each stub in the innermost frame holding everything it

@@ -13,7 +13,7 @@ import { BellRing, ChevronDown, ChevronRight } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
-import { isUnix, portChips, stubLabel, viaChips, type Route, type XY } from './layout';
+import { isUnix, outsideId, portChips, stubLabel, viaChips, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
@@ -197,8 +197,14 @@ function AlertBadge({ n }: { n: Node }) {
 export const alertsText = (n: Node) =>
   `${plural(n.alert_count, 'firing alert')}${n.alert_severity ? `, most severe ${n.alert_severity}` : ''}`;
 
-const kind = (n: Node, lens: Lens) =>
-  n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : likely(n) ? `${n.type} · a guess` : n.type;
+// kind is a card's second line. An outside service outside a frame of its
+// organization names the organization.
+const kind = (n: Node, lens: Lens, framed: boolean) => {
+  if (n.collapsed && n.child_count > 0) return `${n.type} · ${inside(n, lens)}`;
+  if (likely(n)) return `${n.type} · a guess`;
+  const o = n.attributes?.org;
+  return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;
+};
 
 // likely: an external named after the one provider whose ranges its network
 // holds, though no range holds all of it.
@@ -221,7 +227,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
         <b title={n.name} className={data.label?.small ? 'small' : undefined}>
           {data.label?.text ?? n.name}
         </b>
-        <small>{kind(n, data.lens)}</small>
+        <small>{kind(n, data.lens, !!n.parent_id && n.parent_id !== outsideId)}</small>
       </span>
       <i className="dot" title={n.status} />
       <AlertBadge n={n} />
@@ -238,7 +244,7 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
         <ToggleButton data={data} close />
         <NodeIcon node={n} size={16} />
         <b>{n.name}</b>
-        <small>{n.type}</small>
+        <small>{n.attributes?.caption ?? n.type}</small>
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
         <AlertBadge n={n} />
         {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}

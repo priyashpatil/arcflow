@@ -650,11 +650,19 @@ func (b *builder) icon(n *GNode) *string {
 	if strings.HasPrefix(name, "https://") {
 		return &name
 	}
-	if name == "" && n.Type == "workload" {
+	switch {
+	case name != "":
+	case n.Type == "workload":
 		name = iconName(n.Attrs["image"], n.Name)
+	case n.Type == "external":
+		name = outsideIcon(n.Attrs["org"], n.Attrs["domain"])
 	}
 	if name == "" || b.req.IconBase == "" {
 		return nil
+	}
+	// The map is dark: a logo with a variant for dark backgrounds uses it.
+	if iconNames[name+"-light"] {
+		name += "-light"
 	}
 	u := strings.TrimRight(b.req.IconBase, "/") + "/" + name + ".svg"
 	return &u

@@ -50,11 +50,12 @@ import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import {
   edgeLabel,
   frameMembers,
-  hereId,
   layout,
   liftExternals,
+  outsideRegion,
   nodeSize,
   placeStubs,
+  synthetic,
   systemServices,
   type Box,
   type Layout,
@@ -759,7 +760,7 @@ function Canvas(props: {
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(
     useMemo(
-      () => frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1)),
+      () => outsideRegion(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1))),
       [data.nodes, data.edges, data.path],
     ),
   );
@@ -978,9 +979,9 @@ function Canvas(props: {
               : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}`,
           draggable: false,
           deletable: false,
-          // The frame around the members of the network the view is inside
-          // stands for the view itself: there is nothing to select.
-          ...(n.id === hereId ? { selectable: false, focusable: false } : {}),
+          // Frames the map adds, such as the one around the members of the
+          // network the view is inside, stand for no node: nothing to select.
+          ...(synthetic(n.id) ? { selectable: false, focusable: false } : {}),
           selected: sel?.kind === 'node' && sel.id === n.id,
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
@@ -1232,7 +1233,7 @@ function Canvas(props: {
         maxZoom={2}
         autoPanOnNodeFocus={false}
         zoomOnDoubleClick={false}
-        onNodeClick={(_, n) => setSel(n.id === hereId ? null : { kind: 'node', id: n.id })}
+        onNodeClick={(_, n) => setSel(synthetic(n.id) ? null : { kind: 'node', id: n.id })}
         onNodeDoubleClick={(_, n) => {
           // Opens as the toggle button does, so the first click's panel goes
           // away. It never closes: a frame's empty space is easy to hit.
