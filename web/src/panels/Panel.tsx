@@ -274,7 +274,14 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
       {node.attributes?.match === 'dns' && (
         <p className="muted">
           Named from the DNS lookups of the hosts that reach it
-          {node.attributes.hosted_on ? `; hosted on ${node.attributes.hosted_on}` : ''}.
+          {node.attributes.proxied_by
+            ? `; behind ${node.attributes.proxied_by}'s proxy, which hides where it is hosted`
+            : node.attributes.served_by
+              ? `; served by ${node.attributes.served_by}`
+              : node.attributes.hosted_on
+                ? `; hosted on ${node.attributes.hosted_on}`
+                : ''}
+          .
         </p>
       )}
       {node.child_count > 0 && node.type !== 'stub' && (

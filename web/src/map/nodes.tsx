@@ -198,10 +198,11 @@ function AlertBadge({ n }: { n: Node }) {
 export const alertsText = (n: Node) =>
   `${plural(n.alert_count, 'firing alert')}${n.alert_severity ? `, most severe ${n.alert_severity}` : ''}`;
 
-// kind is a card's second line. An outside service outside a frame of its
-// organization names the organization.
+// kind is a card's second line. An organization closed into one card counts
+// its services; an outside service outside a frame of its organization
+// names the organization.
 const kind = (n: Node, lens: Lens, framed: boolean) => {
-  if (n.collapsed && n.child_count > 0) return `${n.type} · ${inside(n, lens)}`;
+  if (n.collapsed && n.child_count > 0) return n.attributes?.caption ?? `${n.type} · ${inside(n, lens)}`;
   if (likely(n)) return `${n.type} · a guess`;
   const o = n.attributes?.org;
   return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;

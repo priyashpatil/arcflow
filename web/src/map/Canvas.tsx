@@ -49,12 +49,14 @@ import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import {
   edgeLabel,
+  foldOrgs,
   frameMembers,
   hereId,
   layout,
   liftExternals,
   outsideRegion,
   nodeSize,
+  outsideId,
   placeStubs,
   synthetic,
   systemServices,
@@ -66,7 +68,9 @@ import { alertsText, canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, 
 import { iso, ReplayBar, replayWindow, useReplay } from './Replay';
 import { baseline, tourStops, type Stop } from './tour';
 
-// expand holds stored node IDs, comma-separated, opened in place. select is
+// expand holds stored node IDs, comma-separated, opened in place; orgs the
+// organizations outside the networks opened in place, which are closed into
+// one card by default (see foldOrgs). select is
 // the selection by stored ID, so it outlasts a lens switch: node:<node id>,
 // link:<edge id> for the map link carrying that edge, alert:<alert id>, or
 // alerts for the alert list. replay is the replay window in minutes, ending
@@ -79,6 +83,7 @@ export type MapSearch = {
   dir?: Direction;
   parent?: string;
   expand?: string;
+  orgs?: string;
   select?: string;
   replay?: 15 | 60 | 360;
   to?: string;
@@ -93,7 +98,7 @@ export type Selection = { kind: 'node' | 'edge' | 'alert' | 'alerts'; id: string
 // empty ones and defaults, so one view has one URL. lens and depth are left
 // out only while this browser's preference is the default too, so a link
 // still says what it shows to someone whose preferences differ.
-const order = ['lens', 'depth', 'dir', 'parent', 'expand', 'select', 'replay', 'to', 'at', 'tour', 'kiosk'];
+const order = ['lens', 'depth', 'dir', 'parent', 'expand', 'orgs', 'select', 'replay', 'to', 'at', 'tour', 'kiosk'];
 export function canonicalSearch(s: Record<string, unknown>) {
   const p = loadPrefs();
   const omit = (k: string, v: unknown) =>
@@ -194,11 +199,6 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const frame = replay ? rp.list[rp.index] : undefined;
   const noData = frame?.has_data === false;
   // Links whose counting exporter had no sample in the replayed frame.
-  const silent = useMemo(() => {
-    if (!frame) return new Set<string>();
-    const counted = new Set((frame.edges ?? []).filter((fe) => fe.has_data).map((fe) => fe.id));
-    return new Set((fresh?.edges ?? []).filter((e) => !counted.has(e.id)).map((e) => e.id));
-  }, [frame, fresh]);
 
   // Until a new view's first snapshot lands, the last map stays on screen,
   // unless the new view failed. The map refits when the view, its depth, or
@@ -207,8 +207,25 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const last = useRef<{ data: Topology; scope: string }>(undefined);
   if (fresh) last.current = { data: fresh, scope: view };
   const shown = fresh || replay || live.error == null ? last.current : undefined;
-  const data = shown?.data;
+  // An organization is open when the URL says so, or while a node of it is
+  // selected, so the selection shows.
+  const orgs = useMemo(() => (search.orgs ? search.orgs.split(',').filter(Boolean).sort() : []), [search.orgs]);
+  const selected = search.select?.startsWith('node:') ? search.select.slice(5) : undefined;
+  const selectedOrg = shown?.data.nodes?.find((n) => n.node_id === selected && n.type === 'external')?.attributes?.org;
+  const folded = useMemo(
+    () => shown && foldOrgs(shown.data, new Set(selectedOrg ? [...orgs, selectedOrg] : orgs)),
+    [shown?.data, orgs, selectedOrg],
+  );
+  const data = folded?.topology;
   const offline = live.error != null && !replay;
+  // Links whose counting exporter had no sample in the replayed frame; a
+  // joined link when none of its parts had.
+  const silent = useMemo(() => {
+    if (!frame || !data) return new Set<string>();
+    const counted = new Set((frame.edges ?? []).filter((fe) => fe.has_data).map((fe) => fe.id));
+    const parts = (id: string) => folded!.parts.get(id) ?? [id];
+    return new Set((data.edges ?? []).filter((e) => !parts(e.id).some((id) => counted.has(id))).map((e) => e.id));
+  }, [frame, data]);
   const system = useMemo(() => systemServices(data?.nodes ?? [], data?.edges ?? []), [data]);
   const drawn = useMemo(
     () =>
@@ -252,6 +269,22 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // deselect also ends the selection in the same step.
   const toggle = useCallback(
     (n: Node, deselect?: boolean) => {
+      if (n.id.startsWith(`${outsideId}/`)) {
+        // Closing an organization ends a selection inside it, which would
+        // hold it open.
+        const o = n.id.slice(outsideId.length + 1);
+        const next = n.collapsed ? [...orgs, o] : orgs.filter((x) => x !== o);
+        const focus = !!document.activeElement?.closest(`.react-flow__node[data-id="${CSS.escape(n.id)}"]`);
+        anchor.current = { id: n.id, open: n.collapsed, until: Date.now() + 10_000, fit: false, focus };
+        return navigate({
+          to: '.',
+          search: (old) => ({
+            ...old,
+            orgs: next.length ? next.sort().join(',') : undefined,
+            ...(!n.collapsed && selectedOrg === o ? { select: undefined } : {}),
+          }),
+        });
+      }
       const open = !expand.includes(n.node_id);
       const next = open ? [...expand, n.node_id] : expand.filter((id) => id !== n.node_id);
       const focus = !!document.activeElement?.closest(`.react-flow__node[data-id="${CSS.escape(n.id)}"]`);
@@ -261,7 +294,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
         search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined, ...(deselect ? { select: undefined } : {}) }),
       });
     },
-    [expand, navigate],
+    [expand, orgs, selectedOrg, navigate],
   );
 
   // The selection is the URL's select, found in the view: a node by its
@@ -400,8 +433,8 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // pauses it for a minute.
   const base = useRef(baseline());
   useEffect(() => {
-    if (live.data) base.current.add(live.data.edges ?? [], Date.now());
-  }, [live.data]);
+    if (!replay && data) base.current.add(data.edges ?? [], Date.now());
+  }, [data]);
   const [paused, setPaused] = useState(false);
   const idle = useRef<ReturnType<typeof setTimeout>>(undefined);
   const pass = useRef<{ stops: Stop[]; i: number }>({ stops: [], i: 0 });
@@ -799,7 +832,8 @@ function Canvas(props: {
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(
     useMemo(
-      () => outsideRegion(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1))),
+      () =>
+        outsideRegion(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1)), data.edges ?? []),
       [data.nodes, data.edges, data.path],
     ),
   );
@@ -940,15 +974,15 @@ function Canvas(props: {
     flow.setViewport({ x: x0 - b.x * floor, y: y0 - b.y * floor, zoom: floor }, { duration: 320 });
   };
 
-  // area is the canvas left uncovered by the minimap and the controls:
-  // above them or beside them, whichever shows the box larger.
+  // area is the free canvas (see free) left uncovered by the minimap and
+  // the controls: above them or beside them, whichever shows the box larger.
   const area = (w: number, h: number) => {
-    const W = wrap.current?.clientWidth ?? 800;
-    const H = wrap.current?.clientHeight ?? 600;
+    const f = wrap.current ? free() : { x0: 0, y0: 0, x1: 800, y1: 600 };
+    const [W, H, top] = [f.x1, f.y1, f.y0];
     const pad = 32;
-    if (matchMedia('(max-width: 760px)').matches) return { x0: pad / 2, y0: pad, x1: W - pad / 2, y1: H - 70 };
-    const above = { x0: pad, y0: pad, x1: W - pad, y1: H - minimap.height - 30 };
-    const beside = { x0: minimap.width + 30, y0: pad, x1: W - 70, y1: H - pad };
+    if (matchMedia('(max-width: 760px)').matches) return { x0: pad / 2, y0: top + pad, x1: W - pad / 2, y1: H - 70 };
+    const above = { x0: pad, y0: top + pad, x1: W - pad, y1: H - minimap.height - 30 };
+    const beside = { x0: minimap.width + 30, y0: top + pad, x1: W - 70, y1: H - pad };
     const scale = (a: typeof above) => Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
     return scale(above) >= scale(beside) ? above : beside;
   };
@@ -1032,7 +1066,8 @@ function Canvas(props: {
             node: n,
             dir: direction,
             lens,
-            open: expand.includes(n.node_id),
+            // An organization's frame shows only while it is open.
+            open: synthetic(n.id) ? n.id.startsWith(`${outsideId}/`) : expand.includes(n.node_id),
             onToggle,
             label: labels.get(n.id),
             hidden: hidden.get(n.id),
@@ -1116,10 +1151,12 @@ function Canvas(props: {
     const at = new Map<string, number>();
     const walk = (p: string | null) => {
       for (const id of reading(kids.get(p) ?? [])) {
-        const el = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"][tabindex]`);
+        // A frame the map adds takes no focus, but an organization's
+        // toggle does.
+        const el = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
         if (el) {
           at.set(id, cards.length);
-          cards.push(el, ...el.querySelectorAll<HTMLElement>('button'));
+          cards.push(...(el.hasAttribute('tabindex') ? [el] : []), ...el.querySelectorAll<HTMLElement>('button'));
         }
         walk(id);
       }
@@ -1197,7 +1234,9 @@ function Canvas(props: {
   };
   // linkBoxes are the boxes a link shows by: its route with its label, just
   // the label, and the middle of the route by length, which a long link's
-  // label can sit far from; with ends, the cards at its two ends too.
+  // label can sit far from; with ends, the cards at its two ends too, and
+  // end, the card a link too long to show whole is shown by: the end
+  // outside the view's networks, else the target.
   const linkBoxes = (g: Gen, id: string, ends = false) => {
     const route = g.routes.get(id);
     if (!route) return undefined;
@@ -1210,7 +1249,9 @@ function Canvas(props: {
       ...route.points,
       ...[...(label ? [label] : []), ...cards].flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]),
     ];
-    return { whole: around(pts), label, mid };
+    const away = (id: string) => ['external', 'stub'].includes(nodes.find((n) => n.id === id)?.type ?? '');
+    const end = e && absolute(g, away(e.source) && !away(e.target) ? e.source : e.target);
+    return { whole: around(pts), label, mid, end };
   };
   // nodeBoxes are a card's box and, for a frame, its head.
   const nodeBoxes = (g: Gen, id: string) => {
@@ -1218,13 +1259,13 @@ function Canvas(props: {
     return b && { whole: b, head: g.frames.has(id) ? { ...b, height: 56 } : undefined };
   };
 
-  // focusOn centres a card, or a link with the cards at its ends, and
-  // reports whether this layout has it.
+  // focusOn centres a card, or a link with the cards at its ends, else the
+  // card at its more telling end, and reports whether this layout has it.
   const focusOn = (g: Gen, id: string) => {
     const n = nodeBoxes(g, id);
     if (n) return focus(n.whole, n.head), true;
     const l = linkBoxes(g, id, true);
-    if (l) return focus(l.whole, l.mid), true;
+    if (l) return focus(l.whole, l.end ?? l.mid), true;
     return false;
   };
   // Every new selection of a card or link is centred, however it was made:
@@ -1332,7 +1373,10 @@ function Canvas(props: {
         maxZoom={2}
         autoPanOnNodeFocus={false}
         zoomOnDoubleClick={false}
-        onNodeClick={(_, n) => setSel(synthetic(n.id) ? null : { kind: 'node', id: n.id })}
+        onNodeClick={(_, n) =>
+          // An organization's card has no panel: a click opens it.
+          canExpand(n.data.node) && synthetic(n.id) ? onToggle(n.data.node) : setSel(synthetic(n.id) ? null : { kind: 'node', id: n.id })
+        }
         onNodeDoubleClick={(_, n) => {
           // Opens as the toggle button does, so the first click's panel goes
           // away. It never closes: a frame's empty space is easy to hit.

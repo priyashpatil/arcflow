@@ -1,6 +1,6 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api';
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
-import type { Edge, Node } from '../api';
+import type { Edge, Node, Topology } from '../api';
 import { midTrim, plural } from '../components/ui';
 import type { Direction } from '../prefs';
 
@@ -111,14 +111,86 @@ export const synthetic = (id: string) => id.startsWith('~');
 // org is the organization behind an outside service, such as AWS.
 export const org = (n: Node) => n.attributes?.org ?? '';
 
+const severity = ['down', 'degraded', 'stale', 'healthy'] as const;
+
+// foldOrgs closes each organization with more than one service beside the
+// view's networks into one card, outsideId/<org>, unless open names it; the
+// links of its services join on the card, summed. parts lists the links
+// each joined link stands for.
+export function foldOrgs(t: Topology, open: Set<string>): { topology: Topology; parts: Map<string, string[]> } {
+  const byOrg = new Map<string, Node[]>();
+  for (const n of liftExternals(t.nodes ?? []))
+    if (n.type === 'external' && !n.parent_id && org(n)) byOrg.set(org(n), [...(byOrg.get(org(n)) ?? []), n]);
+  const into = new Map<string, string>();
+  const groups: Node[] = [];
+  for (const [o, ns] of byOrg) {
+    if (ns.length < 2 || open.has(o)) continue;
+    const id = `${outsideId}/${o}`;
+    for (const n of ns) into.set(n.id, id);
+    const alerted = ns.filter((n) => n.alert_count);
+    groups.push({
+      id,
+      node_id: '',
+      key: id,
+      type: 'external',
+      parent_id: null,
+      name: o,
+      icon_url: ns.find((n) => n.icon_url)?.icon_url ?? null,
+      status: severity.find((s) => ns.some((n) => n.status === s)) ?? 'healthy',
+      collapsed: true,
+      child_count: ns.length,
+      alert_count: alerted.reduce((a, n) => a + n.alert_count, 0),
+      alert_severity: alerted[0]?.alert_severity,
+      attributes: { org: o, caption: plural(ns.length, 'service') },
+    });
+  }
+  const parts = new Map<string, string[]>();
+  if (!groups.length) return { topology: t, parts };
+  const edges = new Map<string, Edge>();
+  for (const e of t.edges ?? []) {
+    const [s, d] = [into.get(e.source) ?? e.source, into.get(e.target) ?? e.target];
+    if (s === e.source && d === e.target) {
+      edges.set(e.id, e);
+      continue;
+    }
+    const id = `~${s}>${d}`;
+    const was = edges.get(id);
+    parts.set(id, [...(parts.get(id) ?? []), e.id]);
+    const union = (a: string[] | null, b: string[] | null) => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
+    edges.set(
+      id,
+      was
+        ? {
+            ...was,
+            aggregate: true,
+            connections: was.connections + e.connections,
+            edge_ids: [...(was.edge_ids ?? []), ...(e.edge_ids ?? [])],
+            name: was.name === e.name ? was.name : null,
+            ports: union(was.ports, e.ports),
+            rate_bps: was.rate_bps + e.rate_bps,
+            status: was.status === 'healthy' || e.status === 'healthy' ? 'healthy' : 'stale',
+            via: union(was.via, e.via),
+          }
+        : { ...e, id, source: s, target: d },
+    );
+  }
+  return {
+    topology: { ...t, nodes: [...(t.nodes ?? []).filter((n) => !into.has(n.id)), ...groups], edges: [...edges.values()] },
+    parts,
+  };
+}
+
 // outsideRegion gathers the externals beside the view's networks into one
 // region, one frame per organization with more than one service there, so
-// what lies outside reads apart from what is inside.
-export function outsideRegion(nodes: Node[]): Node[] {
+// what lies outside reads apart from what is inside. Its services and
+// organizations go busiest first, by the traffic of their links.
+export function outsideRegion(nodes: Node[], edges: Edge[]): Node[] {
   // A private peer without an exporter is inside the network, though no
   // node there explains it; it stays beside the network.
   const ext = nodes.filter((n) => n.type === 'external' && !n.parent_id && org(n));
   if (ext.length === 0 || ext.length === nodes.filter((n) => !n.parent_id).length) return nodes;
+  const traffic = new Map<string, number>();
+  for (const e of edges) for (const id of [e.source, e.target]) traffic.set(id, (traffic.get(id) ?? 0) + e.rate_bps);
   const frame = (id: string, name: string, parent: string | null, count: number, icon: string | null = null): Node => ({
     id,
     node_id: '',
@@ -138,11 +210,17 @@ export function outsideRegion(nodes: Node[]): Node[] {
   const orgs = [...byOrg].filter(([, ns]) => ns.length > 1);
   const parentOf = new Map(ext.map((n) => [n.id, outsideId]));
   for (const [o, ns] of orgs) for (const n of ns) parentOf.set(n.id, `${outsideId}/${o}`);
-  return [
-    frame(outsideId, 'Outside', null, ext.length),
+  for (const [o, ns] of orgs) traffic.set(`${outsideId}/${o}`, ns.reduce((a, n) => a + (traffic.get(n.id) ?? 0), 0));
+  const out = [
     ...orgs.map(([o, ns]) => frame(`${outsideId}/${o}`, o, outsideId, ns.length, ns.find((n) => n.icon_url)?.icon_url)),
     ...nodes.map((n) => (parentOf.has(n.id) ? { ...n, parent_id: parentOf.get(n.id)! } : n)),
   ];
+  // Layout goes in key order, so the keys of what the region holds rank it.
+  const ranked = out
+    .filter((n) => n.parent_id?.startsWith(outsideId))
+    .sort((a, b) => (traffic.get(b.id) ?? 0) - (traffic.get(a.id) ?? 0) || a.key.localeCompare(b.key));
+  const rank = new Map(ranked.map((n, i) => [n.id, `${outsideId}/${String(i).padStart(4, '0')}`]));
+  return [frame(outsideId, 'Outside', null, ext.length), ...out.map((n) => (rank.has(n.id) ? { ...n, key: rank.get(n.id)! } : n))];
 }
 
 // placeStubs puts each stub in the innermost frame holding everything it
