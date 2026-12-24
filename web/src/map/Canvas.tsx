@@ -9,6 +9,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Viewport,
 } from '@xyflow/react';
 import {
   ArrowDown,
@@ -971,7 +972,7 @@ function Canvas(props: {
     if (fitted.current !== `${g.scope}|${direction}`) shift.current = { x: 0, y: 0 };
     else if (held && !held.fit && prev.current) {
       const was = prev.current;
-      const keep = [sel?.kind === 'node' && shows(was, sel.id) ? sel.id : undefined, held.id].find(
+      const keep = [sel?.kind === 'node' && peeks(was, sel.id) ? sel.id : undefined, held.id].find(
         (id) => id && absolute(was, id) && absolute(g, id),
       );
       const a = keep && absolute(was, keep);
@@ -1008,11 +1009,11 @@ function Canvas(props: {
     if (toggled) refit.current = !!toggled.fit;
     // A view loaded with a selection, such as from a link, centres it
     // instead of fitting the map; one with a group or host open in place
-    // is about that.
+    // opens as the plain view does, panned as far as it takes to show that.
     const fitOrFocus = () => {
       const open = nodes.find((n) => n.type !== 'network' && expand.includes(n.node_id) && gen.frames.has(n.id))?.id;
       if (!(sel && (sel.kind === 'node' || sel.kind === 'edge') && focusOn(gen, sel.id)))
-        fit(gen, 0.5, toggled ? (toggled.fit ? toggled.id : undefined) : open);
+        fit(gen, 0.5, toggled?.fit ? toggled.id : undefined, toggled ? undefined : open);
     };
     if (fitted.current !== view) {
       fitted.current = view;
@@ -1053,10 +1054,14 @@ function Canvas(props: {
   // traffic comes from, and the head of Outside, where it goes, as far as
   // they fit; else it starts at the network's top-left, with Outside's
   // header, or else Clients, too when that fits beside it, the rest a pan
-  // away. The Fit button shows the whole map at any scale.
-  const fit = (g: Gen, floor = 0, about?: string) => {
+  // away. show is a frame to pan to by the least move, as far as it fits.
+  // The Fit button shows the whole map at any scale.
+  const fit = (g: Gen, floor = 0, about?: string, show?: string) => {
     const { xs, ys } = bounds(g);
     if (!xs.length) return;
+    const s = show && absolute(g, show);
+    const go = (v: Viewport) => flow.setViewport(s ? reach(v, s) : v, { duration: 320 });
+    const frame = (xs: number[], ys: number[], maxZoom: number, minZoom: number) => go(framing(xs, ys, maxZoom, minZoom));
     const [x, y] = [Math.min(...xs), Math.min(...ys)];
     const [w, h] = [Math.max(...xs) - x || 1, Math.max(...ys) - y || 1];
     const a = area(w, h);
@@ -1098,8 +1103,7 @@ function Canvas(props: {
     let [left, top] = [b.x, b.y];
     if (head && fits([b.x, head.x + head.width], [b.y, head.y, head.y + 48])) [left, top] = [Math.min(b.x, head.x), Math.min(b.y, head.y)];
     else if (c && fits([c.x, b.x + 400], [b.y, c.y])) [left, top] = [Math.min(b.x, c.x), Math.min(b.y, c.y)];
-    const [vx, vy] = [x0 - left * floor, y0 - top * floor];
-    flow.setViewport({ x: vx, y: vy, zoom: floor }, { duration: 320 });
+    go({ x: x0 - left * floor, y: y0 - top * floor, zoom: floor });
   };
 
   // area is the free canvas (see free) left uncovered by the minimap and
@@ -1115,17 +1119,14 @@ function Canvas(props: {
     return scale(above) >= scale(beside) ? above : beside;
   };
 
-  // frame centers the area the points span in the uncovered canvas, no
+  // framing centres the area the points span in the uncovered canvas, no
   // closer than maxZoom and no farther than minZoom.
-  const frame = (xs: number[], ys: number[], maxZoom: number, minZoom: number) => {
+  const framing = (xs: number[], ys: number[], maxZoom: number, minZoom: number): Viewport => {
     const [x, y] = [Math.min(...xs), Math.min(...ys)];
     const [w, h] = [Math.max(...xs) - x || 1, Math.max(...ys) - y || 1];
     const a = area(w, h);
     const zoom = Math.max(minZoom, Math.min(maxZoom, (a.x1 - a.x0) / w, (a.y1 - a.y0) / h));
-    flow.setViewport(
-      { x: (a.x0 + a.x1 - w * zoom) / 2 - x * zoom, y: (a.y0 + a.y1 - h * zoom) / 2 - y * zoom, zoom },
-      { duration: 320 },
-    );
+    return { x: (a.x0 + a.x1 - w * zoom) / 2 - x * zoom, y: (a.y0 + a.y1 - h * zoom) / 2 - y * zoom, zoom };
   };
 
   // Zooming out stops a little past where the whole map fits.
@@ -1234,7 +1235,11 @@ function Canvas(props: {
           // An organization's card or frame takes focus, and Enter opens or
           // closes it.
           ...(synthetic(n.id) ? { selectable: false, focusable: takesFocus(n) } : {}),
-          ...(focusable(n) ? { domAttributes: { tabIndex: n.id === entry ? 0 : -1 } } : {}),
+          ...(focusable(n)
+            ? { domAttributes: { tabIndex: n.id === entry ? 0 : -1 } }
+            : isZone(n)
+              ? { domAttributes: { 'aria-roledescription': undefined, 'aria-describedby': undefined } }
+              : {}),
           selected: sel?.kind === 'node' && sel.id === n.id,
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
@@ -1346,14 +1351,14 @@ function Canvas(props: {
     return out;
   };
 
-  // shows says a card lies whole in the free canvas.
-  const shows = (g: Gen, id: string) => {
+  // peeks says some of a card lies in the free canvas.
+  const peeks = (g: Gen, id: string) => {
     const b = absolute(g, id);
     if (!b || !wrap.current) return false;
     const { x, y, zoom } = flow.getViewport();
     const f = free();
     const [l, t] = [b.x * zoom + x, b.y * zoom + y];
-    return l >= f.x0 && t >= f.y0 && l + b.width * zoom <= f.x1 && t + b.height * zoom <= f.y1;
+    return l < f.x1 && t < f.y1 && l + b.width * zoom > f.x0 && t + b.height * zoom > f.y0;
   };
   // showBox brings a box into the free canvas by the least pan, at the same
   // zoom, as keyboard focus does. A box too large to show whole gives way
@@ -1366,13 +1371,36 @@ function Canvas(props: {
     if (orElse && (b.width * zoom > f.x1 - f.x0 - 2 * m || b.height * zoom > f.y1 - f.y0 - 2 * m)) b = orElse;
     // How far to move a span so it shows, its start first when it is
     // larger than the canvas, as a frame's head is.
+    const v = reach({ x, y, zoom }, b, m);
+    if (v.x !== x || v.y !== y) flow.setViewport(v, { duration: 240 });
+  };
+  // reach moves viewport v by the least pan that shows box b in the free
+  // canvas, its start first when it is larger, and clear of the zoom
+  // controls and the minimap: up when that keeps its top in, else sideways.
+  const reach = (v: Viewport, b: Box, m = 24): Viewport => {
+    const f = free();
     const into = (lo: number, len: number, a: number, z: number) => {
       const shown = Math.min(len, z - a - 2 * m);
       return lo < a + m ? a + m - lo : lo + shown > z - m ? z - m - lo - shown : 0;
     };
-    const dx = into(b.x * zoom + x, b.width * zoom, f.x0, f.x1);
-    const dy = into(b.y * zoom + y, b.height * zoom, f.y0, f.y1);
-    if (dx || dy) flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 240 });
+    let dx = into(b.x * v.zoom + v.x, b.width * v.zoom, f.x0, f.x1);
+    let dy = into(b.y * v.zoom + v.y, b.height * v.zoom, f.y0, f.y1);
+    const [l, t] = [b.x * v.zoom + v.x + dx, b.y * v.zoom + v.y + dy];
+    const [r, bt] = [l + Math.min(b.width * v.zoom, f.x1 - f.x0), t + Math.min(b.height * v.zoom, f.y1 - f.y0)];
+    const c = covers().find((c) => l < c.x1 && r > c.x0 && t < c.y1 && bt > c.y0);
+    if (c) {
+      if (t - (bt - c.y0 + m) >= f.y0 + m) dy -= bt - c.y0 + m;
+      else dx += c.x0 > (f.x0 + f.x1) / 2 ? -(r - c.x0 + m) : c.x1 - l + m;
+    }
+    return { x: v.x + dx, y: v.y + dy, zoom: v.zoom };
+  };
+  // covers are the zoom controls' and the minimap's boxes, in canvas pixels.
+  const covers = () => {
+    const r = wrap.current!.getBoundingClientRect();
+    return [...wrap.current!.querySelectorAll('.react-flow__controls, .react-flow__minimap')].map((e) => {
+      const c = e.getBoundingClientRect();
+      return { x0: c.left - r.left, y0: c.top - r.top, x1: c.right - r.left, y1: c.bottom - r.top };
+    });
   };
 
   // focus centres a selection in the free canvas at a readable scale: it
@@ -1506,8 +1534,13 @@ function Canvas(props: {
     const item = el.closest<HTMLElement>('.react-flow__node, .react-flow__edge');
     if (!item || !wrap.current) return;
     const { els, entry } = cardEls();
+    // Tab goes on to an open panel before the zoom controls.
     const leave = (back: boolean) => {
-      const to = away(entry, back);
+      const panel = back ? undefined : wrap.current!.closest('.map')?.querySelector('.panel');
+      const first = panel && [...panel.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].find(
+        (s) => s.tabIndex >= 0 && !s.matches(':disabled') && s.getClientRects().length > 0,
+      );
+      const to = first || away(entry, back);
       if (!to) return;
       ev.preventDefault();
       to.focus();
