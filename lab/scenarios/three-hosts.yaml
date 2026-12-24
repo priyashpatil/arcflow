@@ -45,6 +45,14 @@ connections:
   - { from: app-1/compose/shop/api, to: "db-1:5432", connections: 10, sent_bps: 200000, received_bps: 600000 }
   - { from: app-1/compose/shop/api, to: "db-1:6379", connections: 4, sent_bps: 30000, received_bps: 30000 }
   - { from: app-1/compose/shop/api, to: "public:443", connections: 2, sent_bps: 5000, received_bps: 8000 }
+  # Public servers the API dialed by name, as the exporter's DNS collector
+  # names them; the one above has no name.
+  - { from: app-1/compose/shop/api, to: "public:443", name: s3.ap-south-1.amazonaws.com, connections: 3, sent_bps: 90000, received_bps: 20000 }
+  - { from: app-1/compose/shop/api, to: "public:443", name: d3ss1rc7y8kq4l.cloudfront.net, connections: 1, sent_bps: 2000, received_bps: 40000 }
+  - { from: db-1/compose/shop/db, to: "public:443", name: s3.eu-central-003.backblazeb2.com, connections: 2, sent_bps: 150000, received_bps: 3000 }
+  - { from: db-1/compose/shop/db, to: "public:80", name: archive.ubuntu.com, connections: 1, sent_bps: 500, received_bps: 20000 }
+  - { from: web-1/compose/shop/web, to: "public:443", name: api.github.com, connections: 1, sent_bps: 1000, received_bps: 4000 }
+  - { from: web-1/compose/shop/web, to: "public:443", name: objects.githubusercontent.com, connections: 1, sent_bps: 500, received_bps: 30000 }
   - { from: web-1/compose/shop/web, to: "10.10.0.99:9000", connections: 1, sent_bps: 1000, received_bps: 1000 }
   - { from: app-1/compose/shop/api, to: "10.10.0.1:161", proto: udp, connections: 1, sent_bps: 200, received_bps: 2000 }
   - { from: worker-1/compose/shop/worker, to: "db-1:5432", connections: 2, sent_bps: 20000, received_bps: 50000 }

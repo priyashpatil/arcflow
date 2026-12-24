@@ -4,6 +4,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY pkg ./pkg
+COPY internal/exporter/dns ./internal/exporter/dns
 COPY lab/sim ./lab/sim
 RUN CGO_ENABLED=0 go build -trimpath -o /sim ./lab/sim
 

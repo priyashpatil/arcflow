@@ -51,10 +51,13 @@ type Device struct {
 // Connection is steady traffic from a client to a server.
 //
 // From is "<host>/<workload key>" or "public". To is "<host>:<port>",
-// "<ip>:<port>" for a peer without an exporter, or "public:<port>".
+// "<ip>:<port>" for a peer without an exporter, or "public:<port>". Name is
+// the DNS name the client dialed a public server by, as the exporter's DNS
+// collector would learn it.
 type Connection struct {
 	From        string  `yaml:"from"`
 	To          string  `yaml:"to"`
+	Name        string  `yaml:"name"`
 	Proto       string  `yaml:"proto"`
 	Count       int     `yaml:"connections"`
 	SentBps     float64 `yaml:"sent_bps"`     // bytes per second, client to server

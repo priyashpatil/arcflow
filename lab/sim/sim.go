@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/priyashpatil/arcflow/internal/exporter/dns"
 	"github.com/priyashpatil/arcflow/pkg/contract"
 )
 
@@ -157,7 +158,7 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 
 	// Connections aggregate per workload, direction, peer, and port, as the
 	// exporter does.
-	type key struct{ workload, proto, direction, peer, port string }
+	type key struct{ workload, proto, direction, peer, port, domain string }
 	type agg struct{ count, sent, recv float64 }
 	conns := map[key]*agg{}
 	add := func(k key, count int, sent, recv float64) {
@@ -181,7 +182,13 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 		if c.From != "public" {
 			ch, cw, _ := s.sc.workload(c.From)
 			if ch == h {
-				add(key{cw.Key, c.Proto, contract.DirectionOutbound, ep.peer, port}, count, s.sent[i], s.recv[i])
+				k := key{cw.Key, c.Proto, contract.DirectionOutbound, ep.peer, port, dns.Domain(c.Name)}
+				add(k, count, s.sent[i], s.recv[i])
+				if k.domain != "" && flowing {
+					w.Add(contract.PeerName, contract.Gauge, base(contract.Labels{
+						contract.LabelPeer: ep.peer, contract.LabelPeerDomain: k.domain, contract.LabelName: c.Name,
+					}), 1)
+				}
 			}
 		}
 		if ep.host == h {
@@ -190,13 +197,16 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 				ch, _, _ := s.sc.workload(c.From)
 				peer = ch.Address
 			}
-			add(key{ep.workload.Key, c.Proto, contract.DirectionInbound, peer, port}, count, s.recv[i], s.sent[i])
+			add(key{ep.workload.Key, c.Proto, contract.DirectionInbound, peer, port, ""}, count, s.recv[i], s.sent[i])
 		}
 	}
 	for k, a := range conns {
 		l := contract.Labels{
 			contract.LabelWorkload: k.workload, contract.LabelProto: k.proto, contract.LabelDirection: k.direction,
 			contract.LabelPeer: k.peer, contract.LabelPeerHost: "", contract.LabelPort: k.port,
+		}
+		if k.domain != "" {
+			l[contract.LabelPeerDomain] = k.domain
 		}
 		w.Add(contract.Connections, contract.Gauge, base(l), a.count)
 		sent, recv := base(l), base(l)
