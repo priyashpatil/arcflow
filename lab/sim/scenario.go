@@ -26,7 +26,7 @@ type Scenario struct {
 type Host struct {
 	Name string `yaml:"name"`
 	// Address is eth0's, optionally with its prefix length, as in
-	// 10.10.0.11/24; Prefix holds the subnet then.
+	// 10.0.0.11/24; Prefix holds the subnet then.
 	Address string       `yaml:"address"`
 	Prefix  netip.Prefix `yaml:"-"`
 	// Interfaces are further addresses by interface, each with its prefix

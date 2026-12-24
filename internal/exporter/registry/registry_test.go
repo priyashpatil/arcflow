@@ -578,21 +578,21 @@ func gatewaySnapshot() collect.Snapshot {
 	host := collect.Namespace{Inode: 1, Host: true,
 		Addrs: []collect.Addr{
 			{Interface: "eth1", IP: netip.MustParseAddr("10.0.0.5"), Prefix: netip.MustParsePrefix("10.0.0.0/24")},
-			{Interface: "wt0", IP: netip.MustParseAddr("100.92.0.1"), Prefix: netip.MustParsePrefix("100.92.0.0/16")},
+			{Interface: "tailscale0", IP: netip.MustParseAddr("100.100.0.1"), Prefix: netip.MustParsePrefix("100.100.0.0/16")},
 		},
 		Sockets: []collect.Socket{
 			{State: collect.StateListen, Local: ap("10.0.0.5:443"), Inode: 10},
-			{Cookie: 1, State: collect.StateEstablished, Local: ap("10.0.0.5:443"), Remote: ap("100.92.3.3:50000"), Inode: 11, BytesSent: 700},
-			{Cookie: 2, State: collect.StateEstablished, Local: ap("10.0.0.5:443"), Remote: ap("100.92.4.4:50001"), Inode: 11, BytesSent: 300},
+			{Cookie: 1, State: collect.StateEstablished, Local: ap("10.0.0.5:443"), Remote: ap("100.100.3.3:50000"), Inode: 11, BytesSent: 700},
+			{Cookie: 2, State: collect.StateEstablished, Local: ap("10.0.0.5:443"), Remote: ap("100.100.4.4:50001"), Inode: 11, BytesSent: 300},
 			{Cookie: 3, State: collect.StateEstablished, Local: ap("10.0.0.5:443"), Remote: ap("203.0.113.9:50002"), Inode: 11, BytesSent: 50},
 		},
 		Flows: []collect.Flow{
 			// Tunnel client to another host's service, masqueraded.
-			{Proto: collect.TCP, OrigSrc: ap("100.92.3.3:50010"), OrigDst: ap("10.0.0.21:443"), ReplySrc: ap("10.0.0.21:443"), BytesOrig: 40, BytesReply: 400},
+			{Proto: collect.TCP, OrigSrc: ap("100.100.3.3:50010"), OrigDst: ap("10.0.0.21:443"), ReplySrc: ap("10.0.0.21:443"), BytesOrig: 40, BytesReply: 400},
 			// Tunnel client out to the internet through the exit node.
-			{Proto: collect.TCP, OrigSrc: ap("100.92.3.3:50011"), OrigDst: ap("198.51.100.7:443"), ReplySrc: ap("198.51.100.7:443"), BytesOrig: 9, BytesReply: 9},
+			{Proto: collect.TCP, OrigSrc: ap("100.100.3.3:50011"), OrigDst: ap("198.51.100.7:443"), ReplySrc: ap("198.51.100.7:443"), BytesOrig: 9, BytesReply: 9},
 			// One tunnel client to another.
-			{Proto: collect.TCP, OrigSrc: ap("100.92.3.3:50013"), OrigDst: ap("100.92.4.4:22"), ReplySrc: ap("100.92.4.4:22"), BytesOrig: 9, BytesReply: 9},
+			{Proto: collect.TCP, OrigSrc: ap("100.100.3.3:50013"), OrigDst: ap("100.100.4.4:22"), ReplySrc: ap("100.100.4.4:22"), BytesOrig: 9, BytesReply: 9},
 			// Something unfolded routed between two other hosts.
 			{Proto: collect.UDP, OrigSrc: ap("10.0.0.30:50012"), OrigDst: ap("10.0.0.21:53"), ReplySrc: ap("10.0.0.21:53"), BytesOrig: 9, BytesReply: 9},
 		},
@@ -601,7 +601,7 @@ func gatewaySnapshot() collect.Snapshot {
 }
 
 func TestFoldClients(t *testing.T) {
-	vpn, err := filter.ParseFold("vpn-clients=interface:wt0")
+	vpn, err := filter.ParseFold("vpn-clients=interface:tailscale0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +616,7 @@ func TestFoldClients(t *testing.T) {
 		`arcflow_connection_bytes_total{direction="inbound",flow="sent",` + common + `,peer="clients/vpn-clients",peer_host="",port="443",proto="tcp",workload="systemd/h1/nginx.service"} 1000`,
 		// The forwarded flow is published from the group to its destination.
 		`arcflow_connection_bytes_total{direction="forwarded",flow="received",` + common + `,peer="10.0.0.21",peer_host="",port="443",proto="tcp",workload="clients/vpn-clients"} 400`,
-	}, []string{`100.92.`, `198.51.100.7`, `peer="public"`, `port="53"`, `workload=""`})
+	}, []string{`100.100.`, `198.51.100.7`, `peer="public"`, `port="53"`, `workload=""`})
 
 	// A rule limited to a port folds only clients reaching it.
 	web, _ := filter.ParseFold("internet-clients=0.0.0.0/0,port:8443")
@@ -633,12 +633,12 @@ func TestFoldClients(t *testing.T) {
 	r.Update(gatewaySnapshot(), resolve)
 	expect(t, scrape(r), []string{
 		`arcflow_connection_bytes_total{direction="forwarded",flow="received",` + common + `,peer="10.0.0.21",peer_host="",port="443",proto="tcp",workload="clients/vpn-clients"} 400`,
-	}, []string{`peer="100.92.`, `port="22"`})
+	}, []string{`peer="100.100.`, `port="22"`})
 }
 
 func TestParseFold(t *testing.T) {
-	f, err := filter.ParseFold("vpn-clients=100.64.0.0/10,interface:wt0,port:443,port:8000-8100")
-	if err != nil || f.Name != "vpn-clients" || len(f.Sources) != 1 || f.Interfaces[0] != "wt0" || len(f.Ports) != 2 {
+	f, err := filter.ParseFold("vpn-clients=100.64.0.0/10,interface:tailscale0,port:443,port:8000-8100")
+	if err != nil || f.Name != "vpn-clients" || len(f.Sources) != 1 || f.Interfaces[0] != "tailscale0" || len(f.Ports) != 2 {
 		t.Fatalf("got %+v, %v", f, err)
 	}
 	for _, bad := range []string{"vpn-clients", "VPN=10.0.0.0/8", "vpn=port:443", "vpn=not-a-cidr"} {

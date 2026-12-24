@@ -195,15 +195,15 @@ func TestZones(t *testing.T) {
 	f := &fake{res: map[string][]promql.Sample{
 		contract.ExporterInfo: {info("a"), info("b"), info("c"), info("d"), info("e"), info("f"), info("g")},
 		contract.HostAddress: {
-			addr("a", "eth0", "203.0.113.11/20"), addr("a", "eth0", "10.47.0.5/16"), addr("a", "eth1", "10.10.0.11/20"),
-			addr("b", "eth0", "203.0.113.21/20"), addr("b", "eth0", "10.47.0.6/16"), addr("b", "eth1", "10.10.0.21/20"),
-			addr("c", "eth0", "203.0.113.31/20"), addr("c", "eth1", "10.10.0.31/20"),
+			addr("a", "eth0", "203.0.113.11/20"), addr("a", "eth0", "10.100.0.5/16"), addr("a", "eth1", "10.0.0.11/20"),
+			addr("b", "eth0", "203.0.113.21/20"), addr("b", "eth0", "10.100.0.6/16"), addr("b", "eth1", "10.0.0.21/20"),
+			addr("c", "eth0", "203.0.113.31/20"), addr("c", "eth1", "10.0.0.31/20"),
 			addr("d", "eth0", "198.51.100.4/24"),
 			addr("f", "eth0", "203.0.113.41/20"), addr("g", "eth0", "203.0.113.51/20"),
 			s(contract.LabelHost, "e", contract.LabelInterface, "eth0", contract.LabelAddress, "192.168.5.2"),
 		},
 		contract.WorkloadInfo:                    {s(contract.LabelHost, "a", contract.LabelWorkload, "w"), s(contract.LabelHost, "e", contract.LabelWorkload, "w")},
-		"max by (network, host, workload, proto": {conn("a", "10.10.0.21"), conn("a", "8.8.8.8"), conn("e", "10.10.0.31")},
+		"max by (network, host, workload, proto": {conn("a", "10.0.0.21"), conn("a", "8.8.8.8"), conn("e", "10.0.0.31")},
 	}}
 	st, err := Poll(context.Background(), f, time.Now())
 	if err != nil {
@@ -213,7 +213,7 @@ func TestZones(t *testing.T) {
 	for _, h := range st.Hosts {
 		got[h.Name] = h.Attrs["zone"]
 	}
-	want := map[string]string{"a": "10.10.0.0/20", "b": "10.10.0.0/20", "c": "10.10.0.0/20", "d": "", "e": "", "f": "", "g": ""}
+	want := map[string]string{"a": "10.0.0.0/20", "b": "10.0.0.0/20", "c": "10.0.0.0/20", "d": "", "e": "", "f": "", "g": ""}
 	if !maps.Equal(got, want) {
 		t.Errorf("zones = %v, want %v", got, want)
 	}
@@ -251,7 +251,7 @@ func TestClients(t *testing.T) {
 			conn("gw", "proxy", in, "clients/vpn-clients", "443"),
 			conn("gw", "proxy", in, "clients/partners", "443"),
 			conn("app", "app", in, "public", "443"),
-			conn("app", "app", in, "100.92.3.3", "8443"),
+			conn("app", "app", in, "100.100.3.3", "8443"),
 			conn("app", "app", in, "10.8.0.7", "22"),
 			conn("app", "app", in, "10.0.0.99", "80"),
 			// Forwarded to app, which reports the VPN clients on 8443 itself,
@@ -270,7 +270,7 @@ func TestClients(t *testing.T) {
 	}
 	want := map[string]string{
 		"inbound clients/vpn-clients:443": "vpn", "inbound clients/partners:443": "partners",
-		"inbound public:443": "internet", "inbound 100.92.3.3:8443": "vpn", "inbound 10.8.0.7:22": "vpn",
+		"inbound public:443": "internet", "inbound 100.100.3.3:8443": "vpn", "inbound 10.8.0.7:22": "vpn",
 		"inbound 10.0.0.99:80": "", "forwarded 10.0.0.31:5432": "vpn",
 	}
 	if !maps.Equal(got, want) {

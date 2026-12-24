@@ -67,7 +67,7 @@ per exporter, so carrying it everywhere adds no series.
 - **scope**: `host` for loopback and Docker bridge addresses, which never
   link across hosts; `network` for addresses other hosts can reach.
 - **prefix**: the subnet an address is on, from its interface's netmask,
-  such as `10.10.0.0/20`; empty when unknown, as from exporters before
+  such as `10.0.0.0/20`; empty when unknown, as from exporters before
   v0.1.31.
 - **workload**: the workload key; see below.
 - **kind**: how the workload was identified: `compose`, `k8s`, `container`,

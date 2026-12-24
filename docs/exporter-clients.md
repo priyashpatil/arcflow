@@ -24,7 +24,7 @@ later. Set up the exporter first, as in [exporter.md](exporter.md).
 
    ```sh
    arcflow-exporter --network=prod --web.listen-address=10.0.0.5:9810 \
-     --peer.fold=vpn-clients=100.64.0.0/10,interface:wt0
+     --peer.fold=vpn-clients=100.64.0.0/10,interface:tailscale0
    ```
 
    A rule is `<name>=` followed by any of:

@@ -132,7 +132,7 @@ type Fold struct {
 
 var foldName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
-// ParseFold parses "vpn-clients=100.64.0.0/10,interface:wt0,port:443".
+// ParseFold parses "vpn-clients=100.64.0.0/10,interface:tailscale0,port:443".
 func ParseFold(s string) (Fold, error) {
 	name, rest, ok := strings.Cut(s, "=")
 	if !ok || !foldName.MatchString(name) {

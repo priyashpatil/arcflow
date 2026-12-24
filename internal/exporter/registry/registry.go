@@ -1090,7 +1090,7 @@ func servicePort(local netip.AddrPort) uint16 {
 const ephemeralLow = 32768
 
 var (
-	cgnat     = netip.MustParsePrefix("100.64.0.0/10") // Tailscale, NetBird, carrier NAT
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10") // Tailscale and other overlay networks, carrier NAT
 	broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 )
 

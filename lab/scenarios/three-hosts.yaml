@@ -6,7 +6,7 @@ network: lab
 
 hosts:
   - name: web-1
-    address: 10.10.0.11/24
+    address: 10.0.0.11/24
     interfaces: { eth1: 198.51.100.11/20 }
     labels: { site: blr-1, env: lab }
     workloads:
@@ -14,7 +14,7 @@ hosts:
           name: web, image: "nginx:1.27", listen: [tcp/80] }
 
   - name: app-1
-    address: 10.10.0.21/24
+    address: 10.0.0.21/24
     interfaces: { eth1: 198.51.100.21/20 }
     labels: { site: blr-1, env: lab }
     workloads:
@@ -24,7 +24,7 @@ hosts:
           name: node_exporter.service, listen: [tcp/9100] }
 
   - name: db-1
-    address: 10.10.0.31/24
+    address: 10.0.0.31/24
     interfaces: { eth1: 198.51.100.31/20 }
     labels: { site: blr-1, env: lab }
     workloads:
@@ -34,7 +34,7 @@ hosts:
           name: cache, image: "redis:7", listen: [tcp/6379] }
 
   - name: worker-1
-    address: 10.10.0.41/24
+    address: 10.0.0.41/24
     labels: { site: blr-1, env: lab }
     join_at: 4m
     workloads:
@@ -42,15 +42,15 @@ hosts:
           name: worker, image: "ghcr.io/example/shop-worker:2.4" }
 
   - name: gw-1
-    address: 10.10.0.5/24
-    interfaces: { wt0: 100.92.0.1/16 }
+    address: 10.0.0.5/24
+    interfaces: { tailscale0: 100.100.0.1/16 }
     labels: { site: blr-1, env: lab }
     workloads:
       - { key: systemd/gw-1/haproxy.service, kind: systemd,
           name: haproxy.service, listen: [tcp/443] }
 
 devices:
-  - { name: core-switch, address: 10.10.0.1, port: 161 }
+  - { name: core-switch, address: 10.0.0.1, port: 161 }
 
 connections:
   - { from: clients/vpn-clients, to: "gw-1:443", connections: 3, sent_bps: 4000, received_bps: 60000 }
@@ -70,8 +70,8 @@ connections:
   - { from: web-1/compose/shop/web, to: "public:443", name: api.github.com, connections: 1, sent_bps: 1000, received_bps: 4000 }
   - { from: web-1/compose/shop/web, to: "public:443", name: objects.githubusercontent.com, connections: 1, sent_bps: 500, received_bps: 30000 }
   - { from: worker-1/compose/shop/worker, to: "public:443", name: hc-ping.com, connections: 1, sent_bps: 300, received_bps: 300 }
-  - { from: web-1/compose/shop/web, to: "10.10.0.99:9000", connections: 1, sent_bps: 1000, received_bps: 1000 }
-  - { from: app-1/compose/shop/api, to: "10.10.0.1:161", proto: udp, connections: 1, sent_bps: 200, received_bps: 2000 }
+  - { from: web-1/compose/shop/web, to: "10.0.0.99:9000", connections: 1, sent_bps: 1000, received_bps: 1000 }
+  - { from: app-1/compose/shop/api, to: "10.0.0.1:161", proto: udp, connections: 1, sent_bps: 200, received_bps: 2000 }
   - { from: worker-1/compose/shop/worker, to: "db-1:5432", connections: 2, sent_bps: 20000, received_bps: 50000 }
   - { from: worker-1/compose/shop/worker, to: "db-1:6379", connections: 2, sent_bps: 10000, received_bps: 10000 }
 

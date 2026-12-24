@@ -60,7 +60,7 @@ func main() {
 	flag.BoolVar(&collectors.Conntrack, "collector.conntrack", true, "collect UDP flows from conntrack; --no-collector.conntrack disables")
 	dnsNames := flag.Bool("collector.dns", false, "name outbound public peers by the domains the host resolved them from, through systemd-resolved; needs server v0.1.22 or later")
 	var folds []filter.Fold
-	flag.Func("peer.fold", "publish inbound clients as one named group instead of by address, and the flows this host forwards from them: <name>=<cidr|interface:NAME|port:PORT>,..., such as vpn-clients=100.64.0.0/10,interface:wt0; repeatable, the first match wins; needs server v0.1.32 or later",
+	flag.Func("peer.fold", "publish inbound clients as one named group instead of by address, and the flows this host forwards from them: <name>=<cidr|interface:NAME|port:PORT>,..., such as vpn-clients=100.64.0.0/10,interface:tailscale0; repeatable, the first match wins; needs server v0.1.32 or later",
 		func(s string) error {
 			f, err := filter.ParseFold(s)
 			folds = append(folds, f)
