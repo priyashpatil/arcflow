@@ -110,9 +110,16 @@ export function canonicalSearch(s: Record<string, unknown>) {
 
 // Anchor is a node just opened or closed in place, held still on screen
 // until a layout shows it so or until passes. fit: refit the map instead,
-// as opening a network changes what the view is about. focus: its toggle
-// button had focus, and gets it back once the node is redrawn.
-type Anchor = { id: string; open: boolean; until: number; fit: boolean; focus: boolean };
+// as opening a network changes what the view is about. focus: the card or
+// its toggle button had focus, and gets it back once the node is redrawn.
+type Anchor = { id: string; open: boolean; until: number; fit: boolean; focus: 'card' | 'button' | false };
+
+// held says whether a node's card or one of its buttons has focus.
+const held = (id: string): Anchor['focus'] => {
+  const a = document.activeElement;
+  if (!a?.closest(`.react-flow__node[data-id="${CSS.escape(id)}"]`)) return false;
+  return a.classList.contains('react-flow__node') ? 'card' : 'button';
+};
 
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
@@ -122,8 +129,10 @@ const readable = 0.75;
 
 // The map is read-only: keyboard hints say how to select, not delete.
 const ariaLabels = {
-  'node.a11yDescription.default': 'Press enter or space to select it and show its details.',
-  'node.a11yDescription.keyboardDisabled': 'Press enter or space to select it and show its details.',
+  'node.a11yDescription.default':
+    'Press enter to show its details, space to open or close it in place, arrow keys to move between cards, and tab to leave the map.',
+  'node.a11yDescription.keyboardDisabled':
+    'Press enter to show its details, space to open or close it in place, arrow keys to move between cards, and tab to leave the map.',
   'edge.a11yDescription.default': 'Press enter or space to select the link and show its details.',
 };
 
@@ -274,8 +283,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
         // hold it open.
         const o = n.id.slice(outsideId.length + 1);
         const next = n.collapsed ? [...orgs, o] : orgs.filter((x) => x !== o);
-        const focus = !!document.activeElement?.closest(`.react-flow__node[data-id="${CSS.escape(n.id)}"]`);
-        anchor.current = { id: n.id, open: n.collapsed, until: Date.now() + 10_000, fit: false, focus };
+        anchor.current = { id: n.id, open: n.collapsed, until: Date.now() + 10_000, fit: false, focus: held(n.id) };
         return navigate({
           to: '.',
           search: (old) => ({
@@ -287,8 +295,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
       }
       const open = !expand.includes(n.node_id);
       const next = open ? [...expand, n.node_id] : expand.filter((id) => id !== n.node_id);
-      const focus = !!document.activeElement?.closest(`.react-flow__node[data-id="${CSS.escape(n.id)}"]`);
-      anchor.current = { id: n.id, open, until: Date.now() + 10_000, fit: n.type === 'network', focus };
+      anchor.current = { id: n.id, open, until: Date.now() + 10_000, fit: n.type === 'network', focus: held(n.id) };
       navigate({
         to: '.',
         search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined, ...(deselect ? { select: undefined } : {}) }),
@@ -783,6 +790,10 @@ function validEdges(nodes: Node[], edges: Edge[]) {
 // next one lands, so cards and frames never mix generations.
 type Gen = Layout & { shape: string; scope: string; frames: Set<string>; parents: Map<string, string | null> };
 
+// takesFocus says a box is a card the keyboard reaches: any node's, and an
+// organization's card or open frame; not a frame the map adds around a view.
+const takesFocus = (n: Node) => !synthetic(n.id) || canExpand(n) || n.id.startsWith(`${outsideId}/`);
+
 // readingOrder lists a layout's boxes as a reader goes along the flow:
 // layer by layer, across each layer, every frame followed by its contents.
 function readingOrder(gen: Gen, direction: Direction): string[] {
@@ -969,10 +980,15 @@ function Canvas(props: {
       refit.current = true;
       fitOrFocus();
     } else if (refit.current) fitOrFocus();
-    // The toggle button is redrawn with the node, so focus moves to the new one.
+    // The card and its toggle button are redrawn, so focus moves to the new
+    // one.
     if (toggled?.focus && landed)
       requestAnimationFrame(() =>
-        focusQuietly(wrap.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(toggled.id)}"] button.expand`)),
+        focusQuietly(
+          wrap.current?.querySelector<HTMLElement>(
+            `.react-flow__node[data-id="${CSS.escape(toggled.id)}"]${toggled.focus === 'button' ? ' button.expand' : ''}`,
+          ),
+        ),
       );
     if (!old) return;
     setSettling(true);
@@ -1105,10 +1121,13 @@ function Canvas(props: {
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const depthOf = (n?: Node): number => (n?.parent_id ? 1 + depthOf(byId.get(n.parent_id)) : 0);
     const before = prev.current && prev.current !== gen ? prev.current : undefined;
-    // Only the first card in reading order is in the page's tab sequence, so
-    // Tab into the map lands on it; Tab moves between cards from there.
-    const focusable = (n?: Node) => !!n && (!synthetic(n.id) || canExpand(n));
-    const entry = readingOrder(gen, direction).find((id) => focusable(byId.get(id)));
+    // The map is one stop in the page's tab sequence: the selected card, else
+    // the first card in reading order. Arrow keys move between cards.
+    const focusable = (n?: Node) => !!n && takesFocus(n);
+    const entry =
+      sel?.kind === 'node' && gen.boxes.has(sel.id) && focusable(byId.get(sel.id))
+        ? sel.id
+        : readingOrder(gen, direction).find((id) => focusable(byId.get(id)));
     return nodes
       .filter((n) => gen.boxes.has(n.id) && gen.parents.get(n.id) === (n.parent_id ?? null))
       .map((n) => ({ n, d: depthOf(n) }))
@@ -1139,13 +1158,16 @@ function Canvas(props: {
               ? `${n.name}, outside this view`
               : synthetic(n.id) && canExpand(n)
                 ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
-                : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}`,
+                : n.id.startsWith(`${outsideId}/`)
+                  ? `${n.name}, organization, open; press enter to close it`
+                  : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}${canExpand(n) ? ', closed' : isFrame ? ', open' : ''}`,
           draggable: false,
           deletable: false,
           // Frames the map adds, such as the one around the members of the
           // network the view is inside, stand for no node: nothing to select.
-          // An organization's card takes focus, and Enter opens it.
-          ...(synthetic(n.id) ? { selectable: false, focusable: canExpand(n) } : {}),
+          // An organization's card or frame takes focus, and Enter opens or
+          // closes it.
+          ...(synthetic(n.id) ? { selectable: false, focusable: takesFocus(n) } : {}),
           ...(focusable(n) ? { domAttributes: { tabIndex: n.id === entry ? 0 : -1 } } : {}),
           selected: sel?.kind === 'node' && sel.id === n.id,
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
@@ -1171,8 +1193,8 @@ function Canvas(props: {
           deletable: false,
           data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge, onPick: pickEdge },
           zIndex: sel?.id === e.id ? 2 : 1,
-          // Out of the page's own tab sequence, which follows the DOM: only
-          // the map's order reaches a link, after every card (see tabOrder).
+          // Out of the page's tab sequence: a selected card's panel lists its
+          // links.
           domAttributes: { tabIndex: -1 },
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
@@ -1189,31 +1211,48 @@ function Canvas(props: {
   const keptNodes = useKeep(flowNodes);
   const keptEdges = useKeep(flowEdges);
 
-  // Tab goes through the cards and their buttons first, then the links,
-  // though React Flow puts the links first in the page. Cards go in reading
-  // order along the flow (see readingOrder), each frame followed by its
-  // buttons and contents; links by their source, then their target.
-  const tabOrder = () => {
+  // The map's card elements that take focus, by id, and its one stop in the
+  // page's tab sequence.
+  const cardEls = () => {
     const root = wrap.current!;
-    const cards: HTMLElement[] = [];
-    const at = new Map<string, number>();
-    for (const id of gen ? readingOrder(gen, direction) : []) {
-      // A frame the map adds takes no focus, but an organization's card
-      // does.
-      const el = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
-      if (el) {
-        at.set(id, cards.length);
-        cards.push(...(el.hasAttribute('tabindex') ? [el] : []), ...el.querySelectorAll<HTMLElement>('button'));
-      }
-    }
-    const ends = new Map(edges.map((e) => [e.id, [at.get(e.source) ?? Infinity, at.get(e.target) ?? Infinity]]));
-    const rank = (el: HTMLElement) => ends.get(el.getAttribute('data-id') ?? '') ?? [Infinity, Infinity];
-    const links = [...root.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex]')].sort(
-      (p, q) => rank(p)[0] - rank(q)[0] || rank(p)[1] - rank(q)[1],
-    );
-    // The map's one element in the page's tab sequence.
+    const els = new Map<string, HTMLElement>();
+    for (const el of root.querySelectorAll<HTMLElement>('.react-flow__node[tabindex]')) els.set(el.getAttribute('data-id')!, el);
     const entry = root.querySelector<HTMLElement>('.react-flow__node[tabindex="0"]') ?? undefined;
-    return { cards, links, order: [...cards, ...links], entry };
+    return { els, entry };
+  };
+  // away is the page's tab stop before or after the map, as the browser
+  // would go on from its entry card.
+  const away = (entry: HTMLElement | undefined, back: boolean) => {
+    if (!entry) return undefined;
+    const stops = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter(
+      (s) => s.tabIndex >= 0 && !s.matches(':disabled') && s.getClientRects().length > 0 && s !== entry,
+    );
+    const after = (s: HTMLElement) => entry.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING;
+    return back ? stops.filter((s) => !after(s)).at(-1) : stops.find(after);
+  };
+  // step finds the card an arrow key moves to: the nearest whose centre lies
+  // that way, preferring ones in line. A frame counts by its head, so its
+  // cards lie below it.
+  const step = (g: Gen, from: string, key: string, ids: string[]) => {
+    const at = (id: string) => {
+      const b = absolute(g, id)!;
+      const h = g.frames.has(id) ? Math.min(b.height, 56) : b.height;
+      return { x: b.x + b.width / 2, y: b.y + h / 2 };
+    };
+    const o = at(from);
+    let best: string | undefined;
+    let score = Infinity;
+    for (const id of ids) {
+      if (id === from || !g.boxes.has(id)) continue;
+      const p = at(id);
+      const [dx, dy] = [p.x - o.x, p.y - o.y];
+      const [along, across] =
+        key === 'ArrowRight' ? [dx, dy] : key === 'ArrowLeft' ? [-dx, dy] : key === 'ArrowDown' ? [dy, dx] : [-dy, dx];
+      if (along < 1) continue;
+      const s = along + 2 * Math.abs(across);
+      if (s < score) [best, score] = [id, s];
+    }
+    return best;
   };
   // free is the part of the canvas nothing covers, in canvas pixels: left
   // of the detail panel beside the map or above it as a bottom sheet, below
@@ -1346,9 +1385,8 @@ function Canvas(props: {
     focusOn(gen, r.id);
   }, [gen, sel]);
 
-  // Keyboard focus that comes into the map from outside it starts at the
-  // first card, or the last link going back, wherever the browser would
-  // have started, such as after a click on the empty canvas. Focus the code
+  // Keyboard focus that comes into the map from outside it starts at its
+  // entry card, wherever the browser would have started. Focus the code
   // moves is left alone. A card, or a link with its label, that gets
   // keyboard focus off screen is brought in by the least pan that shows it,
   // or just the label when the whole link can't show; React Flow's own pan
@@ -1357,12 +1395,9 @@ function Canvas(props: {
     const el = ev.target as HTMLElement;
     const keyboard = el.matches(':focus-visible');
     const from = ev.relatedTarget as HTMLElement | null;
-    const { cards, links, order } = tabOrder();
-    if (!quiet && keyboard && order.includes(el) && !order.includes(from!)) {
-      const back = from && from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING;
-      const start = back ? (links.at(-1) ?? cards.at(-1)) : cards[0];
-      if (start && start !== el) return start.focus();
-    }
+    const inMap = (x: HTMLElement | null) => !!x && !!wrap.current?.contains(x) && !!x.closest('.react-flow__node, .react-flow__edge');
+    const { entry } = cardEls();
+    if (!quiet && keyboard && inMap(el) && !inMap(from) && entry && entry !== el) return entry.focus();
     const id = el.getAttribute('data-id');
     if (gen && id && keyboard) {
       const link = el.classList.contains('react-flow__edge') ? linkBoxes(gen, id) : undefined;
@@ -1371,44 +1406,46 @@ function Canvas(props: {
     }
     setFocusEdge(el.classList.contains('react-flow__edge') && keyboard ? id : null);
   };
-  // React Flow's keyboard selection changes only its own store; Enter or
-  // space on a focused card or link opens its panel as a click does. + and
-  // - zoom wherever focus is in the map, a card's buttons included.
+  // The map is one tab stop, as a composite widget is: arrow keys move
+  // between cards, Home and End go to the first and last in reading order,
+  // and Tab, Shift+Tab or Escape (with no panel open) leave it. Enter on a
+  // card or link opens its panel as a click does, and opens or closes an
+  // organization; space opens or closes a card in place. + and - zoom
+  // wherever focus is in the map.
   const onKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
-    const el = ev.target as Element;
-    if ((ev.key === '+' || ev.key === '=' || ev.key === '-') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    const el = ev.target as HTMLElement;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === '+' || ev.key === '=' || ev.key === '-') {
       ev.preventDefault();
       return ev.key === '-' ? flow.zoomOut({ duration: 200 }) : flow.zoomIn({ duration: 200 });
     }
-    if (ev.key === 'Tab' && wrap.current) {
-      const { order, entry } = tabOrder();
-      const i = order.indexOf(el as HTMLElement);
-      if (i < 0) return;
-      // Past either end, the page's tab stop before or after the map's entry
-      // card, as the browser would go on from it.
-      const away = (back: boolean) => {
-        if (!entry) return undefined;
-        const stops = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter(
-          (s) => s.tabIndex >= 0 && !s.matches(':disabled') && s.getClientRects().length > 0 && s !== entry,
-        );
-        const after = (s: HTMLElement) => entry.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING;
-        return back ? stops.filter((s) => !after(s)).at(-1) : stops.find(after);
-      };
-      const next = order[i + (ev.shiftKey ? -1 : 1)] ?? away(ev.shiftKey);
-      if (next) {
-        ev.preventDefault();
-        next.focus();
-      }
-      return;
+    const item = el.closest<HTMLElement>('.react-flow__node, .react-flow__edge');
+    if (!item || !wrap.current) return;
+    const { els, entry } = cardEls();
+    const leave = (back: boolean) => {
+      const to = away(entry, back);
+      if (!to) return;
+      ev.preventDefault();
+      to.focus();
+    };
+    if (ev.key === 'Tab') return leave(ev.shiftKey);
+    if (ev.key === 'Escape') return void (!sel && leave(false));
+    const id = item.getAttribute('data-id')!;
+    const node = item.classList.contains('react-flow__node') ? nodes.find((n) => n.id === id) : undefined;
+    if (ev.key.startsWith('Arrow') || ev.key === 'Home' || ev.key === 'End') {
+      if (!gen) return;
+      ev.preventDefault();
+      const ids = [...els.keys()];
+      const order = readingOrder(gen, direction).filter((x) => els.has(x));
+      const to = ev.key === 'Home' ? order[0] : ev.key === 'End' ? order.at(-1) : node ? step(gen, id, ev.key, ids) : undefined;
+      return void (to && els.get(to)!.focus());
     }
-    const id = el.getAttribute('data-id');
-    if (!id || (ev.key !== 'Enter' && ev.key !== ' ')) return;
-    const kind = el.classList.contains('react-flow__edge') ? 'edge' : el.classList.contains('react-flow__node') ? 'node' : null;
-    if (!kind) return;
+    if (el !== item || (ev.key !== 'Enter' && ev.key !== ' ')) return;
     ev.preventDefault();
-    const group = kind === 'node' && synthetic(id) ? nodes.find((n) => n.id === id) : undefined;
-    if (group) return void (canExpand(group) && onToggle(group));
-    setSel({ kind, id });
+    if (!node) return setSel({ kind: 'edge', id });
+    if (synthetic(id)) return void (takesFocus(node) && onToggle(node));
+    if (ev.key === ' ' && (canExpand(node) || expand.includes(node.node_id))) return onToggle(node);
+    setSel({ kind: 'node', id });
   };
 
   return (
