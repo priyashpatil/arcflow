@@ -68,21 +68,21 @@ function NodesPageBody() {
         <p>What discovery has found. Names link to where each node sits on the map.</p>
       </header>
       <div className="filters">
-        <input placeholder="Search name or key" value={match} onChange={(e) => filter(setMatch)(e.target.value)} />
-        <select value={type} onChange={(e) => filter(setType)(e.target.value)}>
+        <input name="match" placeholder="Search name or key" value={match} onChange={(e) => filter(setMatch)(e.target.value)} />
+        <select name="type" value={type} onChange={(e) => filter(setType)(e.target.value)}>
           <option value="">All types</option>
           {types.map((t) => (
             <option key={t}>{t}</option>
           ))}
         </select>
-        <select value={since} onChange={(e) => filter(setSince)(e.target.value as keyof typeof windows)}>
+        <select name="since" value={since} onChange={(e) => filter(setSince)(e.target.value as keyof typeof windows)}>
           <option value="hour">First seen in the last hour</option>
           <option value="day">First seen in the last day</option>
           <option value="week">First seen in the last week</option>
           <option value="any">Any time</option>
         </select>
         <label className="check">
-          <input type="checkbox" checked={archived} onChange={(e) => filter(setArchived)(e.target.checked)} />
+          <input name="archived" type="checkbox" checked={archived} onChange={(e) => filter(setArchived)(e.target.checked)} />
           Archived
         </label>
       </div>

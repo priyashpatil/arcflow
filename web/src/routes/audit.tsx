@@ -52,7 +52,7 @@ function AuditPageBody() {
         <p>Every change to datasources, secrets, and overrides, newest first.</p>
       </header>
       <div className="filters">
-        <input
+        <input name="action"
           placeholder="Action, such as datasource.create"
           value={action}
           onChange={(e) => {

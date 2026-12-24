@@ -236,7 +236,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
               )}
             </span>
             {name === 'tls_client_key' ? (
-              <textarea
+              <textarea name={f.name}
                 rows={3}
                 value={f.state.value}
                 disabled={clear[name]}
@@ -244,7 +244,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
                 onChange={(e) => f.handleChange(e.target.value)}
               />
             ) : (
-              <input
+              <input name={f.name}
                 type="password"
                 autoComplete="new-password"
                 value={f.state.value}
@@ -273,7 +273,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               Name
-              <input value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+              <input name={f.name} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
               {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
             </label>
           )}
@@ -283,7 +283,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
             {(f) => (
               <label>
                 Kind
-                <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['kind'])}>
+                <select name={f.name} value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['kind'])}>
                   <option value="prometheus">Prometheus</option>
                   <option value="victoriametrics">VictoriaMetrics</option>
                 </select>
@@ -294,7 +294,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
             {(f) => (
               <label>
                 Poll every (seconds)
-                <input type="number" min={5} value={f.state.value} onChange={(e) => f.handleChange(Number(e.target.value))} />
+                <input name={f.name} type="number" min={5} value={f.state.value} onChange={(e) => f.handleChange(Number(e.target.value))} />
               </label>
             )}
           </form.Field>
@@ -306,7 +306,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               URL
-              <input value={f.state.value} placeholder="http://prometheus:9090" onChange={(e) => f.handleChange(e.target.value)} />
+              <input name={f.name} value={f.state.value} placeholder="http://prometheus:9090" onChange={(e) => f.handleChange(e.target.value)} />
               {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
             </label>
           )}
@@ -315,7 +315,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               Authentication
-              <select value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['auth_type'])}>
+              <select name={f.name} value={f.state.value} onChange={(e) => f.handleChange(e.target.value as Datasource['auth_type'])}>
                 <option value="none">None</option>
                 <option value="basic">Basic</option>
                 <option value="bearer">Bearer token</option>
@@ -332,7 +332,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
                     {(f) => (
                       <label>
                         Username
-                        <input value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+                        <input name={f.name} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
                       </label>
                     )}
                   </form.Field>
@@ -347,7 +347,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               Extra headers (one "Name: value" per line, not secret)
-              <textarea rows={2} value={f.state.value} placeholder="X-Scope-OrgID: tenant-1" onChange={(e) => f.handleChange(e.target.value)} />
+              <textarea name={f.name} rows={2} value={f.state.value} placeholder="X-Scope-OrgID: tenant-1" onChange={(e) => f.handleChange(e.target.value)} />
             </label>
           )}
         </form.Field>
@@ -355,7 +355,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               Series selector (optional; only matching series shape the map)
-              <input value={f.state.value} placeholder='job="arcflow-exporter"' onChange={(e) => f.handleChange(e.target.value)} />
+              <input name={f.name} value={f.state.value} placeholder='job="arcflow-exporter"' onChange={(e) => f.handleChange(e.target.value)} />
             </label>
           )}
         </form.Field>
@@ -363,7 +363,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               Alert selector (optional; only matching alerts show on the map)
-              <input value={f.state.value} placeholder='alertname!="Watchdog"' onChange={(e) => f.handleChange(e.target.value)} />
+              <input name={f.name} value={f.state.value} placeholder='alertname!="Watchdog"' onChange={(e) => f.handleChange(e.target.value)} />
             </label>
           )}
         </form.Field>
@@ -376,7 +376,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           {(f) => (
             <label>
               Alerts API URL (optional; where alert annotations come from, such as vmalert; empty uses the URL above)
-              <input value={f.state.value} placeholder="http://vmalert:8880" onChange={(e) => f.handleChange(e.target.value)} />
+              <input name={f.name} value={f.state.value} placeholder="http://vmalert:8880" onChange={(e) => f.handleChange(e.target.value)} />
               {f.state.meta.errors.length > 0 && <small className="field-error">{f.state.meta.errors.join(', ')}</small>}
             </label>
           )}
@@ -387,7 +387,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
             {(f) => (
               <label>
                 CA certificate (PEM)
-                <textarea rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+                <textarea name={f.name} rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
               </label>
             )}
           </form.Field>
@@ -395,7 +395,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
             {(f) => (
               <label>
                 Client certificate (PEM)
-                <textarea rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
+                <textarea name={f.name} rows={3} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />
               </label>
             )}
           </form.Field>
@@ -403,7 +403,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
           <form.Field name="tls_skip_verify">
             {(f) => (
               <label className="check">
-                <input type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
+                <input name={f.name} type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
                 Skip certificate verification
               </label>
             )}
@@ -412,7 +412,7 @@ function DatasourceEditor({ ds, onDone }: { ds?: Datasource; onDone: () => void 
         <form.Field name="enabled">
           {(f) => (
             <label className="check">
-              <input type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
+              <input name={f.name} type="checkbox" checked={f.state.value} onChange={(e) => f.handleChange(e.target.checked)} />
               Enabled
             </label>
           )}

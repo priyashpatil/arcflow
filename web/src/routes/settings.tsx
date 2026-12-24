@@ -41,7 +41,7 @@ function SettingsPageBody() {
         <div className="form">
           <label>
             Flow direction
-            <select value={prefs.direction} onChange={(e) => update({ direction: e.target.value as Prefs['direction'] })}>
+            <select name="direction" value={prefs.direction} onChange={(e) => update({ direction: e.target.value as Prefs['direction'] })}>
               <option value="auto">From each network (default)</option>
               <option value="right">Left to right</option>
               <option value="down">Top to bottom</option>
@@ -51,7 +51,7 @@ function SettingsPageBody() {
           </label>
           <label>
             Depth
-            <select value={prefs.depth} onChange={(e) => update({ depth: Number(e.target.value) as Prefs['depth'] })}>
+            <select name="depth" value={prefs.depth} onChange={(e) => update({ depth: Number(e.target.value) as Prefs['depth'] })}>
               <option value={1}>1 level</option>
               <option value={2}>2 levels</option>
               <option value={3}>3 levels</option>
@@ -59,7 +59,7 @@ function SettingsPageBody() {
           </label>
           <label>
             Lens
-            <select value={prefs.lens} onChange={(e) => update({ lens: e.target.value as Prefs['lens'] })}>
+            <select name="lens" value={prefs.lens} onChange={(e) => update({ lens: e.target.value as Prefs['lens'] })}>
               <option value="service">Services</option>
               <option value="host">Hosts</option>
             </select>
