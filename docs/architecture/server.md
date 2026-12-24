@@ -49,7 +49,8 @@ web app and API clients. Auth and secrets are covered in
   writing only changes; links connections to edges in one SQL query, one
   branch per peer form; public peers share one external per domain they
   were looked up by, else per published range, else the network's
-  `Internet`; archives what has gone unseen.
+  `Internet`; a private peer no node owns is a device in its network;
+  archives what has gone unseen.
 - **IP ranges** (`internal/ipranges`): providers' published IP ranges,
   downloaded daily or read from `ARCFLOW_IP_RANGES_DIR`, which name public
   peers, such as "AWS S3 ap-south-1"; loaded on the first public peer.

@@ -293,6 +293,33 @@ func (q *Queries) NodesAt(ctx context.Context, arg NodesAtParams) ([]NodesAtRow,
 	return items, nil
 }
 
+const ownExternalKeys = `-- name: OwnExternalKeys :many
+SELECT key FROM nodes
+WHERE type = 'external' AND archived_at IS NULL AND key NOT LIKE '%/public'
+  AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL
+`
+
+// The keys of externals that stand for one address or network of their own.
+func (q *Queries) OwnExternalKeys(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, ownExternalKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const placementsAt = `-- name: PlacementsAt :many
 SELECT workload_id, host_id FROM placements
 WHERE first_seen_at <= $1::timestamptz AND last_seen_at >= $1::timestamptz - interval '10 minutes'

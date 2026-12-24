@@ -130,8 +130,9 @@ func slug(s string) string {
 	}, s)
 }
 
-// netKey is the external of its own an address or network peer had, or has
-// when it is private and nothing else names it.
+// netKey is the external of its own an address or network peer had before
+// public peers were named outside and private ones became devices; a
+// private network peer nothing else names still has one.
 func netKey(network, peer string) string { return "external:" + network + "/" + peer }
 
 func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ipranges.Ranges, now time.Time) ([]Link, error) {
@@ -198,10 +199,11 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 		}
 	}
 
-	// Peers no node explains become devices (an `up` target has their
-	// address), or are named outside the network (see outside); a private
-	// one no range holds is an external of its own. A peer named outside
-	// releases the external of its own it may have had.
+	// Peers no node explains are named outside the network (see outside),
+	// or else are devices in it: a private address is something on the
+	// network, such as a scraped switch (an `up` target has its address) or
+	// a provider's resolver. A peer named outside releases the external of
+	// its own it may have had.
 	var ipPeers db.UnresolvedPeerIPsParams
 	others := map[string]nodeRow{}
 	var released []string
@@ -239,17 +241,27 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 			if topology.PeerForm(c.Peer) != topology.PeerIP || !unresolved[ep] {
 				continue
 			}
-			if t, ok := targets[c.Peer]; ok {
-				k := "device:" + ep
-				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + c.Network, name: c.Peer,
-					attrs: map[string]string{"job": t.Job, "instance": t.Instance}, endpoints: []string{ep}}
-			} else if r, ok := outside(ranges, c); ok {
+			t, target := targets[c.Peer]
+			if r, ok := outside(ranges, c); ok && !target {
 				merge(others, r)
 				released = append(released, netKey(c.Network, c.Peer))
 			} else {
-				k := netKey(c.Network, c.Peer)
-				others[k] = nodeRow{key: k, typ: "external", parent: "network:" + c.Network, name: c.Peer, endpoints: []string{ep}}
+				k := "device:" + ep
+				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + c.Network, name: c.Peer,
+					attrs: map[string]string{"job": t.Job, "instance": t.Instance}, endpoints: []string{ep}}
 			}
+		}
+	}
+	// Public peers are always named outside, so a public external of its
+	// own is left from before, such as a /24 that a domain now names or the
+	// Internet now lists: it goes at once rather than when it goes unseen.
+	own, err := q.OwnExternalKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list own externals: %w", err)
+	}
+	for _, k := range own {
+		if _, peer, ok := strings.Cut(strings.TrimPrefix(k, "external:"), "/"); ok && public(peer) {
+			released = append(released, k)
 		}
 	}
 	if err := upsertNodes(ctx, q, others, now); err != nil {

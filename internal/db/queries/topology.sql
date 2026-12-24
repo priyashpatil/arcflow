@@ -43,6 +43,12 @@ UPDATE edges SET archived_at = sqlc.arg(now)::timestamptz
 WHERE archived_at IS NULL
   AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone));
 
+-- name: OwnExternalKeys :many
+-- The keys of externals that stand for one address or network of their own.
+SELECT key FROM nodes
+WHERE type = 'external' AND archived_at IS NULL AND key NOT LIKE '%/public'
+  AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL;
+
 -- name: ReleaseExternals :exec
 -- Clears the addresses of per-address externals whose peers a provider
 -- external now stands for, so ArchiveClaimedExternals retires them.

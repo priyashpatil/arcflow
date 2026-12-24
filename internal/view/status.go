@@ -45,7 +45,8 @@ func Evaluate(g *Graph, s live.Snapshot) *Health {
 			up, scraped := s.Instances[n.Attrs["instance"]]
 			stale[n.ID] = !s.Hosts[n.Key] || (scraped && !up)
 		case "device":
-			stale[n.ID] = !s.Instances[n.Attrs["instance"]]
+			// One known only from the traffic to it has no scrape to go stale.
+			stale[n.ID] = n.Attrs["instance"] != "" && !s.Instances[n.Attrs["instance"]]
 		}
 	}
 	for _, n := range g.Nodes {

@@ -33,8 +33,8 @@ func outside(ranges *ipranges.Ranges, c topology.Conn) (nodeRow, bool) {
 			k += "/" + slug(rg.Service) + "/" + slug(rg.Region)
 			name = rg.Label()
 			attrs["provider"], attrs["service"], attrs["region"] = rg.Provider, rg.Service, rg.Region
-		case inRange && !rg.Likely && !knownOrg(c.PeerDomain):
-			org = providerOrg(rg.Provider) // the provider hosting someone's own domain
+		case inRange && !rg.Likely:
+			attrs["hosted_on"] = providerOrg(rg.Provider) // someone's own domain on a provider
 		}
 		attrs["org"] = org
 		return nodeRow{key: k, typ: "external", parent: parent, name: name, attrs: attrs}, true
@@ -103,8 +103,6 @@ func orgOf(domain string) string {
 	}
 	return domain
 }
-
-func knownOrg(domain string) bool { _, ok := orgs[domain]; return ok }
 
 // providerOrg names the organization behind a published range's provider.
 func providerOrg(provider string) string {

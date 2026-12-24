@@ -39,7 +39,8 @@ func testPool(t *testing.T) *pgxpool.Pool {
 }
 
 // A web host and a db host in network lab, a VPN peer in network ops, a
-// switch scraped by snmp_exporter, and an unknown private peer.
+// switch scraped by snmp_exporter, and an unknown private peer, which is a
+// device on the network too.
 func structure() topology.Structure {
 	return topology.Structure{
 		Hosts: []topology.Host{
@@ -77,6 +78,15 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	ctx := context.Background()
 	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour}, nil)
 	now := time.Now().UTC().Truncate(time.Second)
+	// Left from before: the unknown private peer as an external of its own,
+	// and a public /24 that the Internet now lists.
+	legacy := map[string]nodeRow{
+		"external:lab/10.0.0.99":      {key: "external:lab/10.0.0.99", typ: "external", name: "10.0.0.99", endpoints: []string{"lab/10.0.0.99"}},
+		"external:lab/159.69.66.0/24": {key: "external:lab/159.69.66.0/24", typ: "external", name: "159.69.66.0/24", endpoints: []string{"lab/159.69.66.0/24"}},
+	}
+	if err := upsertNodes(ctx, db.New(pool), legacy, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 
 	links, err := s.Apply(ctx, structure(), now)
 	if err != nil {
@@ -102,13 +112,19 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	want := []string{
 		"edge:external:lab/public|workload:lab/compose/shop/web|tcp/80",
 		"edge:workload:lab/compose/shop/web|device:lab/10.0.0.1|udp/161",
-		"edge:workload:lab/compose/shop/web|external:lab/10.0.0.99|tcp/9000",
+		"edge:workload:lab/compose/shop/web|device:lab/10.0.0.99|tcp/9000",
 		"edge:workload:lab/compose/shop/web|workload:lab/compose/shop/cache|tcp/6379",
 		"edge:workload:lab/compose/shop/web|workload:lab/compose/shop/db|tcp/5432",
 		"edge:workload:ops/systemd/vpn-1/backup.service|workload:lab/compose/shop/db|tcp/5432",
 	}
 	if got := edgeKeys(); !slices.Equal(got, want) {
 		t.Errorf("edges:\n got  %q\n want %q", got, want)
+	}
+
+	var left int
+	pool.QueryRow(ctx, `SELECT count(*) FROM nodes WHERE key LIKE 'external:lab/1%' AND archived_at IS NULL`).Scan(&left)
+	if left != 0 {
+		t.Errorf("%d externals of their own left on the map, want them archived at once", left)
 	}
 
 	var via []string
@@ -126,7 +142,7 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 	}
 
 	// The unknown peer starts exporting: its address gains an owner, so the
-	// external and its edge leave the map.
+	// device and its edge leave the map.
 	st := structure()
 	st.Hosts = append(st.Hosts, topology.Host{Network: "lab", Name: "minio-1", Addrs: []string{"10.0.0.99"}})
 	st.Workloads = append(st.Workloads, topology.Workload{Network: "lab", Host: "minio-1", Key: "compose/store/minio",
@@ -135,9 +151,9 @@ func TestApplyLinksEveryPeerForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := edgeKeys()
-	if slices.Contains(got, "edge:workload:lab/compose/shop/web|external:lab/10.0.0.99|tcp/9000") ||
+	if slices.Contains(got, "edge:workload:lab/compose/shop/web|device:lab/10.0.0.99|tcp/9000") ||
 		!slices.Contains(got, "edge:workload:lab/compose/shop/web|workload:lab/compose/store/minio|tcp/9000") {
-		t.Errorf("external not replaced by its new owner: %q", got)
+		t.Errorf("device not replaced by its new owner: %q", got)
 	}
 
 	// A steady poll writes nothing.
@@ -247,7 +263,7 @@ func TestProviderExternals(t *testing.T) {
 	want := []string{
 		"external:lab/domains/amazonaws.com/s3/ap-south-1 AWS S3 ap-south-1 AWS",
 		"external:lab/domains/backblazeb2.com backblazeb2.com Backblaze",
-		"external:lab/domains/example.com example.com Fastly",
+		"external:lab/domains/example.com example.com example.com",
 		"external:lab/public Internet Internet",
 		"external:lab/ranges/aws/s3/ap-south-1 AWS S3 ap-south-1 AWS",
 		"external:lab/ranges/fastly/-/- Fastly Fastly",
@@ -265,6 +281,11 @@ func TestProviderExternals(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT attributes->>'names' FROM nodes WHERE key = 'external:lab/domains/backblazeb2.com'`).Scan(&names)
 	if names != "s3.eu-central-003.backblazeb2.com" {
 		t.Errorf("domain names %q", names)
+	}
+	var host string
+	pool.QueryRow(ctx, `SELECT attributes->>'hosted_on' FROM nodes WHERE key = 'external:lab/domains/example.com'`).Scan(&host)
+	if host != "Fastly" {
+		t.Errorf("example.com hosted on %q, want Fastly", host)
 	}
 
 	links, err := s.Resolve(ctx, st.Conns)
