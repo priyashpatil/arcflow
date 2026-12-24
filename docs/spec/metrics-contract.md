@@ -83,10 +83,13 @@ per exporter, so carrying it everywhere adds no series.
   `private` when it is in a container's or pod's own. Only `host` listeners
   are reachable on the host's addresses.
 - **proto**: `tcp` or `udp`.
-- **direction**: `inbound` or `outbound`.
+- **direction**: `inbound` or `outbound`; `forwarded` for flows a host
+  routes from folded clients to another host, whose `workload` is the
+  client group, such as `clients/vpn-clients`, and whose `peer` and `port`
+  are the real destination.
 - **port**: always the listening side's port: the local port for a listener
   or an inbound connection, the peer's port for an outbound one.
-- **peer**: the other end, in one of four forms:
+- **peer**: the other end, in one of five forms:
   - a workload key, when the exporter can resolve it: any address on this
     host, loopback included, resolves to the local listener's workload;
     Kubernetes pod and Service IPs resolve through a read-only watch of pods
@@ -100,6 +103,8 @@ per exporter, so carrying it everywhere adds no series.
     `--peer.public-prefixes` is set, which wins over
     `--peer.public-addresses`. It is masked and written as IPv4 for an
     IPv4-mapped address.
+  - `clients/<name>`, for inbound clients that a `--peer.fold` rule groups;
+    their addresses are never published.
 - **peer_host**: the host a workload-key peer runs on, when the exporter
   knows it (Kubernetes `nodeName`, this host); empty otherwise.
 - **peer_domain**: with `--collector.dns`, the registrable domain (the
@@ -139,6 +144,8 @@ in `arcflow_exporter_filtered_total`.
 --network=<name>                             the network label
 --peer.public-addresses                      keep outbound public IPs
 --peer.public-prefixes                       keep them as their /24 or /48
+--peer.fold=<name>=<cidr|interface:NAME|port:PORT>,...
+                                             group inbound clients; repeatable
 --filter.address-include=<cidr>,...          local and peer addresses
 --filter.address-exclude=<cidr>,...
 --filter.interface-include=<regex>
@@ -155,6 +162,7 @@ in `arcflow_exporter_filtered_total`.
   embedded resolver (`127.0.0.11`) counts as port 53 whatever port it binds.
 - A connection is dropped when either end is filtered, so an excluded network
   shows up nowhere, not even as a peer.
+- Folded clients skip the address filters, since no address is published.
 - Filters apply before the series caps, so filtered data never counts
   against them.
 
@@ -177,8 +185,9 @@ scaling.
 
 - TCP sockets and byte counters: kernel socket tables and `tcp_info`, read in
   every network namespace.
-- UDP flows: conntrack. Byte counts need conntrack accounting
-  (`nf_conntrack_acct`); without it, UDP links show flows only.
+- UDP flows, and with `--peer.fold` the TCP flows a host forwards:
+  conntrack. Byte counts need conntrack accounting (`nf_conntrack_acct`);
+  without it, these links show flows only.
 - Address translation (Docker published ports, Kubernetes Service IPs):
   conntrack and the container runtime; `peer` is the real destination when
   known. A port mapping replaces the `docker-proxy` listener on that port.

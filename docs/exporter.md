@@ -10,7 +10,7 @@ works is in [architecture/exporter.md](architecture/exporter.md).
 - A Linux host, amd64 or arm64.
 - Four capabilities, which root has: `CAP_SYS_ADMIN` to enter network
   namespaces, `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH` to find which
-  process owns each socket, and `CAP_NET_ADMIN` for conntrack's UDP flows.
+  process owns each socket, and `CAP_NET_ADMIN` for conntrack's flows.
   Both setups below give it only these, not root, but together they are
   close to root: weigh them per host. Without `CAP_SYS_ADMIN` it reads only
   its own namespace, the host's when it runs as the unit or with
@@ -68,7 +68,7 @@ docker logs arcflow-exporter 2>&1 | grep -c 'Missing capabilities'
    ArcFlow's release workflow built it:
 
    ```sh
-   VERSION=v0.1.31
+   VERSION=v0.1.32
    case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
    URL=https://github.com/priyashpatil/arcflow/releases/download/$VERSION
    curl -fsSLO "$URL/arcflow-exporter-linux-$ARCH"
@@ -231,6 +231,7 @@ never hidden this way. Workload keys are listed in the
 | `--sample.interval`             | `5s`               | how often to read        |
 | `--peer.public-addresses`       | off                | keep public peer IPs     |
 | `--peer.public-prefixes`        | off                | keep them as /24 or /48  |
+| `--peer.fold`                   | none               | group inbound clients    |
 | `--filter.port-exclude`         | `53`               | ports or ranges to drop  |
 | `--filter.address-include`      | all                | CIDRs to publish         |
 | `--filter.address-exclude`      | none               | CIDRs to drop            |
@@ -244,13 +245,14 @@ never hidden this way. Workload keys are listed in the
 | `--collector.tcp`               | on                 | TCP sockets              |
 | `--collector.udp`               | on                 | UDP sockets              |
 | `--collector.unix`              | on                 | Unix sockets             |
-| `--collector.conntrack`         | on                 | UDP flows from conntrack |
+| `--collector.conntrack`         | on                 | UDP and forwarded flows  |
 | `--collector.dns`               | off                | peers' domains           |
 | `--collector.dns.socket`        | resolved's Monitor | where to read lookups    |
 
 Turn a collector off with `--no-collector.<name>`, such as
 `--no-collector.unix`; `--collector.dns` needs the setup in
-[exporter-dns.md](exporter-dns.md). Outbound public addresses show as one
+[exporter-dns.md](exporter-dns.md), `--peer.fold` the one in
+[exporter-clients.md](exporter-clients.md). Outbound public addresses show as one
 `Internet` node unless that or `--peer.public-addresses` or
 `--peer.public-prefixes` names them; the server names addresses it finds
 in providers' published ranges, such as "AWS S3 ap-south-1". Prefer `--peer.public-prefixes` where peers change

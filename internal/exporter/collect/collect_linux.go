@@ -136,7 +136,7 @@ func readNamespace(f *os.File, own bool, c Collectors, errs func(string, error))
 		}
 	}
 	if c.UDP && c.Conntrack {
-		flows, err := conntrack(nsh)
+		flows, err := conntrack(nsh, c.ForwardedTCP, ns.Addrs)
 		if err != nil {
 			errs(Conntrack, err)
 		}
@@ -209,9 +209,10 @@ func (unixDiagRequest) Serialize() []byte {
 	return b
 }
 
-// conntrack lists the namespace's UDP flows, on a handle of its own so a
+// conntrack lists the namespace's UDP flows, and with fwdTCP the TCP flows
+// neither from nor to one of its addresses, on a handle of its own so a
 // kernel without conntrack costs only this collector.
-func conntrack(nsh netns.NsHandle) ([]Flow, error) {
+func conntrack(nsh netns.NsHandle, fwdTCP bool, addrs []Addr) ([]Flow, error) {
 	h, err := netlink.NewHandleAt(nsh, unix.NETLINK_NETFILTER)
 	if err != nil {
 		return nil, fmt.Errorf("open conntrack: %w", err)
@@ -224,16 +225,27 @@ func conntrack(nsh netns.NsHandle) ([]Flow, error) {
 			return flows, fmt.Errorf("dump conntrack: %w", err)
 		}
 		for _, f := range resp {
-			if f.Forward.Protocol != unix.IPPROTO_UDP {
+			proto := UDP
+			if f.Forward.Protocol == unix.IPPROTO_TCP && fwdTCP {
+				proto = TCP
+			} else if f.Forward.Protocol != unix.IPPROTO_UDP {
 				continue
 			}
-			flows = append(flows, Flow{
+			fl := Flow{
+				Proto:      proto,
 				OrigSrc:    addrPort(f.Forward.SrcIP, f.Forward.SrcPort),
 				OrigDst:    addrPort(f.Forward.DstIP, f.Forward.DstPort),
 				ReplySrc:   addrPort(f.Reverse.SrcIP, f.Reverse.SrcPort),
 				BytesOrig:  f.Forward.Bytes,
 				BytesReply: f.Reverse.Bytes,
-			})
+			}
+			// The sockets report a TCP flow to or from this namespace.
+			if proto == TCP && slices.ContainsFunc(addrs, func(a Addr) bool {
+				return a.IP == fl.OrigSrc.Addr() || a.IP == fl.ReplySrc.Addr()
+			}) {
+				continue
+			}
+			flows = append(flows, fl)
 		}
 	}
 	return flows, nil

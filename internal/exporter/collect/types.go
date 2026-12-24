@@ -18,6 +18,10 @@ const (
 type Collectors struct {
 	TCP, UDP, Unix bool
 	Conntrack      bool // UDP flows; needs UDP
+	// ForwardedTCP adds the TCP flows that are neither from nor to an
+	// address of their namespace, such as those a router forwards; needs
+	// Conntrack.
+	ForwardedTCP bool
 	// OwnNamespaceOnly skips every network namespace but the exporter's
 	// own, which it reads without entering; entering others needs
 	// CAP_SYS_ADMIN.
@@ -54,6 +58,7 @@ type Namespace struct {
 // is the answer's, whose source is the real destination after DNAT. Byte
 // counts are zero without conntrack accounting.
 type Flow struct {
+	Proto                      string // TCP or UDP
 	OrigSrc, OrigDst, ReplySrc netip.AddrPort
 	BytesOrig, BytesReply      uint64
 }

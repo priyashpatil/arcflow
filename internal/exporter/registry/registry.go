@@ -32,9 +32,10 @@ type Options struct {
 	PublicPeers            bool // keep outbound public addresses
 	PublicPrefixes         bool // keep outbound public addresses as their /24 or /48
 	Filter                 filter.Set
-	MaxSeries, MaxPeers    int    // per host and per workload; zero is unlimited
-	EphemeralLow           uint16 // start of the ephemeral port range; zero is Linux's default
-	Names                  Namer  // names public peers by the domain they were dialed by; nil for none
+	MaxSeries, MaxPeers    int           // per host and per workload; zero is unlimited
+	EphemeralLow           uint16        // start of the ephemeral port range; zero is Linux's default
+	Names                  Namer         // names public peers by the domain they were dialed by; nil for none
+	Folds                  []filter.Fold // inbound clients published as a named group; the first match wins
 }
 
 // Namer returns the name a public address was last resolved from.
@@ -92,6 +93,7 @@ type unixListenerKey struct{ workload, path string }
 // sockKey is a TCP socket by cookie, or a conntrack flow by its tuple.
 type sockKey struct {
 	ns, cookie uint64
+	proto      string
 	src, dst   netip.AddrPort
 }
 
@@ -240,6 +242,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	badAddrs := map[netip.Addr]bool{} // on a filtered host interface
 	nsWorkloads := map[uint64]map[string]bool{}
 	var hostNS uint64
+	nsAddrs := map[uint64][]collect.Addr{}
 	ownsNS := func(ns uint64, local netip.AddrPort, w workload.Workload) {
 		if local.Addr() == dockerDNS {
 			return
@@ -261,6 +264,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		if ns.Host {
 			hostNS = ns.Inode
 		}
+		nsAddrs[ns.Inode] = ns.Addrs
 		for _, a := range ns.Addrs {
 			if !a.IP.IsLoopback() {
 				addrNS[a.IP] = ns.Inode
@@ -402,14 +406,33 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		}
 		return contract.PeerPublic, true
 	}
+	// fold names the client group a client at src reaching port folds
+	// into, when a fold rule matches it.
+	fold := func(ns uint64, src netip.Addr, port uint16) (string, bool) {
+		on := func(iface string, a netip.Addr) bool {
+			return slices.ContainsFunc(nsAddrs[ns], func(x collect.Addr) bool { return x.Interface == iface && x.Prefix.Contains(a) })
+		}
+		for _, fo := range r.opt.Folds {
+			if fo.Match(src.Unmap(), port, on) {
+				return contract.PeerClients + fo.Name, true
+			}
+		}
+		return "", false
+	}
 	// clientPeer names an inbound connection's client that no local socket
-	// matches: the workload owning its namespace, else its address.
-	clientPeer := func(ns uint64, src netip.Addr) (peer, peerHost string, ok bool) {
-		if target, local := nsOf(ns, src); local && nsOwner[target] != "" {
-			return nsOwner[target], r.opt.Host, true
+	// matches: the workload owning its namespace, else its client group,
+	// else its address. A client folded into a group publishes no address,
+	// so the address filters do not apply to it.
+	clientPeer := func(ns uint64, src netip.Addr, port uint16) (peer, peerHost string, folded, ok bool) {
+		target, local := nsOf(ns, src)
+		if local && nsOwner[target] != "" {
+			return nsOwner[target], r.opt.Host, false, true
+		}
+		if name, ok := fold(ns, src, port); ok && !local {
+			return name, "", true, true
 		}
 		peer, ok = peerAddr(ns, src, false)
-		return peer, "", ok
+		return peer, "", false, ok
 	}
 	// outboundPeer names the destination of an outbound connection and its
 	// listening port: a published port resolves to its container's port.
@@ -442,6 +465,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	// tcpKey classifies a TCP connection; false skips it this sample.
 	tcpKey := func(ns uint64, so collect.Socket, pid int, w workload.Workload) (connKey, bool) {
 		k, ok := connKey{workload: w.Key, proto: contract.ProtoTCP}, true
+		addrs := []netip.Addr{so.Local.Addr(), so.Remote.Addr()}
 		if _, in := listening(contract.ProtoTCP, ns, so.Local); in {
 			if proxies[pid] && mapped(contract.ProtoTCP, ns, so.Local) {
 				return k, false
@@ -453,7 +477,11 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				}
 				k.peer, k.peerHost = named[peer].Key, r.opt.Host
 			} else {
-				k.peer, k.peerHost, ok = clientPeer(ns, so.Remote.Addr())
+				var folded bool
+				k.peer, k.peerHost, folded, ok = clientPeer(ns, so.Remote.Addr(), k.port)
+				if folded {
+					addrs = addrs[:1]
+				}
 			}
 		} else {
 			k.direction = contract.DirectionOutbound
@@ -465,7 +493,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 				return k, false
 			}
 		}
-		if ok && !allowed(k, so.Local.Addr(), so.Remote.Addr()) {
+		if ok && !allowed(k, addrs...) {
 			filtered[collect.TCP]++
 			return k, false
 		}
@@ -485,7 +513,9 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		if open {
 			conns[k]++
 		}
-		keepOldest(workloads, named[pid])
+		if w, ok := named[pid]; ok {
+			keepOldest(workloads, w)
+		}
 	}
 
 	r.mu.Lock()
@@ -539,7 +569,11 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 		}
 
 		for _, fl := range ns.Flows {
-			sk := sockKey{ns: ns.Inode, src: fl.OrigSrc, dst: fl.OrigDst}
+			proto := contract.ProtoUDP
+			if fl.Proto == collect.TCP {
+				proto = contract.ProtoTCP
+			}
+			sk := sockKey{ns: ns.Inode, proto: proto, src: fl.OrigSrc, dst: fl.OrigDst}
 			st := r.socks[sk]
 			if st == nil {
 				st = &sockState{}
@@ -548,25 +582,52 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 			dOrig, dReply := sub(fl.BytesOrig, st.bytes[0]), sub(fl.BytesReply, st.bytes[1])
 			st.bytes, st.missed = [2]uint64{fl.BytesOrig, fl.BytesReply}, 0
 			if excluded[ns.Inode] {
-				filtered[collect.UDP]++
+				filtered[proto]++
+				continue
+			}
+
+			// A flow neither from nor to this namespace is one it forwards,
+			// such as a router's or a VPN gateway's. It is published only
+			// from a folded client to an address that is not public, so
+			// traffic routed out to the internet stays hidden.
+			_, fromHere := nsOf(ns.Inode, fl.OrigSrc.Addr())
+			_, toHere := nsOf(ns.Inode, fl.ReplySrc.Addr())
+			if !fromHere && !toHere {
+				name, folded := fold(ns.Inode, fl.OrigSrc.Addr(), fl.ReplySrc.Port())
+				dst, known := peerAddr(ns.Inode, fl.ReplySrc.Addr(), false)
+				k := connKey{workload: name, proto: proto, direction: contract.DirectionForwarded, peer: dst, port: fl.ReplySrc.Port()}
+				switch {
+				case !folded, !known, dst == contract.PeerPublic:
+				case !addrOK(fl.ReplySrc.Addr()) || f.Ports.Excludes(k.port):
+					filtered[proto]++
+				default:
+					add(k, 0, dOrig, dReply, true)
+				}
+				continue
+			}
+			if proto != contract.ProtoUDP {
 				continue
 			}
 
 			if l, ok := udpAt(ns.Inode, fl.ReplySrc); ok && !(proxies[l.pid] && mapped(contract.ProtoUDP, ns.Inode, fl.ReplySrc)) {
 				k := connKey{workload: l.workload, proto: contract.ProtoUDP, direction: contract.DirectionInbound, port: servicePort(fl.ReplySrc)}
 				client, local := nsOf(ns.Inode, fl.OrigSrc.Addr())
-				c, found, known := sock{}, false, true
+				c, found, known, folded := sock{}, false, true, false
 				if local {
 					c, found = udpAt(client, fl.OrigSrc)
 				}
 				if found {
 					k.peer, k.peerHost = c.workload, r.opt.Host
 				} else {
-					k.peer, k.peerHost, known = clientPeer(ns.Inode, fl.OrigSrc.Addr())
+					k.peer, k.peerHost, folded, known = clientPeer(ns.Inode, fl.OrigSrc.Addr(), k.port)
+				}
+				addrs := []netip.Addr{fl.ReplySrc.Addr(), fl.OrigSrc.Addr()}
+				if folded {
+					addrs = addrs[:1]
 				}
 				switch {
 				case found && proxies[c.pid], !known:
-				case !allowed(k, fl.OrigSrc.Addr(), fl.ReplySrc.Addr()):
+				case !allowed(k, addrs...):
 					filtered[collect.UDP]++
 				default:
 					inboundUDP[l] = true

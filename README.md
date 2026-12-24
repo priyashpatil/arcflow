@@ -68,8 +68,9 @@ VictoriaMetrics server.
 ## Docs
 
 - [Deploy](docs/deploy.md), [operate](docs/operate.md), and
-  [exporter](docs/exporter.md) guides, and
-  [naming outside services](docs/exporter-dns.md).
+  [exporter](docs/exporter.md) guides,
+  [naming outside services](docs/exporter-dns.md), and
+  [grouping clients](docs/exporter-clients.md).
 - [Architecture](docs/architecture/README.md): the parts and how they connect.
 - [API](docs/spec/api.md) and [metric contract](docs/spec/metrics-contract.md).
 - [Lab](docs/architecture/lab.md): the simulator and local stack.

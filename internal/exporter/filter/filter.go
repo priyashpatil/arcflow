@@ -119,7 +119,72 @@ func ParsePorts(s string) (Ports, error) {
 	return p, nil
 }
 
-// Excludes reports whether port is filtered.
+// Fold publishes the inbound clients it matches as one named peer instead
+// of by address. A client matches when its address is in Sources or on the
+// subnet of an interface in Interfaces, and, when Ports is set, it reaches
+// one of those local ports.
+type Fold struct {
+	Name       string
+	Sources    []netip.Prefix
+	Interfaces []string
+	Ports      Ports
+}
+
+var foldName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+// ParseFold parses "vpn-clients=100.64.0.0/10,interface:wt0,port:443".
+func ParseFold(s string) (Fold, error) {
+	name, rest, ok := strings.Cut(s, "=")
+	if !ok || !foldName.MatchString(name) {
+		return Fold{}, fmt.Errorf("invalid fold %q: want <name>=<cidr|interface:NAME|port:PORT>,... with a lowercase name", s)
+	}
+	f := Fold{Name: name}
+	for part := range strings.SplitSeq(rest, ",") {
+		part = strings.TrimSpace(part)
+		switch {
+		case part == "":
+		case strings.HasPrefix(part, "interface:"):
+			f.Interfaces = append(f.Interfaces, strings.TrimPrefix(part, "interface:"))
+		case strings.HasPrefix(part, "port:"):
+			p, err := ParsePorts(strings.TrimPrefix(part, "port:"))
+			if err != nil {
+				return Fold{}, fmt.Errorf("fold %q: %w", name, err)
+			}
+			f.Ports = append(f.Ports, p...)
+		default:
+			ps, err := ParsePrefixes(part)
+			if err != nil {
+				return Fold{}, fmt.Errorf("fold %q: %w", name, err)
+			}
+			f.Sources = append(f.Sources, ps...)
+		}
+	}
+	if len(f.Sources) == 0 && len(f.Interfaces) == 0 {
+		return Fold{}, fmt.Errorf("fold %q: give a CIDR or interface:NAME", name)
+	}
+	return f, nil
+}
+
+// Match reports whether a client at src reaching local port matches; on
+// says whether src is on one of an interface's subnets.
+func (f Fold) Match(src netip.Addr, port uint16, on func(iface string, a netip.Addr) bool) bool {
+	if len(f.Ports) > 0 && !f.Ports.Excludes(port) {
+		return false
+	}
+	for _, p := range f.Sources {
+		if p.Contains(src) {
+			return true
+		}
+	}
+	for _, i := range f.Interfaces {
+		if on(i, src) {
+			return true
+		}
+	}
+	return false
+}
+
+// Excludes reports whether port is in the set.
 func (p Ports) Excludes(port uint16) bool {
 	for _, r := range p {
 		if port >= r[0] && port <= r[1] {

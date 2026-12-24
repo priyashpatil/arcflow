@@ -67,7 +67,8 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
   container ID, pod name, or PID.
 - Aggregates by workload and peer `ip:port`, never by connection or ephemeral
   port; public addresses collapse to `public` unless the operator keeps
-  outbound ones with a flag.
+  outbound ones with a flag, and `--peer.fold` groups inbound clients into
+  a named peer.
 - The host decides what it publishes: filters are flags on the exporter, a
   filtered item never appears in any metric or log, and an exclude always
   wins over an include. The server cannot widen them.

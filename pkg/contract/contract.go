@@ -74,6 +74,9 @@ const (
 
 	DirectionInbound  = "inbound"
 	DirectionOutbound = "outbound"
+	// DirectionForwarded is a flow the host routes between two others: its
+	// workload is the client group that sent it, its peer the destination.
+	DirectionForwarded = "forwarded"
 
 	FlowSent     = "sent"
 	FlowReceived = "received"
@@ -84,6 +87,9 @@ const (
 	// PeerPublic stands for every address outside private ranges, unless
 	// the exporter keeps outbound ones as addresses or /24 and /48 networks.
 	PeerPublic = "public"
+	// PeerClients prefixes a client group, inbound clients an exporter's
+	// fold rule publishes under one name, such as clients/vpn-clients.
+	PeerClients = "clients/"
 
 	KindCompose   = "compose"
 	KindK8s       = "k8s"
