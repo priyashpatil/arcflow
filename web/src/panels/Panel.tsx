@@ -420,7 +420,7 @@ function LinkGroups(p: {
 }) {
   const onMap = (id: string) => p.nodes.find((n) => n.node_id === id && n.type !== 'stub');
   const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
-  const label = (r: EdgeLink['to']) => (r.host ? `${shortName(r.name)} on ${r.host}` : shortName(r.name));
+  const label = (r: EdgeLink['to']) => refName(r, shortName(r.name));
   const groups = (['out', 'in', 'fwd'] as const).map((dir) => {
     const peers = new Map<string, { key: string; id: string; name: string; links: EdgeLink[]; rate: number; conns: number; unix: boolean }>();
     for (const l of p.links) {
@@ -451,6 +451,7 @@ function LinkGroups(p: {
               <ul className="peers">
                 {g.peers.map((peer) => {
                   const n = onMap(peer.id);
+                  const cs = ports(peer.links);
                   const Icon = { out: ArrowUpRight, in: ArrowDownLeft, fwd: ArrowRight }[g.dir];
                   return (
                     <li key={peer.key} className="peer">
@@ -466,15 +467,15 @@ function LinkGroups(p: {
                         <small>{linkAmount({ proto: peer.unix ? 'unix' : 'tcp', rate_bps: peer.rate, connections: peer.conns })}</small>
                       </div>
                       <div className="chips">
-                        {peer.links.map((l) => {
-                          const e = carrier(l.id);
-                          const text = `${l.proto}${l.port != null ? `/${l.port}` : ''}${peer.links.length > 1 ? ` · ${linkAmount(l)}` : ''}`;
+                        {cs.map((c) => {
+                          const e = c.links.map((l) => carrier(l.id)).find(Boolean);
+                          const text = `${c.port}${cs.length > 1 ? ` · ${linkAmount(c)}` : ''}`;
                           return e ? (
-                            <button key={l.id} className="link-chip" title="Show this link" onClick={() => p.onSelect({ kind: 'edge', id: e.id })}>
+                            <button key={c.port} className="link-chip" title="Show this link" onClick={() => p.onSelect({ kind: 'edge', id: e.id })}>
                               {text}
                             </button>
                           ) : (
-                            <span key={l.id} className="link-chip">
+                            <span key={c.port} className="link-chip">
                               {text}
                             </span>
                           );
@@ -594,6 +595,23 @@ function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
 const connCount = (n: number, rate: number) => (n === 0 && rate > 0 ? 'short-lived connections' : n);
 const linkAmount = (l: { proto: string; rate_bps: number; connections: number }) =>
   l.proto === 'unix' ? plural(l.connections, 'connection') : fmtRate(l.rate_bps);
+// ports sums a peer's links by protocol and port, busiest first: links from
+// several of a host's workloads to one port make one chip.
+const ports = (links: EdgeLink[]) => {
+  const out = new Map<string, { port: string; proto: string; links: EdgeLink[]; rate_bps: number; connections: number }>();
+  for (const l of links) {
+    const port = `${l.proto}${l.port != null ? `/${l.port}` : ''}`;
+    const c = out.get(port) ?? { port, proto: l.proto, links: [], rate_bps: 0, connections: 0 };
+    c.links.push(l);
+    c.rate_bps += l.rate_bps;
+    c.connections += l.connections;
+    out.set(port, c);
+  }
+  for (const c of out.values()) c.links.sort((a, b) => b.rate_bps - a.rate_bps || b.connections - a.connections);
+  return [...out.values()];
+};
+// refName is a node's name with its host, when it is a workload on one.
+const refName = (r: { name: string; host?: string }, name = r.name) => (r.host ? `${name} on ${r.host}` : name);
 
 // EdgePanel shows a map link, which may combine several stored edges: the
 // totals and chart cover all of them; Discovered and Presentation the one
@@ -700,8 +718,8 @@ function EdgePanel({ edge, nodes, canEdit, live, replay }: Props & { edge: Edge 
           <Section title={ids.length > 1 ? 'Discovered, this link' : 'Discovered'}>
             <Rows
               rows={[
-                ['From', d.from.name],
-                ['To', d.to.name],
+                [edge.forwarded ? 'Forwarded for' : 'From', refName(d.from)],
+                ['To', refName(d.to)],
                 ['Protocol', `${d.proto}${d.port != null ? `/${d.port}` : ''}`],
                 d.proto === 'unix'
                   ? ['Connections', d.connections]

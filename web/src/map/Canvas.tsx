@@ -130,7 +130,9 @@ const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: Arro
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
 const minimap = { width: 160, height: 110 };
 // The scale a selection is shown at, at least: a 240 px card is 180 px wide.
+// A link is shown whole down to linkScale, so both its ends show.
 const readable = 0.75;
+const linkScale = 0.5;
 
 // The map is read-only: keyboard hints say how to select, not delete.
 const ariaLabels = {
@@ -1394,14 +1396,15 @@ function Canvas(props: {
     }
     return { x: v.x + dx, y: v.y + dy, zoom: v.zoom };
   };
-  // covers are the zoom controls' and the minimap's boxes, in canvas pixels.
-  const covers = () => {
-    const r = wrap.current!.getBoundingClientRect();
-    return [...wrap.current!.querySelectorAll('.react-flow__controls, .react-flow__minimap')].map((e) => {
-      const c = e.getBoundingClientRect();
-      return { x0: c.left - r.left, y0: c.top - r.top, x1: c.right - r.left, y1: c.bottom - r.top };
+  // covers are the zoom controls' and the minimap's boxes, in canvas pixels,
+  // by their layout offsets: a card focused past the canvas's edge scrolls
+  // the map for a moment, which moves their boxes on screen.
+  const covers = () =>
+    [...wrap.current!.querySelectorAll<HTMLElement>('.react-flow__controls, .react-flow__minimap')].map((e) => {
+      let [x, y] = [0, 0];
+      for (let p: Element | null = e; p instanceof HTMLElement && p !== wrap.current; p = p.offsetParent) [x, y] = [x + p.offsetLeft, y + p.offsetTop];
+      return { x0: x, y0: y, x1: x + e.offsetWidth, y1: y + e.offsetHeight };
     });
-  };
 
   // focus centres a selection in the free canvas at a readable scale: it
   // keeps the zoom when that is readable and shows the whole box, else
@@ -1413,32 +1416,56 @@ function Canvas(props: {
     const m = 32;
     const f = free();
     const fits = Math.min((f.x1 - f.x0 - 2 * m) / (b.width || 1), (f.y1 - f.y0 - 2 * m) / (b.height || 1));
-    const now = view().zoom;
-    let z = now < readable ? Math.min(1, Math.max(readable, fits)) : Math.max(readable, Math.min(now, fits));
-    z = Math.max(z, minZoom);
+    const z = scaleFor(fits, readable);
     if (fits < z && orElse) b = orElse;
     const at = { x: (f.x0 + f.x1) / 2 - (b.x + b.width / 2) * z, y: (f.y0 + f.y1) / 2 - (b.y + b.height / 2) * z, zoom: z };
-    moveTo(at, 450);
+    moveTo(reach(at, b), 450);
+  };
+  // scaleFor keeps the zoom when it is at least floor and the box fits,
+  // else zooms to fit it, between floor and 1:1.
+  const scaleFor = (fits: number, floor: number) => {
+    const now = view().zoom;
+    const z = now < floor ? Math.min(1, Math.max(floor, fits)) : Math.max(floor, Math.min(now, fits));
+    return Math.max(z, minZoom);
+  };
+  // focusLink centres a link with its ends and label in the canvas clear of
+  // the panel, the minimap and the controls, at linkScale or larger; else
+  // its label with its more telling end, else its label, at a readable scale.
+  const focusLink = (l: NonNullable<ReturnType<typeof linkBoxes>>) => {
+    if (!wrap.current) return;
+    const label = l.label ?? l.mid;
+    const both = l.end && around([label, l.end].flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]));
+    const tries: [Box, number][] = [[l.whole, linkScale], ...(both ? [[both, readable] as [Box, number]] : []), [label, readable]];
+    for (const [i, [b, floor]] of tries.entries()) {
+      const [w, h] = [b.width || 1, b.height || 1];
+      const a = area(w, h);
+      const fits = Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
+      if (fits < floor && i < tries.length - 1) continue;
+      const z = scaleFor(fits, floor);
+      return moveTo({ x: (a.x0 + a.x1) / 2 - (b.x + w / 2) * z, y: (a.y0 + a.y1) / 2 - (b.y + h / 2) * z, zoom: z }, 450);
+    }
   };
   // linkBoxes are the boxes a link shows by: its route with its label, just
   // the label, and the middle of the route by length, which a long link's
-  // label can sit far from; with ends, the cards at its two ends too, and
+  // label can sit far from; with ends, the cards at its two ends too, an
+  // open frame by its head, and
   // end, the card a link too long to show whole is shown by: the end
   // outside the view's networks, else the target.
   const linkBoxes = (g: Gen, id: string, ends = false) => {
     const route = g.routes.get(id);
     if (!route) return undefined;
-    const label = route.label && { x: route.label.x - 80, y: route.label.y - 16, width: 160, height: 32 };
+    const label = route.label && { x: route.label.x - 120, y: route.label.y - 16, width: 240, height: 32 };
     const m = halfway(route.points);
-    const mid = { x: m.x - 80, y: m.y - 16, width: 160, height: 32 };
+    const mid = { x: m.x - 120, y: m.y - 16, width: 240, height: 32 };
     const e = ends ? edges.find((x) => x.id === id) : undefined;
-    const cards = e ? [absolute(g, e.source), absolute(g, e.target)].filter((b): b is Box => !!b) : [];
+    const cards = e ? [e.source, e.target].map((id) => nodeBoxes(g, id)).flatMap((n) => (n ? [n.head ?? n.whole] : [])) : [];
     const pts = [
       ...route.points,
       ...[...(label ? [label] : []), ...cards].flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]),
     ];
     const away = (id: string) => ['external', 'stub'].includes(nodes.find((n) => n.id === id)?.type ?? '');
-    const end = e && absolute(g, away(e.source) && !away(e.target) ? e.source : e.target);
+    const n = e && nodeBoxes(g, away(e.source) && !away(e.target) ? e.source : e.target);
+    const end = n && (n.head ?? n.whole);
     return { whole: around(pts), label, mid, end };
   };
   // nodeBoxes are a card's box and, for a frame, its head.
@@ -1447,13 +1474,13 @@ function Canvas(props: {
     return b && { whole: b, head: g.frames.has(id) ? { ...b, height: 56 } : undefined };
   };
 
-  // focusOn centres a card, or a link with the cards at its ends, else the
-  // card at its more telling end, and reports whether this layout has it.
+  // focusOn centres a card or a link (see focusLink), and reports whether
+  // this layout has it.
   const focusOn = (g: Gen, id: string) => {
     const n = nodeBoxes(g, id);
     if (n) return focus(n.whole, n.head), true;
     const l = linkBoxes(g, id, true);
-    if (l) return focus(l.whole, l.end ?? l.mid), true;
+    if (l) return focusLink(l), true;
     return false;
   };
   // Every new selection of a card or link is centred, however it was made:
@@ -1495,10 +1522,12 @@ function Canvas(props: {
 
   // Keyboard focus that comes into the map from outside it starts at its
   // entry card, wherever the browser would have started. Focus the code
-  // moves is left alone. A card, or a link with its label, that gets
-  // keyboard focus off screen is brought in by the least pan that shows it,
-  // or just the label when the whole link can't show; React Flow's own pan
-  // misplaces cards inside frames.
+  // moves is left alone. A card, or a link with its label, that gets focus
+  // other than from a press on the map, off screen or under the controls or
+  // the minimap, is brought in by the least pan that shows it, or just the
+  // label when the whole link can't show; React Flow's own pan misplaces
+  // cards inside frames.
+  const pressed = useRef(0);
   const onFocusIn = (ev: FocusEvent<HTMLDivElement>) => {
     const el = ev.target as HTMLElement;
     const keyboard = el.matches(':focus-visible');
@@ -1511,7 +1540,7 @@ function Canvas(props: {
       lastCard = id;
       setRove(id);
     }
-    if (gen && id && keyboard && !still) {
+    if (gen && id && !still && (keyboard || performance.now() - pressed.current > 300)) {
       const link = el.classList.contains('react-flow__edge') ? linkBoxes(gen, id) : undefined;
       if (link) showBox(link.whole, link.label);
       else if (el.classList.contains('react-flow__node')) showBox(absolute(gen, id)!);
@@ -1572,6 +1601,7 @@ function Canvas(props: {
       className={`canvas ${settling ? 'settling' : ''}`}
       onKeyDown={onKeyDown}
       onFocus={onFocusIn}
+      onPointerDownCapture={() => (pressed.current = performance.now())}
       onBlur={() => setFocusEdge(null)}
     >
       <ReactFlow
