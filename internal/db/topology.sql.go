@@ -260,16 +260,22 @@ func (q *Queries) EdgesAt(ctx context.Context, arg EdgesAtParams) ([]EdgesAtRow,
 }
 
 const liveExternals = `-- name: LiveExternals :many
-SELECT key, cardinality(endpoints) > 0 AS owned FROM nodes
+SELECT key, cardinality(endpoints) > 0 AS owned,
+       COALESCE(attributes->>'org', '')::text AS org,
+       COALESCE(attributes->>'proxied_by', '')::text AS proxied_by
+FROM nodes
 WHERE type = 'external' AND archived_at IS NULL
 `
 
 type LiveExternalsRow struct {
-	Key   string
-	Owned bool
+	Key       string
+	Owned     bool
+	Org       string
+	ProxiedBy string
 }
 
-// Every external on the map, and whether it still owns an address.
+// Every external on the map, whether it still owns an address, and the
+// attributes that tell how it was named.
 func (q *Queries) LiveExternals(ctx context.Context) ([]LiveExternalsRow, error) {
 	rows, err := q.db.Query(ctx, liveExternals)
 	if err != nil {
@@ -279,7 +285,12 @@ func (q *Queries) LiveExternals(ctx context.Context) ([]LiveExternalsRow, error)
 	items := []LiveExternalsRow{}
 	for rows.Next() {
 		var i LiveExternalsRow
-		if err := rows.Scan(&i.Key, &i.Owned); err != nil {
+		if err := rows.Scan(
+			&i.Key,
+			&i.Owned,
+			&i.Org,
+			&i.ProxiedBy,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

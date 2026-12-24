@@ -255,8 +255,10 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 	// Externals the rules above no longer make are left from before and go
 	// at once rather than when they go unseen: a public address or network
 	// of its own, which outside now names; a private address of its own,
-	// which becomes its device; and a domain keyed by its range, which now
-	// joins the range or is keyed by the domain alone.
+	// which becomes its device; a domain keyed by its range, which now
+	// joins the range or is keyed by the domain alone; and a domain grouped
+	// with the provider it was found on, which is now its own organization
+	// or behind a proxy.
 	exts, err := q.LiveExternals(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list externals: %w", err)
@@ -275,6 +277,8 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 				others[k] = nodeRow{key: k, typ: "device", parent: "network:" + nw, name: local, endpoints: []string{nw + "/" + local}}
 			}
 		case ranged && strings.Contains(domain, "/"):
+			gone = append(gone, e.Key)
+		case ranged && e.Org != "" && e.Org != orgOf(domain) && e.ProxiedBy == "":
 			gone = append(gone, e.Key)
 		}
 	}

@@ -241,9 +241,12 @@ func TestProviderExternals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Left from before: a domain keyed by the range it was on.
+	// Left from before: a domain keyed by the range it was on, and one
+	// grouped with the provider it was found on, not dialed since.
 	legacy := map[string]nodeRow{"external:lab/domains/amazonaws.com/s3/ap-south-1": {key: "external:lab/domains/amazonaws.com/s3/ap-south-1",
-		typ: "external", name: "AWS S3 ap-south-1", attrs: map[string]string{"domain": "amazonaws.com", "provider": "AWS"}}}
+		typ: "external", name: "AWS S3 ap-south-1", attrs: map[string]string{"domain": "amazonaws.com", "provider": "AWS"}},
+		"external:lab/domains/example.org": {key: "external:lab/domains/example.org", typ: "external", name: "example.org",
+			attrs: map[string]string{"domain": "example.org", "org": "Cloudflare"}}}
 	if err := upsertNodes(ctx, db.New(pool), legacy, now); err != nil {
 		t.Fatal(err)
 	}
@@ -311,10 +314,12 @@ func TestProviderExternals(t *testing.T) {
 			t.Errorf("%s lacks %s", key, want)
 		}
 	}
-	var old bool
-	pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = 'external:lab/domains/amazonaws.com/s3/ap-south-1'`).Scan(&old)
-	if !old {
-		t.Error("domain keyed by its range left on the map, want it archived at once")
+	for _, key := range []string{"external:lab/domains/amazonaws.com/s3/ap-south-1", "external:lab/domains/example.org"} {
+		var old bool
+		pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = $1`, key).Scan(&old)
+		if !old {
+			t.Errorf("%s left on the map, want it archived at once", key)
+		}
 	}
 
 	links, err := s.Resolve(ctx, st.Conns)

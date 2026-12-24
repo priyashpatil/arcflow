@@ -44,8 +44,12 @@ WHERE archived_at IS NULL
   AND (from_node_id IN (SELECT id FROM gone) OR to_node_id IN (SELECT id FROM gone));
 
 -- name: LiveExternals :many
--- Every external on the map, and whether it still owns an address.
-SELECT key, cardinality(endpoints) > 0 AS owned FROM nodes
+-- Every external on the map, whether it still owns an address, and the
+-- attributes that tell how it was named.
+SELECT key, cardinality(endpoints) > 0 AS owned,
+       COALESCE(attributes->>'org', '')::text AS org,
+       COALESCE(attributes->>'proxied_by', '')::text AS proxied_by
+FROM nodes
 WHERE type = 'external' AND archived_at IS NULL;
 
 -- name: ArchiveNodes :exec
