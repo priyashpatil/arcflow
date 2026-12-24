@@ -418,6 +418,17 @@ func Path(g *Graph, lens string, id uuid.UUID) []uuid.UUID {
 	return out
 }
 
+// Status is stored node id's status as the map shows it in the lens: a
+// network's, group's, or host's is the worst of its own and its members'.
+func Status(g *Graph, h *Health, lens string, id uuid.UUID) string {
+	n := g.Nodes[id]
+	if n == nil {
+		return StatusHealthy
+	}
+	b := &builder{g: g, h: h, req: Request{Lens: cmp.Or(lens, LensService)}, memo: map[uuid.UUID]string{}}
+	return b.agg(n)
+}
+
 func (b *builder) ancestors(n *GNode, host uuid.UUID) []*GNode {
 	var chain []*GNode
 	if b.req.Lens == LensHost && n.Type == "workload" {

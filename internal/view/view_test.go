@@ -117,6 +117,12 @@ func TestBuildServiceLens(t *testing.T) {
 	if web.Status != StatusDegraded || db1.Status != StatusStale || shop.Status != StatusDegraded {
 		t.Errorf("statuses web=%s db-1=%s shop=%s", web.Status, db1.Status, shop.Status)
 	}
+	// A node's panel shows the status its card does.
+	for _, n := range []Node{web, db1, shop, find(t, top, "network:lab")} {
+		if got := Status(g, h, LensService, n.NodeID); got != n.Status {
+			t.Errorf("%s: Status %s, card %s", n.Key, got, n.Status)
+		}
+	}
 	if web.IconURL == nil || *web.IconURL != "https://cdn/svg/nginx.svg" {
 		t.Errorf("icon %v", web.IconURL)
 	}

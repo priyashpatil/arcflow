@@ -267,8 +267,8 @@ func (s *Server) registerNodes() {
 			var lv live.Snapshot
 			if st.Health != nil {
 				lv = st.Health.Live
-				if own, ok := st.Health.Own[id]; ok {
-					d.Status = own
+				if st.Graph != nil {
+					d.Status = view.Status(st.Graph, st.Health, in.Lens, id)
 				}
 				d.Alerts = append(d.Alerts, st.Health.Alerts[id]...)
 			}
