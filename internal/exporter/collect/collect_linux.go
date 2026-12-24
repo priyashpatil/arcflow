@@ -304,7 +304,8 @@ func pidDirs(procRoot string) ([]int, error) {
 
 // socketInodes records the socket inodes pid holds open. Pids arrive in
 // ascending order, so a socket shared after fork goes to its lowest PID,
-// usually the parent.
+// usually the parent; but not to PID 1 when another process holds it too,
+// as the service a systemd socket unit starts does.
 func socketInodes(procRoot string, pid int, owners map[uint32]int) {
 	dir := filepath.Join(procRoot, strconv.Itoa(pid), "fd")
 	fds, err := os.ReadDir(dir)
@@ -320,7 +321,7 @@ func socketInodes(procRoot string, pid int, owners map[uint32]int) {
 		if err != nil {
 			continue
 		}
-		if _, ok := owners[uint32(ino)]; !ok {
+		if o, ok := owners[uint32(ino)]; !ok || o == 1 {
 			owners[uint32(ino)] = pid
 		}
 	}
