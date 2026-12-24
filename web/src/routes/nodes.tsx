@@ -15,7 +15,7 @@ const columns = col.columns([
     cell: (c) => (
       <span className="name-cell">
         <TypeIcon type={c.row.original.type} size={16} />
-        <Link to="/" search={(s) => ({ ...s, parent: c.row.original.parent_id ?? undefined, expand: undefined })}>
+        <Link to="/" search={(s) => ({ ...s, parent: c.row.original.parent_id ?? undefined, expand: undefined, orgs: undefined })}>
           {c.getValue()}
         </Link>
       </span>

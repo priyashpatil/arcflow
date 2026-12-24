@@ -287,7 +287,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
       {node.child_count > 0 && node.type !== 'stub' && (
         <Link
           to="/"
-          search={(s) => ({ ...s, parent: node.node_id, expand: undefined, select: undefined })}
+          search={(s) => ({ ...s, parent: node.node_id, expand: undefined, orgs: undefined, select: undefined })}
           className="btn primary wide"
         >
           Open {node.name} ({inside(node, lens)}) <ChevronRight size={15} />

@@ -220,7 +220,20 @@ export function outsideRegion(nodes: Node[], edges: Edge[]): Node[] {
     .filter((n) => n.parent_id?.startsWith(outsideId))
     .sort((a, b) => (traffic.get(b.id) ?? 0) - (traffic.get(a.id) ?? 0) || a.key.localeCompare(b.key));
   const rank = new Map(ranked.map((n, i) => [n.id, `${outsideId}/${String(i).padStart(4, '0')}`]));
-  return [frame(outsideId, 'Outside', null, ext.length), ...out.map((n) => (rank.has(n.id) ? { ...n, key: rank.get(n.id)! } : n))];
+  // An organization closed into one card counts its services.
+  const services = ext.reduce((sum, n) => sum + (synthetic(n.id) ? n.child_count : 1), 0);
+  // A service named as its organization is, such as a provider's published
+  // range, is named by what it was looked up as, else as its addresses, so
+  // it reads apart from the frame's head.
+  const named = (n: Node) => {
+    if (n.name !== org(n) || n.parent_id === outsideId) return n;
+    const names = (n.attributes?.names ?? '').split(', ').filter(Boolean);
+    return { ...n, name: names.length ? names[0] + (names.length > 1 ? ` +${names.length - 1}` : '') : `${n.name} addresses` };
+  };
+  return [
+    frame(outsideId, 'Outside', null, services),
+    ...out.map((n) => named(rank.has(n.id) ? { ...n, key: rank.get(n.id)! } : n)),
+  ];
 }
 
 // placeStubs puts each stub in the innermost frame holding everything it
@@ -314,6 +327,7 @@ export async function layout(
     'elk.edgeLabels.placement': 'CENTER',
   };
   const sorted = [...nodes].sort((a, b) => a.key.localeCompare(b.key));
+  const rank = new Map(sorted.map((n, i) => [n.id, i]));
   const elkNodes = new Map<string, ElkNode>();
   for (const n of sorted) {
     elkNodes.set(n.id, {
@@ -350,6 +364,10 @@ export async function layout(
   };
   // Sorted, so a patched view lays out like a fresh snapshot.
   const pieces = new Map<string, string[]>();
+  // The node or link each border port is for, so ports go in their nodes'
+  // key order: ELK places a frame's cards in the order of the ports their
+  // links come by.
+  const portEnd = new Map<string, string>();
   for (const e of [...edges].sort((a, b) => a.id.localeCompare(b.id))) {
     const up = chain(e.source);
     const down = chain(e.target);
@@ -364,6 +382,7 @@ export async function layout(
     // its links go outside: another box opening or closing leaves it as is.
     const port = (frame: string, out: boolean, end: string) => {
       const id = `${end}${out ? '>' : '<'}${frame}`;
+      portEnd.set(id, end);
       const f = elkNodes.get(frame)!;
       if (!f.ports!.some((p) => p.id === id))
         f.ports!.push({ id, width: 1, height: 1, layoutOptions: { 'elk.port.side': sides[direction][out ? 1 : 0] } });
@@ -439,7 +458,8 @@ export async function layout(
     // In id order, so the same contents make the same input whichever
     // links came first.
     const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
-    g.ports?.sort(byId);
+    const at = (p: { id: string }) => rank.get(portEnd.get(p.id) ?? '') ?? Infinity;
+    g.ports?.sort((a, b) => at(a) - at(b) || byId(a, b));
     g.edges?.sort(byId);
     const id = g === root ? null : g.id;
     const seeded = was && kids.length > 0 && kids.every((k) => was.boxes.has(k.id) && (was.parents.get(k.id) ?? null) === id);

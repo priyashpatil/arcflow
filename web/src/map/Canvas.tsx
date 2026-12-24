@@ -491,18 +491,18 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     <>
       {!kiosk && (
         <header className="topbar">
-          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })} className="brand">
+          <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, orgs: undefined, select: undefined })} className="brand">
             <span className="logo" />
             <b>ArcFlow</b>
           </Link>
           <nav className="crumbs" aria-label="Where you are">
-            <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, select: undefined })}>
+            <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, orgs: undefined, select: undefined })}>
               All networks
             </Link>
             {(data?.path ?? []).map((p) => (
               <Fragment key={p.node_id}>
                 <ChevronRight size={14} className="sep" />
-                <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined, select: undefined })}>
+                <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined, orgs: undefined, select: undefined })}>
                   {p.name}
                   <span className="level">{p.type}</span>
                 </Link>
@@ -952,8 +952,10 @@ function Canvas(props: {
   };
   // fit shows the whole map, or with floor no smaller than that scale: a
   // map too large for it starts at the head of the network it is about, the
-  // one just opened, the view's own, or the largest open, the rest a pan
-  // away. The Fit button shows the whole map at any scale.
+  // one just opened, the view's own, or the largest open, with the network
+  // and the services outside it framed together when they fit, else moved
+  // so the head of Outside shows, where traffic goes; the rest a pan away.
+  // The Fit button shows the whole map at any scale.
   const fit = (g: Gen, floor = 0, about?: string) => {
     const { xs, ys } = bounds(g);
     if (!xs.length) return;
@@ -969,9 +971,28 @@ function Canvas(props: {
     const b = (id && absolute(g, id)) || { x, y, width: w, height: h };
     const f = free();
     const [x0, y0] = [Math.max(a.x0, f.x0 + 16), Math.max(a.y0, f.y0 + 16)];
-    if (b.width * floor <= a.x1 - x0 && b.height * floor <= a.y1 - y0)
-      return frame([b.x, b.x + b.width], [b.y, b.y + b.height], 1.1, floor);
-    flow.setViewport({ x: x0 - b.x * floor, y: y0 - b.y * floor, zoom: floor }, { duration: 320 });
+    const fits = (xs: number[], ys: number[]) =>
+      (Math.max(...xs) - Math.min(...xs)) * floor <= a.x1 - x0 && (Math.max(...ys) - Math.min(...ys)) * floor <= a.y1 - y0;
+    const o = !g.parents.get(outsideId) ? g.boxes.get(outsideId) : undefined;
+    // The head of Outside: its first cards.
+    const head = o && { x: o.x, y: o.y, width: Math.min(o.width, 300), height: Math.min(o.height, 220) };
+    const [bx, by] = [
+      [b.x, b.x + b.width],
+      [b.y, b.y + b.height],
+    ];
+    if (head) {
+      const [hx, hy] = [
+        [...bx, head.x, head.x + head.width],
+        [...by, head.y, head.y + head.height],
+      ];
+      if (fits(hx, hy)) return frame(hx, hy, 1.1, floor);
+    } else if (fits(bx, by)) return frame(bx, by, 1.1, floor);
+    let [vx, vy] = [x0 - b.x * floor, y0 - b.y * floor];
+    if (head) {
+      vx = Math.min(vx, a.x1 - (head.x + head.width) * floor);
+      vy = Math.min(vy, a.y1 - (head.y + head.height) * floor);
+    }
+    flow.setViewport({ x: vx, y: vy, zoom: floor }, { duration: 320 });
   };
 
   // area is the free canvas (see free) left uncovered by the minimap and
@@ -1075,12 +1096,15 @@ function Canvas(props: {
           ariaLabel:
             n.type === 'stub'
               ? `${n.name}, outside this view`
-              : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}`,
+              : synthetic(n.id) && canExpand(n)
+                ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
+                : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}`,
           draggable: false,
           deletable: false,
           // Frames the map adds, such as the one around the members of the
           // network the view is inside, stand for no node: nothing to select.
-          ...(synthetic(n.id) ? { selectable: false, focusable: false } : {}),
+          // An organization's card takes focus, and Enter opens it.
+          ...(synthetic(n.id) ? { selectable: false, focusable: canExpand(n) } : {}),
           selected: sel?.kind === 'node' && sel.id === n.id,
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
@@ -1346,6 +1370,8 @@ function Canvas(props: {
     const kind = el.classList.contains('react-flow__edge') ? 'edge' : el.classList.contains('react-flow__node') ? 'node' : null;
     if (!kind) return;
     ev.preventDefault();
+    const group = kind === 'node' && synthetic(id) ? nodes.find((n) => n.id === id) : undefined;
+    if (group) return void (canExpand(group) && onToggle(group));
     setSel({ kind, id });
   };
 
