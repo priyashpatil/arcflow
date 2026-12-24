@@ -158,6 +158,9 @@ const focusQuietly = (el: HTMLElement | null | undefined, keep = false) => {
 // button may go away with it: the selection then takes focus.
 let lastCard: string | undefined;
 let claim = false;
+// tabbed is when Tab was last pressed anywhere on the page.
+let tabbed = 0;
+document.addEventListener('keydown', (ev) => ev.key === 'Tab' && (tabbed = performance.now()), true);
 const cardEl = (id: string | undefined) =>
   id ? document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`) : null;
 
@@ -1430,43 +1433,46 @@ function Canvas(props: {
   };
   // focusLink centres a link with its ends and label in the canvas clear of
   // the panel, the minimap and the controls, at linkScale or larger; else
-  // its label with its more telling end, else its label, at a readable scale.
+  // its label with its more telling end, else with its other end; else its
+  // label with the end nearer it, as large as that fits. A link always
+  // shows with one of its ends.
   const focusLink = (l: NonNullable<ReturnType<typeof linkBoxes>>) => {
     if (!wrap.current) return;
     const label = l.label ?? l.mid;
-    const both = l.end && around([label, l.end].flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]));
-    const tries: [Box, number][] = [[l.whole, linkScale], ...(both ? [[both, readable] as [Box, number]] : []), [label, readable]];
-    for (const [i, [b, floor]] of tries.entries()) {
+    const span = (bs: Box[]) => around(bs.flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]));
+    const gap = (b: Box) => Math.hypot(b.x + b.width / 2 - (label.x + label.width / 2), b.y + b.height / 2 - (label.y + label.height / 2));
+    const near = [...l.ends].sort((p, q) => gap(p) - gap(q))[0];
+    const tries = [l.whole, ...l.ends.map((e) => span([label, e])), near ? span([label, near]) : label];
+    for (const [i, b] of tries.entries()) {
       const [w, h] = [b.width || 1, b.height || 1];
       const a = area(w, h);
       const fits = Math.min((a.x1 - a.x0) / w, (a.y1 - a.y0) / h);
-      if (fits < floor && i < tries.length - 1) continue;
-      const z = scaleFor(fits, floor);
+      if (fits < linkScale && i < tries.length - 1) continue;
+      const z = fits < linkScale ? Math.max(fits, minZoom) : scaleFor(fits, linkScale);
       return moveTo({ x: (a.x0 + a.x1) / 2 - (b.x + w / 2) * z, y: (a.y0 + a.y1) / 2 - (b.y + h / 2) * z, zoom: z }, 450);
     }
   };
   // linkBoxes are the boxes a link shows by: its route with its label, just
   // the label, and the middle of the route by length, which a long link's
   // label can sit far from; with ends, the cards at its two ends too, an
-  // open frame by its head, and
-  // end, the card a link too long to show whole is shown by: the end
-  // outside the view's networks, else the target.
-  const linkBoxes = (g: Gen, id: string, ends = false) => {
+  // open frame by its head, and those cards as ends, the more telling first:
+  // the end outside the view's networks, else the target.
+  const linkBoxes = (g: Gen, id: string, withEnds = false) => {
     const route = g.routes.get(id);
     if (!route) return undefined;
     const label = route.label && { x: route.label.x - 120, y: route.label.y - 16, width: 240, height: 32 };
     const m = halfway(route.points);
     const mid = { x: m.x - 120, y: m.y - 16, width: 240, height: 32 };
-    const e = ends ? edges.find((x) => x.id === id) : undefined;
+    const e = withEnds ? edges.find((x) => x.id === id) : undefined;
     const cards = e ? [e.source, e.target].map((id) => nodeBoxes(g, id)).flatMap((n) => (n ? [n.head ?? n.whole] : [])) : [];
     const pts = [
       ...route.points,
       ...[...(label ? [label] : []), ...cards].flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]),
     ];
     const away = (id: string) => ['external', 'stub'].includes(nodes.find((n) => n.id === id)?.type ?? '');
-    const n = e && nodeBoxes(g, away(e.source) && !away(e.target) ? e.source : e.target);
-    const end = n && (n.head ?? n.whole);
-    return { whole: around(pts), label, mid, end };
+    const telling = e && (away(e.source) && !away(e.target) ? [e.source, e.target] : [e.target, e.source]);
+    const ends = (telling ?? []).map((id) => nodeBoxes(g, id)).flatMap((n) => (n ? [n.head ?? n.whole] : []));
+    return { whole: around(pts), label, mid, ends };
   };
   // nodeBoxes are a card's box and, for a frame, its head.
   const nodeBoxes = (g: Gen, id: string) => {
@@ -1520,8 +1526,8 @@ function Canvas(props: {
     focusOn(gen, r.id);
   }, [gen, sel]);
 
-  // Keyboard focus that comes into the map from outside it starts at its
-  // entry card, wherever the browser would have started. Focus the code
+  // Focus tabbed into the map from outside it starts at its entry card,
+  // wherever the browser would have started. Focus the code or a script
   // moves is left alone. A card, or a link with its label, that gets focus
   // other than from a press on the map, off screen or under the controls or
   // the minimap, is brought in by the least pan that shows it, or just the
@@ -1534,7 +1540,7 @@ function Canvas(props: {
     const from = ev.relatedTarget as HTMLElement | null;
     const inMap = (x: HTMLElement | null) => !!x && !!wrap.current?.contains(x) && !!x.closest('.react-flow__node, .react-flow__edge');
     const { entry } = cardEls();
-    if (!quiet && keyboard && inMap(el) && !inMap(from) && entry && entry !== el) return entry.focus();
+    if (!quiet && performance.now() - tabbed < 100 && inMap(el) && !inMap(from) && entry && entry !== el) return entry.focus();
     const id = el.getAttribute('data-id');
     if (id && el.classList.contains('react-flow__node')) {
       lastCard = id;
