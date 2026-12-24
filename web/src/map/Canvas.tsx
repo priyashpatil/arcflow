@@ -77,7 +77,8 @@ import { baseline, tourStops, type Stop } from './tour';
 // organizations outside the networks opened in place, which are closed into
 // one card by default (see foldOrgs). select is
 // the selection by stored ID, so it outlasts a lens switch: node:<node id>,
-// link:<edge id> for the map link carrying that edge, alert:<alert id>, or
+// link:<edge id>[~<from node id>[~<to node id>]] for the map link carrying
+// that edge between those nodes, alert:<alert id>, or
 // alerts for the alert list. replay is the replay window in minutes, ending
 // at to, or at the time replay began when to is absent; at is the replayed
 // frame. tour moves the focus every that many seconds; kiosk, for a wall
@@ -349,12 +350,21 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // re-resolved; its panel then stays with the last values it had.
   // A stored edge can ride on two links, as forwarded traffic does on the
   // legs to and from its gateway: the link picked last wins.
+  // A link's key is a stored edge only it carries, else one of its edges
+  // with the stored IDs of its source and, if still shared, its target:
+  // <edge id>~<from node id>[~<to node id>].
   const lastEdge = useRef<Edge>(undefined);
-  const pickedLink = useRef<string>(undefined);
-  const carriers = selKind === 'link' ? (data?.edges ?? []).filter((e) => e.edge_ids?.includes(selRef)) : [];
-  const found = carriers.find((e) => e.id === pickedLink.current) ?? carriers[0];
+  const [pickedLink, setPickedLink] = useState<string>();
+  const nodeOf = (id: string) => data?.nodes?.find((n) => n.id === id)?.node_id ?? undefined;
+  const carries = (l: Edge, ref: string) => {
+    const [e, from, to] = ref.split('~');
+    return !!l.edge_ids?.includes(e) && (from === undefined || nodeOf(l.source) === from) && (to === undefined || nodeOf(l.target) === to);
+  };
+  const carriers = selKind === 'link' ? (data?.edges ?? []).filter((e) => carries(e, selRef)) : [];
+  const found = carriers.find((e) => e.id === pickedLink) ?? carriers[0];
   if (found) lastEdge.current = found;
-  const selEdge = found ?? (selKind === 'link' && lastEdge.current?.edge_ids?.includes(selRef) ? lastEdge.current : undefined);
+  const selEdge =
+    found ?? (selKind === 'link' && lastEdge.current?.edge_ids?.includes(selRef.split('~')[0]) ? lastEdge.current : undefined);
   const selAlert = selKind === 'alert' ? alerts.find((a) => a.id === selRef) : undefined;
   const selAlerts = selKind === 'alerts';
   const sel: Selection = selNode
@@ -374,27 +384,30 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
       picked.current = n?.id;
       v = n && `node:${n.node_id}`;
     } else if (s?.kind === 'edge') {
-      // Named by a stored edge no other link carries, when it has one.
-      const link = data?.edges?.find((x) => x.id === s.id);
+      const all = data?.edges ?? [];
+      const link = all.find((x) => x.id === s.id);
       const ids = link?.edge_ids ?? [];
-      const e = ids.find((id) => !data?.edges?.some((o) => o !== link && o.edge_ids?.includes(id))) ?? ids[0];
-      pickedLink.current = link?.id;
-      v = e && `link:${e}`;
+      const [from, to] = link ? [nodeOf(link.source), nodeOf(link.target)] : [];
+      const keys = [...ids, from && `${ids[0]}~${from}`, from && to && `${ids[0]}~${from}~${to}`];
+      const key = keys.find((k) => k && all.every((o) => o === link || !carries(o, k))) || ids[0];
+      setPickedLink(link?.id);
+      v = key && `link:${key}`;
     } else if (s) v = s.kind === 'alert' ? `alert:${s.id}` : 'alerts';
     if (v !== search.select) navigate({ to: '.', search: (old) => ({ ...old, select: v }), replace });
   };
   // Closing a panel leaves focus on the card or link it is on; from the
   // panel or nowhere, a card's panel goes back to the card, a link's to the
-  // card last focused, such as the one it was opened from, and else to the
-  // link; the alerts' to the alerts button.
+  // card last focused when that is one of its ends, such as the one it was
+  // opened from, and else to the link; the alerts' to the alerts button.
   const closePanel = () => {
     const s = sel;
+    const ends = s?.kind === 'edge' && selEdge ? [selEdge.source, selEdge.target] : [];
     setSel(null);
     const on = document.activeElement?.closest<HTMLElement>('.react-flow__node, .react-flow__edge');
     const opener =
       s?.kind === 'alert' || s?.kind === 'alerts' ? '.alerts-chip' : s && `.react-flow__${s.kind}[data-id="${CSS.escape(s.id)}"]`;
     requestAnimationFrame(() => {
-      const back = s?.kind === 'edge' ? cardEl(lastCard) : null;
+      const back = lastCard && ends.includes(lastCard) ? cardEl(lastCard) : null;
       const to = on?.isConnected ? on : back ?? (opener && document.querySelector<HTMLElement>(opener));
       if (to && to !== document.activeElement) focusQuietly(to);
     });
