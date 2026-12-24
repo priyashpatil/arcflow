@@ -80,7 +80,7 @@ export const hereId = '~here';
 // something outside it shows beside them: its externals, and stubs for
 // what lies beyond the view. They then sit outside the frame, as when the
 // network is opened in place.
-export function frameMembers(nodes: Node[], here?: { node_id: string; name: string; type: string }): Node[] {
+export function frameMembers(nodes: Node[], here?: { node_id: string; name: string; type: string; status: Node['status'] }): Node[] {
   if (here?.type !== 'network') return nodes;
   const outside = (n: Node) => n.type === 'external' || n.type === 'stub';
   const top = nodes.filter((n) => !n.parent_id);
@@ -94,7 +94,7 @@ export function frameMembers(nodes: Node[], here?: { node_id: string; name: stri
     parent_id: null,
     name: here.name,
     icon_url: null,
-    status: 'healthy',
+    status: here.status,
     collapsed: false,
     child_count: members,
     alert_count: 0,

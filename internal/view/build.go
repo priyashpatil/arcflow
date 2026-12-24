@@ -72,6 +72,7 @@ type PathItem struct {
 	NodeID uuid.UUID `json:"node_id"`
 	Name   string    `json:"name"`
 	Type   string    `json:"type" enum:"network,group,host,workload,device,external"`
+	Status string    `json:"status" enum:"healthy,degraded,down,stale" doc:"As the node's card shows it, rolled up from what it holds"`
 }
 
 // DepthInfo reports the depth asked for and the depth that fit.
@@ -169,7 +170,7 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 		}
 		parentAnc = b.ancestors(p, uuid.Nil)
 		for _, a := range parentAnc {
-			t.Path = append(t.Path, PathItem{NodeID: a.ID, Name: b.name(a), Type: a.Type})
+			t.Path = append(t.Path, PathItem{NodeID: a.ID, Name: b.name(a), Type: a.Type, Status: b.agg(a)})
 			root.path += "/" + a.Key
 		}
 		root.g = p

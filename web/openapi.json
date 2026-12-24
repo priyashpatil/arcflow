@@ -1848,6 +1848,16 @@
           "node_id": {
             "type": "string"
           },
+          "status": {
+            "description": "As the node's card shows it, rolled up from what it holds",
+            "enum": [
+              "healthy",
+              "degraded",
+              "down",
+              "stale"
+            ],
+            "type": "string"
+          },
           "type": {
             "enum": [
               "network",
@@ -1863,7 +1873,8 @@
         "required": [
           "node_id",
           "name",
-          "type"
+          "type",
+          "status"
         ],
         "type": "object"
       },

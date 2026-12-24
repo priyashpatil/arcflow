@@ -166,6 +166,12 @@ func TestBuildServiceLens(t *testing.T) {
 	if web.ID != find(t, in, "workload:lab/compose/shop/web").ID {
 		t.Error("view ID differs between views")
 	}
+	// Each breadcrumb has the status its card has a level up, so a network
+	// reads the same as a card and as the frame around its members.
+	lab := find(t, closed, "network:lab")
+	if len(in.Path) != 2 || in.Path[0].Status != lab.Status || in.Path[1].Status != shop.Status {
+		t.Errorf("path statuses %+v, want network %s and group %s", in.Path, lab.Status, shop.Status)
+	}
 
 	// Opening the network and the group in place shows the group's members
 	// under the same view IDs as at depth 3; an unknown node is ignored.

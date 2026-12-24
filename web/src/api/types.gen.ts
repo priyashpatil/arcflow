@@ -525,6 +525,10 @@ export type Patch = {
 export type PathItem = {
     name: string;
     node_id: string;
+    /**
+     * As the node's card shows it, rolled up from what it holds
+     */
+    status: 'healthy' | 'degraded' | 'down' | 'stale';
     type: 'network' | 'group' | 'host' | 'workload' | 'device' | 'external';
 };
 
