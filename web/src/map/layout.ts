@@ -470,10 +470,16 @@ export async function layout(
       ports: k.ports,
       layoutOptions: frames.has(k.id) ? { 'elk.portConstraints': 'FIXED_POS' } : undefined,
     });
+    // The top level, laid out afresh, starts each layer at its head, so
+    // Outside's head sits level with the network's beside it wherever their
+    // links happen to be: ELK's own placement lines boxes up by their links.
+    const head = g === root && !seeded;
     const graph: ElkNode = {
       id: g.id,
       ports: g.ports,
-      layoutOptions: seeded
+      layoutOptions: head
+        ? { ...g.layoutOptions, 'elk.layered.nodePlacement.strategy': 'INTERACTIVE' }
+        : seeded
         ? {
             ...g.layoutOptions,
             'elk.separateConnectedComponents': 'false',
@@ -486,7 +492,9 @@ export async function layout(
             'elk.layered.interactiveReferencePoint': 'TOP_LEFT',
           }
         : g.layoutOptions,
-      children: seeded ? seed(kids).map((k) => ({ ...flat(k), x: k.x, y: k.y })) : kids.map(flat),
+      children: seeded
+        ? seed(kids).map((k) => ({ ...flat(k), x: k.x, y: k.y }))
+        : kids.map((k) => (head ? { ...flat(k), [across]: 0 } : flat(k))),
       edges: g.edges,
     };
     // A level whose cards, sizes, ports and links are as they were in an
