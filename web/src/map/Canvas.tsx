@@ -963,7 +963,7 @@ function Canvas(props: {
 
   // place moves a new layout of the same view by the map's shift, and after
   // an expand or collapse changes the shift so a card stays where it was on
-  // screen: the selected card when it shows and stays, so the reader keeps
+  // screen: the selected card when the layout keeps it, so the reader keeps
   // what they are looking at, else the toggled node's top-left, under the
   // pointer. The camera stays put; the cards around it move.
   const shift = useRef({ x: 0, y: 0 });
@@ -972,7 +972,7 @@ function Canvas(props: {
     if (fitted.current !== `${g.scope}|${direction}`) shift.current = { x: 0, y: 0 };
     else if (held && !held.fit && prev.current) {
       const was = prev.current;
-      const keep = [sel?.kind === 'node' && peeks(was, sel.id) ? sel.id : undefined, held.id].find(
+      const keep = [sel?.kind === 'node' ? sel.id : undefined, held.id].find(
         (id) => id && absolute(was, id) && absolute(g, id),
       );
       const a = keep && absolute(was, keep);
@@ -1041,6 +1041,15 @@ function Canvas(props: {
     return () => clearTimeout(t);
   }, [gen]);
 
+  // aim is where the camera's last move is going, so a move made while it
+  // is still under way starts from there, not from part way.
+  const aim = useRef<{ v: Viewport; until: number }>(undefined);
+  const moveTo = (v: Viewport, duration: number) => {
+    aim.current = { v, until: performance.now() + duration };
+    flow.setViewport(v, { duration });
+  };
+  const view = () => (aim.current && performance.now() < aim.current.until ? aim.current.v : flow.getViewport());
+
   const bounds = (g: Gen) => {
     const xs: number[] = [];
     const ys: number[] = [];
@@ -1060,7 +1069,7 @@ function Canvas(props: {
     const { xs, ys } = bounds(g);
     if (!xs.length) return;
     const s = show && absolute(g, show);
-    const go = (v: Viewport) => flow.setViewport(s ? reach(v, s) : v, { duration: 320 });
+    const go = (v: Viewport) => moveTo(s ? reach(v, s) : v, 320);
     const frame = (xs: number[], ys: number[], maxZoom: number, minZoom: number) => go(framing(xs, ys, maxZoom, minZoom));
     const [x, y] = [Math.min(...xs), Math.min(...ys)];
     const [w, h] = [Math.max(...xs) - x || 1, Math.max(...ys) - y || 1];
@@ -1351,28 +1360,19 @@ function Canvas(props: {
     return out;
   };
 
-  // peeks says some of a card lies in the free canvas.
-  const peeks = (g: Gen, id: string) => {
-    const b = absolute(g, id);
-    if (!b || !wrap.current) return false;
-    const { x, y, zoom } = flow.getViewport();
-    const f = free();
-    const [l, t] = [b.x * zoom + x, b.y * zoom + y];
-    return l < f.x1 && t < f.y1 && l + b.width * zoom > f.x0 && t + b.height * zoom > f.y0;
-  };
   // showBox brings a box into the free canvas by the least pan, at the same
   // zoom, as keyboard focus does. A box too large to show whole gives way
   // to orElse, when given.
   const showBox = (b: Box, orElse?: Box) => {
     if (!wrap.current) return;
-    const { x, y, zoom } = flow.getViewport();
+    const { x, y, zoom } = view();
     const m = 24;
     const f = free();
     if (orElse && (b.width * zoom > f.x1 - f.x0 - 2 * m || b.height * zoom > f.y1 - f.y0 - 2 * m)) b = orElse;
     // How far to move a span so it shows, its start first when it is
     // larger than the canvas, as a frame's head is.
     const v = reach({ x, y, zoom }, b, m);
-    if (v.x !== x || v.y !== y) flow.setViewport(v, { duration: 240 });
+    if (v.x !== x || v.y !== y) moveTo(v, 240);
   };
   // reach moves viewport v by the least pan that shows box b in the free
   // canvas, its start first when it is larger, and clear of the zoom
@@ -1413,12 +1413,12 @@ function Canvas(props: {
     const m = 32;
     const f = free();
     const fits = Math.min((f.x1 - f.x0 - 2 * m) / (b.width || 1), (f.y1 - f.y0 - 2 * m) / (b.height || 1));
-    const now = flow.getZoom();
+    const now = view().zoom;
     let z = now < readable ? Math.min(1, Math.max(readable, fits)) : Math.max(readable, Math.min(now, fits));
     z = Math.max(z, minZoom);
     if (fits < z && orElse) b = orElse;
     const at = { x: (f.x0 + f.x1) / 2 - (b.x + b.width / 2) * z, y: (f.y0 + f.y1) / 2 - (b.y + b.height / 2) * z, zoom: z };
-    flow.setViewport(at, { duration: 450 });
+    moveTo(at, 450);
   };
   // linkBoxes are the boxes a link shows by: its route with its label, just
   // the label, and the middle of the route by length, which a long link's
@@ -1529,6 +1529,7 @@ function Canvas(props: {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.key === '+' || ev.key === '=' || ev.key === '-') {
       ev.preventDefault();
+      aim.current = undefined;
       return ev.key === '-' ? flow.zoomOut({ duration: 200 }) : flow.zoomIn({ duration: 200 });
     }
     const item = el.closest<HTMLElement>('.react-flow__node, .react-flow__edge');
@@ -1602,7 +1603,7 @@ function Canvas(props: {
         onEdgeClick={(_, e) => setSel({ kind: 'edge', id: e.id })}
         onPaneClick={() => setSel(null)}
         onMoveStart={(ev) => {
-          if (ev) refit.current = false;
+          if (ev) [refit.current, aim.current] = [false, undefined];
         }}
       >
         <Background gap={22} size={1.2} color="#2a2c31" />
@@ -1614,10 +1615,12 @@ function Canvas(props: {
           zoomable
           onClick={(_, p) => {
             refit.current = false;
+            aim.current = undefined;
             flow.setCenter(p.x, p.y, { zoom: flow.getZoom(), duration: 320 });
           }}
           onNodeClick={(_, n) => {
             refit.current = false;
+            aim.current = undefined;
             const b = gen && absolute(gen, n.id);
             if (b) flow.setCenter(b.x + b.width / 2, b.y + b.height / 2, { zoom: flow.getZoom(), duration: 320 });
           }}
@@ -1630,8 +1633,8 @@ function Canvas(props: {
           showInteractive={false}
           showFitView={false}
           position="bottom-right"
-          onZoomIn={() => (refit.current = false)}
-          onZoomOut={() => (refit.current = false)}
+          onZoomIn={() => ([refit.current, aim.current] = [false, undefined])}
+          onZoomOut={() => ([refit.current, aim.current] = [false, undefined])}
         >
           <ControlButton onClick={() => gen && fit(gen)} title="Fit view" aria-label="Fit view">
             <Maximize />

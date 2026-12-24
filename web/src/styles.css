@@ -1000,6 +1000,10 @@ h3 small {
   font-size: 10px;
   padding: 0 4px;
 }
+.edge-label .chip.forwarded {
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
 .edge-label .rate {
   color: var(--text);
   font-weight: 500;
@@ -1197,6 +1201,7 @@ button.link-row.pick.on {
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .peer {

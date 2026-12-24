@@ -427,8 +427,9 @@ function LinkGroups(p: {
       const [self, other] = dir === 'in' ? [l.to, l.from] : [l.from, l.to];
       const through = !p.own.has(l.from.node_id) && !p.own.has(l.to.node_id);
       if (dir === 'fwd' ? !through : !p.own.has(self.node_id) || p.own.has(other.node_id)) continue;
-      const key = dir === 'fwd' ? `${l.from.node_id}>${other.node_id}` : other.node_id;
-      const name = dir === 'fwd' ? `${shortName(l.from.name)} to ${label(other)}` : label(other);
+      const key = dir === 'fwd' ? `${l.from.node_id}>${other.node_id}` : `${other.node_id}${l.through?.length ? '>' + l.through.join() : ''}`;
+      const via = dir === 'out' && l.through?.length ? ` via ${l.through.join(', ')}` : '';
+      const name = dir === 'fwd' ? `${shortName(l.from.name)} to ${label(other)}` : `${label(other)}${via}`;
       const peer = peers.get(key) ?? { key, id: other.node_id, name, links: [], rate: 0, conns: 0, unix: true };
       peer.links.push(l);
       peer.rate += l.rate_bps;

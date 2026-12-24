@@ -919,6 +919,16 @@
             ],
             "type": "string"
           },
+          "through": {
+            "description": "Hosts that forward clients' traffic on it, on a node's own links",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "to": {
             "$ref": "#/components/schemas/NodeRef"
           },
@@ -1601,7 +1611,7 @@
         "additionalProperties": false,
         "properties": {
           "host": {
-            "description": "The host a per-host workload sits on",
+            "description": "The host a workload runs on, when it runs on one",
             "type": "string"
           },
           "key": {

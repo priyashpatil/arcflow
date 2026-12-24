@@ -13,7 +13,7 @@ import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
-import { isUnix, isZone, outsideId, portChips, routeChips, stubLabel, type Route, type XY } from './layout';
+import { isUnix, isZone, outsideId, chips, stubLabel, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
@@ -346,8 +346,8 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
           title={`${ports.join(', ')}${e.via?.length ? ` via ${e.via.join(', ')}` : ''}\n${unix || (e.connections === 0 && rate > 0) ? amount : `${amount}, ${plural(e.connections, 'connection')}`}`}
         >
           {e.name && <span className="name">{e.name}</span>}
-          {[...portChips(e), ...routeChips(e)].map((p) => (
-            <span key={p} className="chip">
+          {chips(e).map((p) => (
+            <span key={p} className={p === 'forwarded' ? 'chip forwarded' : 'chip'}>
               {p}
             </span>
           ))}

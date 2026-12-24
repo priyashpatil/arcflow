@@ -52,7 +52,7 @@ type NodeRef struct {
 	NodeID uuid.UUID `json:"node_id"`
 	Key    string    `json:"key"`
 	Name   string    `json:"name"`
-	Host   string    `json:"host,omitempty" doc:"The host a per-host workload sits on"`
+	Host   string    `json:"host,omitempty" doc:"The host a workload runs on, when it runs on one"`
 }
 
 // EdgeRow is a discovered edge with its live traffic.
@@ -132,9 +132,10 @@ type HostPair struct {
 // EdgeLink is one stored edge of an edge detail, with its own traffic.
 type EdgeLink struct {
 	EdgeRow
-	From   NodeRef `json:"from"`
-	To     NodeRef `json:"to"`
-	Status string  `json:"status" enum:"healthy,stale"`
+	From    NodeRef  `json:"from"`
+	To      NodeRef  `json:"to"`
+	Status  string   `json:"status" enum:"healthy,stale"`
+	Through []string `json:"through,omitempty" doc:"Hosts that forward clients' traffic on it, on a node's own links"`
 }
 
 // EdgeDetail is an edge with everything known about it. The embedded row,
@@ -305,6 +306,20 @@ func (s *Server) registerNodes() {
 				l := EdgeLink{EdgeRow: edgeRow(e, lv), From: ref(e.FromNodeID), To: ref(e.ToNodeID), Status: "healthy"}
 				if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
 					l.Status = "stale"
+				}
+				// An outside end's pair starts at that end, unless a gateway
+				// forwards it.
+				if strings.HasPrefix(l.From.Key, "external:") {
+					pairs, err := s.q.EdgeHostsOfEdge(ctx, e.ID)
+					if err != nil {
+						return nil, internal(err)
+					}
+					for _, p := range pairs {
+						if name := ref(p.FromHostID).Name; p.FromHostID != e.FromNodeID && time.Since(p.LastSeenAt) < 10*time.Minute && !slices.Contains(l.Through, name) {
+							l.Through = append(l.Through, name)
+						}
+					}
+					slices.Sort(l.Through)
 				}
 				d.Edges = append(d.Edges, l)
 			}
@@ -483,8 +498,18 @@ func (s *Server) ref(ctx context.Context, id uuid.UUID) (NodeRef, bool) {
 		return NodeRef{NodeID: id}, false
 	}
 	r := NodeRef{NodeID: n.ID, Key: n.Key, Name: n.Name}
-	if n.Type == "workload" && n.ParentID.Valid {
+	if n.Type != "workload" {
+		return r, true
+	}
+	if n.ParentID.Valid {
 		if h, err := s.q.GetNode(ctx, n.ParentID.UUID); err == nil && h.Type == "host" {
+			r.Host = h.Name
+			return r, true
+		}
+	}
+	// A grouped workload names its host when it runs on just one.
+	if ps, err := s.q.PlacementsOfNode(ctx, id); err == nil && len(ps) == 1 && ps[0].WorkloadID == id {
+		if h, err := s.q.GetNode(ctx, ps[0].HostID); err == nil {
 			r.Host = h.Name
 		}
 	}

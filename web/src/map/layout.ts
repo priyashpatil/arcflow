@@ -399,9 +399,14 @@ export function routeChips(e: Edge) {
   return [...(e.forwarded ? ['forwarded'] : []), ...(e.via ?? []).filter((v) => overlay.test(v)).map((v) => `via ${v}`)];
 }
 
+// chips are a link label's chips; a forwarded link's say so first.
+export function chips(e: Edge) {
+  return e.forwarded ? [...routeChips(e), ...portChips(e)] : [...portChips(e), ...routeChips(e)];
+}
+
 // edgeLabel is the label's text; it also sizes ELK's label box.
 export function edgeLabel(e: Edge) {
-  return [e.name, ...portChips(e), ...routeChips(e)].filter(Boolean).join(' ');
+  return [e.name, ...chips(e)].filter(Boolean).join(' ');
 }
 
 // layout places a view's nodes and routes its links with ELK in a worker.

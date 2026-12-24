@@ -248,6 +248,10 @@ export type EdgeLink = {
     proto: 'tcp' | 'udp' | 'unix';
     rate_bps: number;
     status: 'healthy' | 'stale';
+    /**
+     * Hosts that forward clients' traffic on it, on a node's own links
+     */
+    through?: Array<string> | null;
     to: NodeRef;
     to_node_id: string;
 };
@@ -471,7 +475,7 @@ export type NodeOverrides = {
 
 export type NodeRef = {
     /**
-     * The host a per-host workload sits on
+     * The host a workload runs on, when it runs on one
      */
     host?: string;
     key: string;
