@@ -10,8 +10,9 @@ Docker's bridge networks resolve through the host's resolved too. Set up
 the exporter first, as in [exporter.md](exporter.md).
 
 resolved shares its lookups only with root, so a small relay that systemd
-ships, `systemd-socket-proxyd`, hands them to one group. The exporter keeps
-only the names of public addresses its host connects to.
+ships, `systemd-socket-proxyd`, hands them to one group; it works on every
+systemd version. From systemd 257 a polkit rule can do it instead. The
+exporter keeps only the names of public addresses its host connects to.
 
 ## Set it up
 
@@ -70,6 +71,35 @@ no `No DNS names` warning after its start.
 curl -fsS 10.0.0.5:9810/metrics | grep arcflow_peer_name
 journalctl -u arcflow-exporter | grep 'DNS names'
 ```
+
+## Or allow it with polkit, from systemd 257
+
+From systemd 257 (`systemctl --version`), resolved asks polkit instead, so
+a rule can let the exporter's user in without the relay.
+
+1. Save this as `/etc/polkit-1/rules.d/50-arcflow-exporter.rules`:
+
+   ```js
+   polkit.addRule(function (action, subject) {
+       if ((action.id == "org.freedesktop.resolve1.subscribe-query-results" ||
+            action.id == "org.freedesktop.resolve1.dump-cache") &&
+           subject.user == "arcflow-exporter") {
+           return polkit.Result.YES;
+       }
+   });
+   ```
+
+2. Append `--collector.dns` to the exporter unit's `ExecStart`, and
+   restart it:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl restart arcflow-exporter
+   ```
+
+Check: the same as above, and `getent passwd arcflow-exporter` names the
+user while the exporter runs; if not, install `libnss-systemd`, which lets
+polkit resolve the unit's dynamic user.
 
 ## Troubleshooting
 

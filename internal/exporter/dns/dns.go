@@ -145,7 +145,7 @@ func Watch(ctx context.Context, path string, c *Cache, log *slog.Logger) {
 			return
 		}
 		if !failing {
-			log.Warn("No DNS names: cannot follow systemd-resolved's Monitor; outside peers stay unnamed until it works. resolved shares it with root only; docs/exporter-dns.md sets up a relay",
+			log.Warn("No DNS names: cannot follow systemd-resolved's Monitor; outside peers stay unnamed until it works. resolved shares it only with root, or by a polkit rule from systemd 257; docs/exporter-dns.md sets up either",
 				"socket", path, "err", err)
 			failing = true
 		}
