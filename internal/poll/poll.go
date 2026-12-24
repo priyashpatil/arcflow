@@ -47,6 +47,7 @@ type Status struct {
 type Config struct {
 	StructureEvery time.Duration
 	ArchiveAfter   time.Duration
+	RetireAfter    time.Duration // stale hosts unseen this long stop counting toward their parents
 }
 
 // Manager owns the per-datasource runners.
@@ -382,7 +383,7 @@ func (m *Manager) publish() {
 		}
 		r.mu.Unlock()
 	}
-	m.Hub.Publish(State{Graph: m.graph, Health: view.Evaluate(m.graph, live.Merge(snaps...))})
+	m.Hub.Publish(State{Graph: m.graph, Health: view.Evaluate(m.graph, live.Merge(snaps...), m.cfg.RetireAfter)})
 }
 
 // Clients returns the running datasources' clients.
@@ -496,7 +497,7 @@ func (m *Manager) At(ctx context.Context, t time.Time) (State, error) {
 		}
 		snaps = append(snaps, s)
 	}
-	return State{Graph: g, Health: view.Evaluate(g, live.Merge(snaps...))}, nil
+	return State{Graph: g, Health: view.Evaluate(g, live.Merge(snaps...), m.cfg.RetireAfter)}, nil
 }
 
 // MaxFramePoints caps a replay's connection series times frames.
@@ -538,7 +539,7 @@ func (m *Manager) Frames(ctx context.Context, from, to time.Time, step time.Dura
 		}
 		merged := live.Merge(at...)
 		merged.At = start.Add(time.Duration(i) * step)
-		out[i] = view.Evaluate(g, merged)
+		out[i] = view.Evaluate(g, merged, m.cfg.RetireAfter)
 	}
 	return g, out, nil
 }

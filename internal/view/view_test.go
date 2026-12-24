@@ -105,7 +105,7 @@ func find(t *testing.T, top *Topology, key string) Node {
 
 func TestBuildServiceLens(t *testing.T) {
 	g, links := setup(t)
-	h := Evaluate(g, snapshot(g, links))
+	h := Evaluate(g, snapshot(g, links), 0)
 	top, err := Build(g, h, Request{Lens: LensService, Depth: 3, DefaultDirection: "right", IconBase: "https://cdn/svg"})
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +202,7 @@ func TestBuildServiceLens(t *testing.T) {
 
 func TestBuildHostLens(t *testing.T) {
 	g, links := setup(t)
-	top, err := Build(g, Evaluate(g, snapshot(g, links)), Request{Lens: LensHost, Depth: 3})
+	top, err := Build(g, Evaluate(g, snapshot(g, links), 0), Request{Lens: LensHost, Depth: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestEdgeReported(t *testing.T) {
 		if c.agedOut {
 			gc.Pairs = map[uuid.UUID][]HostPair{}
 		}
-		top, err := Build(&gc, Evaluate(&gc, s), Request{Lens: LensService, Depth: 3})
+		top, err := Build(&gc, Evaluate(&gc, s, 0), Request{Lens: LensService, Depth: 3})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +271,7 @@ func TestEdgeReported(t *testing.T) {
 // With icons by name off, no node points at a remote icon.
 func TestIconsOff(t *testing.T) {
 	g, links := setup(t)
-	top, err := Build(g, Evaluate(g, snapshot(g, links)), Request{Depth: 3})
+	top, err := Build(g, Evaluate(g, snapshot(g, links), 0), Request{Depth: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,11 +282,36 @@ func TestIconsOff(t *testing.T) {
 	}
 }
 
+// A stale host unseen for the retire period keeps its own stale card but no
+// longer holds its network and group stale; one seen lately still does.
+func TestRetiredHostLeavesRollup(t *testing.T) {
+	g, links := setup(t)
+	s := snapshot(g, links)
+	s.Alerts, s.At = nil, time.Now()
+	statuses := func() (string, string, string) {
+		top, err := Build(g, Evaluate(g, s, time.Hour), Request{Lens: LensService, Depth: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return find(t, top, "host:lab/db-1").Status, find(t, top, "group:lab/shop").Status, find(t, top, "network:lab").Status
+	}
+	if db1, shop, lab := statuses(); db1 != StatusStale || shop != StatusStale || lab != StatusStale {
+		t.Errorf("seen lately: db-1=%s shop=%s lab=%s, want all stale", db1, shop, lab)
+	}
+	g.ByKey["host:lab/db-1"].LastSeen = s.At.Add(-2 * time.Hour)
+	if db1, shop, lab := statuses(); db1 != StatusStale || shop != StatusHealthy || lab != StatusHealthy {
+		t.Errorf("retired: db-1=%s shop=%s lab=%s, want stale, healthy, healthy", db1, shop, lab)
+	}
+	if got := Status(g, Evaluate(g, s, time.Hour), LensService, g.ByKey["network:lab"].ID); got != StatusHealthy {
+		t.Errorf("node detail of lab: %s", got)
+	}
+}
+
 // Each level adds the next tier of the lens tree, from the root and from a
 // network.
 func TestDepthLevels(t *testing.T) {
 	g, links := setup(t)
-	h := Evaluate(g, snapshot(g, links))
+	h := Evaluate(g, snapshot(g, links), 0)
 	lab := g.ByKey["network:lab"].ID
 	for _, tc := range []struct {
 		lens   string
@@ -327,7 +352,7 @@ func TestStaleHostKeepsItsWorkloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := load(t, pool)
-	h := Evaluate(g, snapshot(g, links))
+	h := Evaluate(g, snapshot(g, links), 0)
 	db1 := g.ByKey["host:lab/db-1"].ID
 	counts := map[string]int{}
 	for _, lens := range []string{LensService, LensHost} {
@@ -393,7 +418,7 @@ func TestHostAddressReplacesDevice(t *testing.T) {
 	if !found {
 		t.Error("no edge to the host")
 	}
-	top, err := Build(g, Evaluate(g, snapshot(g, links)), Request{Lens: LensHost, Depth: 2})
+	top, err := Build(g, Evaluate(g, snapshot(g, links), 0), Request{Lens: LensHost, Depth: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

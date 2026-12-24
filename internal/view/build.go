@@ -419,7 +419,8 @@ func Path(g *Graph, lens string, id uuid.UUID) []uuid.UUID {
 }
 
 // Status is stored node id's status as the map shows it in the lens: a
-// network's, group's, or host's is the worst of its own and its members'.
+// network's, group's, or host's is the worst of its own and its members',
+// leaving out retired members (see Health).
 func Status(g *Graph, h *Health, lens string, id uuid.UUID) string {
 	n := g.Nodes[id]
 	if n == nil {
@@ -650,7 +651,9 @@ func (b *builder) agg(n *GNode) string {
 	}
 	if n.Type == "network" || n.Type == "group" || n.Type == "host" {
 		for _, c := range b.lensChildren(&vnode{g: n}) {
-			s = worst(s, b.agg(c))
+			if !b.h.Retired[c.ID] {
+				s = worst(s, b.agg(c))
+			}
 		}
 		b.memo[n.ID] = s
 	}

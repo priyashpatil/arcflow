@@ -25,6 +25,7 @@ type GNode struct {
 	Attrs     map[string]string
 	Endpoints []string
 	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 // GEdge is one stored edge.
@@ -88,7 +89,7 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		Pairs: map[uuid.UUID][]HostPair{}, Overrides: map[string]map[string]any{},
 	}
 	for _, n := range nodes { // in key order
-		gn := &GNode{ID: n.ID, Key: n.Key, Type: n.Type, Name: n.Name, Endpoints: n.Endpoints, FirstSeen: n.FirstSeenAt}
+		gn := &GNode{ID: n.ID, Key: n.Key, Type: n.Type, Name: n.Name, Endpoints: n.Endpoints, FirstSeen: n.FirstSeenAt, LastSeen: n.LastSeenAt}
 		if n.ParentID.Valid {
 			gn.ParentID = n.ParentID.UUID
 		}

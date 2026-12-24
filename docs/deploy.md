@@ -206,6 +206,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_TRUSTED_PROXIES`      | none                 | proxies, IPs or CIDRs   |
 | `ARCFLOW_STRUCTURE_INTERVAL`   | `2m`                 | discovery poll, min 10s |
 | `ARCFLOW_ARCHIVE_AFTER`        | `24h`                | hide what went unseen   |
+| `ARCFLOW_RETIRE_AFTER`         | `1h`                 | drop stale from rollup  |
 | `ARCFLOW_RETENTION`            | `2160h`              | delete archived rows    |
 | `ARCFLOW_AUDIT_RETENTION`      | `8760h`              | delete audit events     |
 | `ARCFLOW_DEFAULT_DIRECTION`    | `right`              | map flow at the root    |
@@ -222,7 +223,8 @@ durations, such as `90s`, `2m`, or `24h`.
   read from a file: set `ARCFLOW_DATABASE_URL_FILE`,
   `ARCFLOW_SECRETS_KEY_FILE`, `ARCFLOW_SECRETS_PREVIOUS_KEY_FILE`, or
   `ARCFLOW_OPENBAO_TOKEN_FILE` to its path.
-- `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval.
+- `ARCFLOW_ARCHIVE_AFTER` is at least twice the structure interval, and
+  `ARCFLOW_RETIRE_AFTER` lies between twice that interval and it.
   `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`.
   `ARCFLOW_TIMEZONE` is a name such as `UTC` or `Asia/Kolkata`; Settings
   can override it per browser.

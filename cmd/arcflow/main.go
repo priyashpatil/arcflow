@@ -245,6 +245,13 @@ func run(log *slog.Logger) error {
 	if structureEvery < 10*time.Second || archiveAfter < 2*structureEvery {
 		return errors.New("ARCFLOW_STRUCTURE_INTERVAL must be at least 10s and ARCFLOW_ARCHIVE_AFTER at least twice it")
 	}
+	retireAfter, err := duration("ARCFLOW_RETIRE_AFTER", time.Hour)
+	if err != nil {
+		return err
+	}
+	if retireAfter < 2*structureEvery || retireAfter > archiveAfter {
+		return errors.New("ARCFLOW_RETIRE_AFTER must be at least twice ARCFLOW_STRUCTURE_INTERVAL and at most ARCFLOW_ARCHIVE_AFTER")
+	}
 	retention, err := duration("ARCFLOW_RETENTION", 90*24*time.Hour)
 	if err != nil {
 		return err
@@ -327,7 +334,7 @@ func run(log *slog.Logger) error {
 	}
 
 	polls := poll.New(q, store.New(pool, store.Windows{ArchiveAfter: archiveAfter, Retention: retention}, ranges), sec,
-		poll.Config{StructureEvery: structureEvery, ArchiveAfter: archiveAfter}, log)
+		poll.Config{StructureEvery: structureEvery, ArchiveAfter: archiveAfter, RetireAfter: retireAfter}, log)
 	go polls.Run(ctx)
 	go ranges.Run(ctx)
 	go func() {

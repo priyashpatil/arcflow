@@ -2,6 +2,7 @@ package view
 
 import (
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -28,16 +29,22 @@ func worst(a, b string) string {
 
 // Health is every stored node's own status and its placed alerts.
 type Health struct {
-	Own      map[uuid.UUID]string
+	Own map[uuid.UUID]string
+	// Retired nodes have been stale and unseen for the retire period, as a
+	// host that was shut down for good: their own cards stay stale, but they
+	// no longer count toward their parents' status.
+	Retired  map[uuid.UUID]bool
 	Alerts   map[uuid.UUID][]live.Alert
 	Unplaced []live.Alert
 	Live     live.Snapshot
 }
 
 // Evaluate places alerts and derives each node's own status from a live
-// snapshot.
-func Evaluate(g *Graph, s live.Snapshot) *Health {
-	h := &Health{Own: map[uuid.UUID]string{}, Alerts: map[uuid.UUID][]live.Alert{}, Live: s}
+// snapshot. A stale host or device last seen more than retireAfter before
+// the snapshot is retired, and so is a workload all of whose hosts are;
+// zero retires nothing.
+func Evaluate(g *Graph, s live.Snapshot, retireAfter time.Duration) *Health {
+	h := &Health{Own: map[uuid.UUID]string{}, Retired: map[uuid.UUID]bool{}, Alerts: map[uuid.UUID][]live.Alert{}, Live: s}
 	stale := map[uuid.UUID]bool{}
 	for _, n := range g.Nodes {
 		switch n.Type {
@@ -57,6 +64,21 @@ func Evaluate(g *Graph, s live.Snapshot) *Health {
 				all = all && stale[host.ID]
 			}
 			stale[n.ID] = all
+		}
+	}
+	if retireAfter > 0 && !s.At.IsZero() {
+		before := s.At.Add(-retireAfter)
+		for _, n := range g.Nodes {
+			h.Retired[n.ID] = stale[n.ID] && (n.Type == "host" || n.Type == "device") && n.LastSeen.Before(before)
+		}
+		for _, n := range g.Nodes {
+			if n.Type == "workload" && stale[n.ID] {
+				all := true
+				for _, host := range g.HostsOf[n.ID] {
+					all = all && h.Retired[host.ID]
+				}
+				h.Retired[n.ID] = all
+			}
 		}
 	}
 	for _, a := range s.Alerts {
