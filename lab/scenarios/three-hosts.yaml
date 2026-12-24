@@ -53,6 +53,7 @@ connections:
   - { from: db-1/compose/shop/db, to: "public:80", name: archive.ubuntu.com, connections: 1, sent_bps: 500, received_bps: 20000 }
   - { from: web-1/compose/shop/web, to: "public:443", name: api.github.com, connections: 1, sent_bps: 1000, received_bps: 4000 }
   - { from: web-1/compose/shop/web, to: "public:443", name: objects.githubusercontent.com, connections: 1, sent_bps: 500, received_bps: 30000 }
+  - { from: worker-1/compose/shop/worker, to: "public:443", name: hc-ping.com, connections: 1, sent_bps: 300, received_bps: 300 }
   - { from: web-1/compose/shop/web, to: "10.10.0.99:9000", connections: 1, sent_bps: 1000, received_bps: 1000 }
   - { from: app-1/compose/shop/api, to: "10.10.0.1:161", proto: udp, connections: 1, sent_bps: 200, received_bps: 2000 }
   - { from: worker-1/compose/shop/worker, to: "db-1:5432", connections: 2, sent_bps: 20000, received_bps: 50000 }
