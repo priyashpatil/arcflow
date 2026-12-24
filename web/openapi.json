@@ -667,6 +667,10 @@
               "null"
             ]
           },
+          "forwarded": {
+            "description": "Clients' traffic a host routes on: the leg from the clients to that host, or from it to the destination",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -724,7 +728,8 @@
           "rate_bps",
           "connections",
           "status",
-          "aggregate"
+          "aggregate",
+          "forwarded"
         ],
         "type": "object"
       },
@@ -1595,6 +1600,10 @@
       "NodeRef": {
         "additionalProperties": false,
         "properties": {
+          "host": {
+            "description": "The host a per-host workload sits on",
+            "type": "string"
+          },
           "key": {
             "type": "string"
           },

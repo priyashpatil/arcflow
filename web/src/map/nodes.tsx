@@ -13,7 +13,7 @@ import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
-import { isUnix, isZone, outsideId, portChips, stubLabel, viaChips, type Route, type XY } from './layout';
+import { isUnix, isZone, outsideId, portChips, routeChips, stubLabel, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
@@ -241,16 +241,24 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
   );
 }
 
-// EntryBadge marks a card clients from outside the network come in at, with
-// the ports they reach.
+// EntryBadge marks a card clients from outside the network come in at: with
+// the ports they reach, a non-TCP one with its protocol, such as :443/udp,
+// or "routes" for a gateway that forwards them on.
 function EntryBadge({ n }: { n: Node }) {
   const ports = n.attributes?.entry?.split(',') ?? [];
-  if (!ports.length) return null;
-  const shown = ports.map((p) => `:${p.split('/')[1]}`);
+  const routes = n.attributes?.routes?.split(',') ?? [];
+  if (!ports.length && !routes.length) return null;
+  const shown = ports.map((p) => (p.startsWith('tcp/') ? `:${p.slice(4)}` : `:${p.split('/').reverse().join('/')}`));
+  const list = (l: string[]) => l.map((p) => p.replace('/', ' ').toUpperCase()).join(', ');
+  const title = [
+    ports.length ? `Entry point: clients come in on ${list(ports)}` : '',
+    routes.length ? `Routes clients on to ${list(routes)}` : '',
+  ];
   return (
-    <span className="entry-badge" title={`Entry point: clients come in on ${ports.map((p) => p.replace('/', ' ').toUpperCase()).join(', ')}`}>
+    <span className="entry-badge" title={title.filter(Boolean).join('\n')}>
       <LogIn size={11} />
       {shown.length > 2 ? `${shown.slice(0, 2).join(' ')} +${shown.length - 2}` : shown.join(' ')}
+      {routes.length > 0 && (shown.length ? ' routes' : 'routes')}
     </span>
   );
 }
@@ -338,7 +346,7 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
           title={`${ports.join(', ')}${e.via?.length ? ` via ${e.via.join(', ')}` : ''}\n${unix || (e.connections === 0 && rate > 0) ? amount : `${amount}, ${plural(e.connections, 'connection')}`}`}
         >
           {e.name && <span className="name">{e.name}</span>}
-          {[...portChips(e), ...viaChips(e)].map((p) => (
+          {[...portChips(e), ...routeChips(e)].map((p) => (
             <span key={p} className="chip">
               {p}
             </span>

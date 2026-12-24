@@ -156,11 +156,17 @@ func (q *Queries) EdgeHostsOfEdge(ctx context.Context, edgeID uuid.UUID) ([]Edge
 }
 
 const edgesOfNode = `-- name: EdgesOfNode :many
-SELECT id, key, from_node_id, to_node_id, proto, port, first_seen_at, last_seen_at, archived_at FROM edges
-WHERE (from_node_id = $1 OR to_node_id = $1) AND archived_at IS NULL
-ORDER BY key
+SELECT id, key, from_node_id, to_node_id, proto, port, first_seen_at, last_seen_at, archived_at FROM edges e
+WHERE (e.from_node_id = $1 OR e.to_node_id = $1
+       OR EXISTS (SELECT 1 FROM edge_hosts h WHERE h.edge_id = e.id
+                  AND (h.from_host_id = $1 OR h.to_host_id = $1)
+                  AND h.last_seen_at >= now() - interval '10 minutes'))
+  AND e.archived_at IS NULL
+ORDER BY e.key
 `
 
+// A host's also include the links its workloads carry and those it
+// forwards, as their host pairs name it.
 func (q *Queries) EdgesOfNode(ctx context.Context, id uuid.UUID) ([]Edge, error) {
 	rows, err := q.db.Query(ctx, edgesOfNode, id)
 	if err != nil {

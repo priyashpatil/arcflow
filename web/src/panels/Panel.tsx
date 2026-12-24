@@ -28,6 +28,7 @@ import {
   shortName,
   Sparkline,
   Status,
+  typeName,
 } from '../components/ui';
 import type { Selection } from '../map/Canvas';
 import type { ReplayWindow } from '../map/Replay';
@@ -262,7 +263,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
         <div>
           <h2>{node.name}</h2>
           <div className="sub">
-            {node.type} <Status value={node.status} />
+            {typeName(node)} <Status value={node.status} />
           </div>
         </div>
       </header>
@@ -349,7 +350,14 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           )}
           {(d.edges?.length ?? 0) > 0 && (
             <Section title="Links">
-              <LinkGroups node={node} links={d.edges!} nodes={nodes} edges={edges} onSelect={onSelect} onOpen={onOpen} />
+              <LinkGroups
+                own={new Set([node.node_id, ...(d.workloads ?? []).map((w) => w.node_id)])}
+                links={d.edges!}
+                nodes={nodes}
+                edges={edges}
+                onSelect={onSelect}
+                onOpen={onOpen}
+              />
             </Section>
           )}
           {!!d.attributes?.names && (
@@ -398,11 +406,12 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
 }
 
 // LinkGroups lists a node's links by direction, then by the node at the
-// other end, each peer with its total and a chip per port. A peer on the map
-// selects it, and one off it opens the way to it; a chip selects the map
-// link that carries it.
+// other end, each peer with its total and a chip per port. A host's own
+// links include its workloads', and those it forwards, between two other
+// ends, list apart. A peer on the map selects it, and one off it opens the
+// way to it; a chip selects the map link that carries it.
 function LinkGroups(p: {
-  node: Node;
+  own: Set<string>;
   links: EdgeLink[];
   nodes: Node[];
   edges: Edge[];
@@ -411,17 +420,21 @@ function LinkGroups(p: {
 }) {
   const onMap = (id: string) => p.nodes.find((n) => n.node_id === id && n.type !== 'stub');
   const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
-  const groups = (['out', 'in'] as const).map((dir) => {
-    const peers = new Map<string, { id: string; name: string; links: EdgeLink[]; rate: number; conns: number; unix: boolean }>();
+  const label = (r: EdgeLink['to']) => (r.host ? `${shortName(r.name)} on ${r.host}` : shortName(r.name));
+  const groups = (['out', 'in', 'fwd'] as const).map((dir) => {
+    const peers = new Map<string, { key: string; id: string; name: string; links: EdgeLink[]; rate: number; conns: number; unix: boolean }>();
     for (const l of p.links) {
-      const [self, other] = dir === 'out' ? [l.from, l.to] : [l.to, l.from];
-      if (self.node_id !== p.node.node_id || other.node_id === p.node.node_id) continue;
-      const peer = peers.get(other.node_id) ?? { id: other.node_id, name: other.name, links: [], rate: 0, conns: 0, unix: true };
+      const [self, other] = dir === 'in' ? [l.to, l.from] : [l.from, l.to];
+      const through = !p.own.has(l.from.node_id) && !p.own.has(l.to.node_id);
+      if (dir === 'fwd' ? !through : !p.own.has(self.node_id) || p.own.has(other.node_id)) continue;
+      const key = dir === 'fwd' ? `${l.from.node_id}>${other.node_id}` : other.node_id;
+      const name = dir === 'fwd' ? `${shortName(l.from.name)} to ${label(other)}` : label(other);
+      const peer = peers.get(key) ?? { key, id: other.node_id, name, links: [], rate: 0, conns: 0, unix: true };
       peer.links.push(l);
       peer.rate += l.rate_bps;
       peer.conns += l.connections;
       peer.unix &&= l.proto === 'unix';
-      peers.set(other.node_id, peer);
+      peers.set(key, peer);
     }
     return { dir, peers: [...peers.values()].sort((a, b) => b.rate - a.rate || b.conns - a.conns || a.name.localeCompare(b.name)) };
   });
@@ -432,22 +445,22 @@ function LinkGroups(p: {
           g.peers.length > 0 && (
             <div key={g.dir} className="link-group">
               <h4>
-                {g.dir === 'out' ? 'Outbound' : 'Inbound'} <small>{plural(g.peers.length, 'peer')}</small>
+                {{ out: 'Outbound', in: 'Inbound', fwd: 'Forwarded' }[g.dir]} <small>{plural(g.peers.length, 'peer')}</small>
               </h4>
               <ul className="peers">
                 {g.peers.map((peer) => {
                   const n = onMap(peer.id);
-                  const Icon = g.dir === 'out' ? ArrowUpRight : ArrowDownLeft;
+                  const Icon = { out: ArrowUpRight, in: ArrowDownLeft, fwd: ArrowRight }[g.dir];
                   return (
-                    <li key={peer.id} className="peer">
+                    <li key={peer.key} className="peer">
                       <div className="peer-head">
-                        <Icon size={14} aria-label={g.dir === 'out' ? 'to' : 'from'} />
+                        <Icon size={14} aria-label={g.dir === 'in' ? 'from' : 'to'} />
                         <button
                           className="link name"
                           title={`${peer.name}: ${n ? 'show it on the map' : 'open the way to it on the map'}`}
                           onClick={() => (n ? p.onSelect({ kind: 'node', id: n.id }) : p.onOpen(peer.id))}
                         >
-                          {shortName(peer.name)}
+                          {peer.name}
                         </button>
                         <small>{linkAmount({ proto: peer.unix ? 'unix' : 'tcp', rate_bps: peer.rate, connections: peer.conns })}</small>
                       </div>

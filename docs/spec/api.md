@@ -78,7 +78,9 @@ level alone exceeds it, the response holds its first 500 nodes by key with
 - There is one response edge per ordered pair of response nodes: the stored
   edges between them, or, between frames, beneath them (`aggregate: true`),
   with their ports listed and their traffic summed. In the host lens, edges
-  come from the host pairs that carry them.
+  come from the host pairs that carry them. Clients' traffic a gateway
+  forwards runs through it instead, as two more edges with
+  `forwarded: true`: clients to gateway, and gateway to destination.
 - A link that leaves `parent` ends at a stub (`type: "stub"`) for the
   outside end's ancestor that sits beside `parent`, or for its network when
   it crosses networks, so the canvas shows where traffic goes without

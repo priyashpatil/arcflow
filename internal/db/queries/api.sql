@@ -32,9 +32,15 @@ LIMIT sqlc.arg(lim);
 SELECT * FROM edges WHERE id = sqlc.arg(id);
 
 -- name: EdgesOfNode :many
-SELECT * FROM edges
-WHERE (from_node_id = sqlc.arg(id) OR to_node_id = sqlc.arg(id)) AND archived_at IS NULL
-ORDER BY key;
+-- A host's also include the links its workloads carry and those it
+-- forwards, as their host pairs name it.
+SELECT * FROM edges e
+WHERE (e.from_node_id = sqlc.arg(id) OR e.to_node_id = sqlc.arg(id)
+       OR EXISTS (SELECT 1 FROM edge_hosts h WHERE h.edge_id = e.id
+                  AND (h.from_host_id = sqlc.arg(id) OR h.to_host_id = sqlc.arg(id))
+                  AND h.last_seen_at >= now() - interval '10 minutes'))
+  AND e.archived_at IS NULL
+ORDER BY e.key;
 
 -- name: PlacementsOfNode :many
 SELECT p.workload_id, p.host_id, p.first_seen_at, p.last_seen_at

@@ -396,10 +396,7 @@ func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *
 		} else {
 			e.from, e.to = r.WorkloadID, r.ToID.UUID
 			e.key = edgeKey(r.WorkloadKey, r.ToKey, c.Proto, c.Port)
-			l.FromHost, l.ToHost = r.HostID, otherHost
-			if c.Direction == contract.DirectionForwarded {
-				l.FromHost = r.WorkloadID // the clients stand for their own host, not the router's
-			}
+			l.FromHost, l.ToHost = r.HostID, otherHost // a forwarded link's from host is the router
 		}
 		if e.from == e.to {
 			continue

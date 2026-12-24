@@ -43,7 +43,7 @@ import { useAuth } from 'react-oidc-context';
 import type { Edge, MapAlert, Node, Topology } from '../api';
 import { getNodeOptions, whoAmIOptions } from '../api/@tanstack/react-query.gen';
 import { signout } from '../auth';
-import { Empty, errorText, Menu } from '../components/ui';
+import { Empty, errorText, Menu, typeName } from '../components/ui';
 import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
 import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
@@ -159,6 +159,13 @@ const cardEl = (id: string | undefined) =>
   id ? document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`) : null;
 
 // same compares plain data deeply; functions compare by identity.
+// inPlace is the breadcrumb for the one network open in place at the root,
+// so the map says which network it shows.
+const inPlace = (nodes: Node[] | null | undefined) => {
+  const open = (nodes ?? []).filter((n) => n.type === 'network' && !n.parent_id && !n.collapsed && n.child_count > 0);
+  return open.length === 1 ? [{ node_id: open[0].node_id, name: open[0].name, type: open[0].type }] : [];
+};
+
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
@@ -526,7 +533,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             <Link to="/" search={(s) => ({ ...s, parent: undefined, expand: undefined, orgs: undefined, select: undefined })}>
               All networks
             </Link>
-            {(data?.path ?? []).map((p) => (
+            {(data?.path?.length ? data.path : inPlace(data?.nodes)).map((p) => (
               <Fragment key={p.node_id}>
                 <ChevronRight size={14} className="sep" />
                 <Link to="/" search={(s) => ({ ...s, parent: p.node_id, expand: undefined, orgs: undefined, select: undefined })}>
@@ -1219,7 +1226,7 @@ function Canvas(props: {
                   ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
                   : n.id.startsWith(`${outsideId}/`)
                     ? `${n.name}, organization, open; press enter to close it`
-                    : `${n.name}, ${n.type}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}${canExpand(n) ? ', closed' : isFrame ? ', open' : ''}${zoneOf(n) ? `, in ${zoneOf(n)}` : ''}`,
+                    : `${n.name}, ${typeName(n)}, ${n.status}${n.alert_count ? `, ${alertsText(n)}` : ''}${canExpand(n) ? ', closed' : isFrame ? ', open' : ''}${zoneOf(n) ? `, in ${zoneOf(n)}` : ''}`,
           draggable: false,
           deletable: false,
           // Frames the map adds, such as the one around the members of the

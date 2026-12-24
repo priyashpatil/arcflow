@@ -153,7 +153,7 @@ export function foldOrgs(t: Topology, open: Set<string>): { topology: Topology; 
       edges.set(e.id, e);
       continue;
     }
-    const id = `~${s}>${d}`;
+    const id = `~${s}>${d}${e.forwarded ? '>forwarded' : ''}`;
     const was = edges.get(id);
     parts.set(id, [...(parts.get(id) ?? []), e.id]);
     const union = (a: string[] | null, b: string[] | null) => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
@@ -300,17 +300,21 @@ export const isClients = (n: Node) => n.type === 'external' && !!n.attributes?.c
 // clientsRegion gathers the kinds of client beside the view's networks, such
 // as Internet and VPN clients, into one region apart from Outside, busiest
 // first, each with the total traffic of its links. Each card the clients
-// enter at gets the ports they reach as its entry attribute.
+// enter at gets the ports they reach as its entry attribute; a gateway that
+// forwards them gets the ports it forwards them to as its routes attribute.
 export function clientsRegion(nodes: Node[], edges: Edge[]): Node[] {
   const ids = new Set(nodes.filter(isClients).map((n) => n.id));
   if (!ids.size) return nodes;
   const traffic = new Map<string, number>();
   const entry = new Map<string, Set<string>>();
+  const routes = new Map<string, Set<string>>();
   for (const e of edges) {
     if (!ids.has(e.source)) continue;
     traffic.set(e.source, (traffic.get(e.source) ?? 0) + e.rate_bps);
-    if (!ids.has(e.target)) entry.set(e.target, new Set([...(entry.get(e.target) ?? []), ...(e.ports ?? [])]));
+    const to = e.forwarded ? routes : entry;
+    if (!ids.has(e.target)) to.set(e.target, new Set([...(to.get(e.target) ?? []), ...(e.ports ?? [])]));
   }
+  const byPort = (s?: Set<string>) => [...(s ?? [])].sort((a, b) => Number(a.split('/')[1]) - Number(b.split('/')[1])).join(',');
   const top = nodes.filter((n) => !n.parent_id);
   const kinds = top.filter((n) => ids.has(n.id)).sort((a, b) => (traffic.get(b.id) ?? 0) - (traffic.get(a.id) ?? 0) || a.key.localeCompare(b.key));
   const region = kinds.length > 0 && kinds.length < top.length;
@@ -322,8 +326,10 @@ export function clientsRegion(nodes: Node[], edges: Edge[]): Node[] {
         ...(region && rank.has(n.id) ? { parent_id: clientsId, key: rank.get(n.id)! } : {}),
         attributes: { ...n.attributes, total: fmtRate(traffic.get(n.id) ?? 0) },
       };
-    const ports = [...(entry.get(n.id) ?? [])].sort((a, b) => Number(a.split('/')[1]) - Number(b.split('/')[1]));
-    return ports.length ? { ...n, attributes: { ...n.attributes, entry: ports.join(',') } } : n;
+    const [ports, routed] = [byPort(entry.get(n.id)), byPort(routes.get(n.id))];
+    return ports || routed
+      ? { ...n, attributes: { ...n.attributes, ...(ports && { entry: ports }), ...(routed && { routes: routed }) } }
+      : n;
   });
   if (!region) return out;
   const frame: Node = {
@@ -387,13 +393,15 @@ export function portChips(e: Edge) {
 // address on one says "via wg0" on the map; the panel lists every interface.
 const overlay = /^(wg|tun|tap|tailscale|nb|wt\d|zt|vxlan|flannel|cilium|cali|weave|ipsec|ppp|gre|nebula)/;
 
-export function viaChips(e: Edge) {
-  return (e.via ?? []).filter((v) => overlay.test(v)).map((v) => `via ${v}`);
+// routeChips says how a link gets there: forwarded by a gateway, or via an
+// overlay interface.
+export function routeChips(e: Edge) {
+  return [...(e.forwarded ? ['forwarded'] : []), ...(e.via ?? []).filter((v) => overlay.test(v)).map((v) => `via ${v}`)];
 }
 
 // edgeLabel is the label's text; it also sizes ELK's label box.
 export function edgeLabel(e: Edge) {
-  return [e.name, ...portChips(e), ...viaChips(e)].filter(Boolean).join(' ');
+  return [e.name, ...portChips(e), ...routeChips(e)].filter(Boolean).join(' ');
 }
 
 // layout places a view's nodes and routes its links with ELK in a worker.

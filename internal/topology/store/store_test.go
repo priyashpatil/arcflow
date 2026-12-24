@@ -390,11 +390,11 @@ func TestClients(t *testing.T) {
 	if !slices.Equal(names, []string{"Internet clients", "VPN clients"}) {
 		t.Errorf("clients nodes %q", names)
 	}
-	var vpn uuid.UUID
-	pool.QueryRow(ctx, `SELECT id FROM nodes WHERE key = 'external:lab/clients/vpn'`).Scan(&vpn)
+	var gw uuid.UUID
+	pool.QueryRow(ctx, `SELECT id FROM nodes WHERE key = 'host:lab/gw-1'`).Scan(&gw)
 	for _, l := range links {
-		if l.Conn.Direction == "forwarded" && l.FromHost != vpn {
-			t.Errorf("forwarded link from host %v, want the clients node %v", l.FromHost, vpn)
+		if l.Conn.Direction == "forwarded" && l.FromHost != gw {
+			t.Errorf("forwarded link from host %v, want the router %v", l.FromHost, gw)
 		}
 	}
 }

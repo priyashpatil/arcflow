@@ -52,6 +52,7 @@ type NodeRef struct {
 	NodeID uuid.UUID `json:"node_id"`
 	Key    string    `json:"key"`
 	Name   string    `json:"name"`
+	Host   string    `json:"host,omitempty" doc:"The host a per-host workload sits on"`
 }
 
 // EdgeRow is a discovered edge with its live traffic.
@@ -481,7 +482,13 @@ func (s *Server) ref(ctx context.Context, id uuid.UUID) (NodeRef, bool) {
 	if err != nil {
 		return NodeRef{NodeID: id}, false
 	}
-	return NodeRef{NodeID: n.ID, Key: n.Key, Name: n.Name}, true
+	r := NodeRef{NodeID: n.ID, Key: n.Key, Name: n.Name}
+	if n.Type == "workload" && n.ParentID.Valid {
+		if h, err := s.q.GetNode(ctx, n.ParentID.UUID); err == nil && h.Type == "host" {
+			r.Host = h.Name
+		}
+	}
+	return r, true
 }
 
 func parseRange(s string) (time.Duration, error) {

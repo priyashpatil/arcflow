@@ -524,3 +524,51 @@ func TestZone(t *testing.T) {
 		}
 	}
 }
+
+// Clients a gateway forwards reach their destination through it: one leg
+// from the clients to the gateway, one on to the destination, both marked
+// forwarded. Clients that reach a service directly link straight to it.
+func TestForwardedThroughGateway(t *testing.T) {
+	pool := testPool(t)
+	st := topology.Structure{
+		Hosts: []topology.Host{
+			{Network: "lab", Name: "gw-1", Addrs: []string{"10.0.0.5"}},
+			{Network: "lab", Name: "app-1", Addrs: []string{"10.0.0.21"}},
+		},
+		Workloads: []topology.Workload{
+			{Network: "lab", Host: "app-1", Key: "compose/app/web", Kind: "compose", Name: "web", Endpoints: []string{"lab/10.0.0.21/tcp/443"}},
+		},
+		Conns: []topology.Conn{
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.21", Port: 443, Client: "vpn"},
+			{Network: "lab", Host: "app-1", Workload: "compose/app/web", Proto: "tcp", Direction: "inbound", Peer: "public", Port: 443, Client: "internet"},
+		},
+	}
+	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(context.Background(), st, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	h := Evaluate(g, snapshot(g, links), 0)
+	edges := func(depth int) map[string]bool {
+		top, err := Build(g, h, Request{Lens: LensService, Depth: depth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := map[string]string{}
+		for _, n := range top.Nodes {
+			name[n.ID] = n.Name
+		}
+		out := map[string]bool{}
+		for _, e := range top.Edges {
+			if e.RateBps != 1000 {
+				t.Errorf("%s -> %s carries %v B/s, want the forwarded flow's 1000", name[e.Source], name[e.Target], e.RateBps)
+			}
+			out[name[e.Source]+" -> "+name[e.Target]] = e.Forwarded
+		}
+		return out
+	}
+	want := map[string]bool{"VPN clients -> gw-1": true, "gw-1 -> web": true, "Internet clients -> web": false}
+	if got := edges(2); !maps.Equal(got, want) {
+		t.Errorf("edges %v, want %v", got, want)
+	}
+}

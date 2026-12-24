@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { ArrowLeftRight, Box, Cloud, Cog, Database, Gauge, Globe, Layers, Network, Router, Server, Share2, X } from 'lucide-react';
+import { ArrowLeftRight, Box, Cloud, Cog, Database, Gauge, Globe, Layers, Network, Router, Server, Share2, Users, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Node, SparkPoint } from '../api';
 
@@ -112,6 +112,9 @@ export function TypeIcon({ type, category, size = 18 }: { type: string; category
   return <Icon size={size} strokeWidth={1.75} />;
 }
 
+// typeName is a node's type as the map names it: clients are externals.
+export const typeName = (n: Pick<Node, 'type' | 'attributes'>) => (n.attributes?.clients ? 'clients' : n.type);
+
 // NodeIcon shows the node's icon URL through <img> only, falling back to a
 // generic shape by category or type when it is missing or fails to load. A
 // named outside service without one gets a tile with its organization's
@@ -127,6 +130,7 @@ export function NodeIcon({
   const url = node.icon_url;
   const org = node.type === 'external' ? (node.attributes?.org ?? '') : '';
   if (!url || failed === url) {
+    if (node.attributes?.clients) return <Users size={size} strokeWidth={1.75} />;
     if (!org || org === 'Internet') return <TypeIcon type={node.type} category={node.category} size={size} />;
     let h = 0;
     for (const c of org) h = (h * 31 + c.charCodeAt(0)) % 360;

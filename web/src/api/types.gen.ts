@@ -186,6 +186,10 @@ export type Edge = {
     aggregate: boolean;
     connections: number;
     edge_ids: Array<string> | null;
+    /**
+     * Clients' traffic a host routes on: the leg from the clients to that host, or from it to the destination
+     */
+    forwarded: boolean;
     id: string;
     name: string | null;
     ports: Array<string> | null;
@@ -466,6 +470,10 @@ export type NodeOverrides = {
 };
 
 export type NodeRef = {
+    /**
+     * The host a per-host workload sits on
+     */
+    host?: string;
     key: string;
     name: string;
     node_id: string;

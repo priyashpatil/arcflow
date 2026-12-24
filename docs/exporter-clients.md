@@ -66,7 +66,8 @@ curl -fsS 10.0.0.5:9810/metrics | grep -c 'peer="100\.'
 
 The first count is above 0 once a client connects; the second is 0. On the
 map, "VPN clients" sits left of the network, and the services they reach
-show an entry badge with the port.
+show an entry badge with the port. Traffic the gateway forwards runs
+through it, marked forwarded, and its badge says "routes".
 
 ## Troubleshooting
 

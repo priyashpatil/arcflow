@@ -121,6 +121,7 @@ type Edge struct {
 	Connections int         `json:"connections"`
 	Status      string      `json:"status" enum:"healthy,stale"`
 	Aggregate   bool        `json:"aggregate"`
+	Forwarded   bool        `json:"forwarded" doc:"Clients' traffic a host routes on: the leg from the clients to that host, or from it to the destination"`
 	// Reported says a host that reports its traffic had a sample, for
 	// replay frames; live polls mark such hosts stale instead.
 	Reported bool `json:"-"`
@@ -524,8 +525,48 @@ type edgeAgg struct {
 	reported  bool
 }
 
+type aggKey struct {
+	src, dst  string
+	forwarded bool
+}
+
 func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int) []Edge {
-	aggs := map[[2]string]*edgeAgg{}
+	aggs := map[aggKey]*edgeAgg{}
+	end := func(n *GNode, host uuid.UUID) *vnode {
+		if v := b.rep(n, host); v != nil {
+			return v
+		}
+		return b.stub(n, host, parentAnc, stubs, &budget)
+	}
+	add := func(src, dst *vnode, e *GEdge, p HostPair, forwarded, via bool) {
+		if src == nil || dst == nil || src == dst {
+			return
+		}
+		k := aggKey{src.id, dst.id, forwarded}
+		a := aggs[k]
+		if a == nil {
+			a = &edgeAgg{src: src, dst: dst, ids: map[uuid.UUID]bool{}, ports: map[string]bool{}, via: map[string]bool{}}
+			aggs[k] = a
+		}
+		a.ids[e.ID] = true
+		port := e.Proto
+		if e.Port != 0 {
+			port += "/" + strconv.Itoa(e.Port)
+		}
+		a.ports[port] = true
+		if via {
+			for _, v := range p.Via {
+				a.via[v] = true
+			}
+		}
+		a.reported = a.reported || b.reported(p)
+		tr := b.h.Live.Pairs[live.Pair{Edge: e.ID, FromHost: p.From, ToHost: p.To}]
+		a.traffic.RateBps += tr.RateBps
+		a.traffic.Connections += tr.Connections
+		if src.stub || dst.stub || src.g.ID != e.From || dst.g.ID != e.To {
+			a.aggregate = true
+		}
+	}
 	for _, e := range b.g.Edges {
 		pairs := b.g.Pairs[e.ID]
 		if len(pairs) == 0 {
@@ -533,53 +574,37 @@ func (b *builder) edges(parentAnc []*GNode, stubs map[string]*vnode, budget int)
 		}
 		from, to := b.g.Nodes[e.From], b.g.Nodes[e.To]
 		for _, p := range pairs {
-			src, dst := b.rep(from, p.From), b.rep(to, p.To)
-			if src == nil && dst == nil {
+			if b.rep(from, p.From) == nil && b.rep(to, p.To) == nil {
 				continue
 			}
-			if src == nil {
-				src = b.stub(from, p.From, parentAnc, stubs, &budget)
+			src, dst := end(from, p.From), end(to, p.To)
+			// Clients' traffic a host routes on runs through that host: from
+			// the clients to it, then on to the destination, unless both
+			// sit in one box.
+			if gw := b.g.Nodes[p.From]; from.Attrs["clients"] != "" && gw != nil && gw.Type == "host" {
+				if g := end(gw, gw.ID); g != nil && g != dst {
+					add(src, g, e, p, true, false)
+					add(g, dst, e, p, true, true)
+					continue
+				}
 			}
-			if dst == nil {
-				dst = b.stub(to, p.To, parentAnc, stubs, &budget)
-			}
-			if src == nil || dst == nil || src == dst {
-				continue
-			}
-			k := [2]string{src.id, dst.id}
-			a := aggs[k]
-			if a == nil {
-				a = &edgeAgg{src: src, dst: dst, ids: map[uuid.UUID]bool{}, ports: map[string]bool{}, via: map[string]bool{}}
-				aggs[k] = a
-			}
-			a.ids[e.ID] = true
-			port := e.Proto
-			if e.Port != 0 {
-				port += "/" + strconv.Itoa(e.Port)
-			}
-			a.ports[port] = true
-			for _, v := range p.Via {
-				a.via[v] = true
-			}
-			a.reported = a.reported || b.reported(p)
-			tr := b.h.Live.Pairs[live.Pair{Edge: e.ID, FromHost: p.From, ToHost: p.To}]
-			a.traffic.RateBps += tr.RateBps
-			a.traffic.Connections += tr.Connections
-			if src.stub || dst.stub || src.g.ID != e.From || dst.g.ID != e.To {
-				a.aggregate = true
-			}
+			add(src, dst, e, p, false, true)
 		}
 	}
 	out := []Edge{}
-	for _, k := range slices.SortedFunc(maps.Keys(aggs), func(x, y [2]string) int {
-		return strings.Compare(x[0]+x[1], y[0]+y[1])
+	for _, k := range slices.SortedFunc(maps.Keys(aggs), func(x, y aggKey) int {
+		return cmp.Or(strings.Compare(x.src+x.dst, y.src+y.dst), cmp.Compare(btoi(x.forwarded), btoi(y.forwarded)))
 	}) {
 		a := aggs[k]
 		ids := slices.SortedFunc(maps.Keys(a.ids), func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+		id := a.src.id + ">" + a.dst.id
+		if k.forwarded {
+			id += ">forwarded"
+		}
 		e := Edge{
-			ID: viewID(a.src.id + ">" + a.dst.id), Source: a.src.id, Target: a.dst.id, EdgeIDs: ids,
+			ID: viewID(id), Source: a.src.id, Target: a.dst.id, EdgeIDs: ids,
 			Ports: slices.Sorted(maps.Keys(a.ports)), Via: append([]string{}, slices.Sorted(maps.Keys(a.via))...), RateBps: a.traffic.RateBps, Connections: a.traffic.Connections,
-			Status: StatusHealthy, Aggregate: a.aggregate, Reported: a.reported,
+			Status: StatusHealthy, Aggregate: a.aggregate, Forwarded: k.forwarded, Reported: a.reported,
 		}
 		if b.status(a.src) == StatusStale || b.status(a.dst) == StatusStale {
 			e.Status = StatusStale
@@ -753,6 +778,13 @@ func (b *builder) icon(n *GNode) *string {
 	}
 	u := strings.TrimRight(b.req.IconBase, "/") + "/" + name + ".svg"
 	return &u
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func setOf(ids []uuid.UUID) map[uuid.UUID]bool {
