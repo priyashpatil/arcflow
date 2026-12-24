@@ -18,6 +18,7 @@ import {
   Empty,
   ErrorBox,
   errorText,
+  fmtClock,
   fmtRate,
   fmtSince,
   fmtTime,
@@ -29,6 +30,7 @@ import {
   Status,
 } from '../components/ui';
 import type { Selection } from '../map/Canvas';
+import type { ReplayWindow } from '../map/Replay';
 import { isUnix } from '../map/layout';
 import { inside } from '../map/nodes';
 import type { Lens } from '../prefs';
@@ -42,13 +44,29 @@ type Props = {
   onPickAlert?: (a: MapAlert) => void;
   nodes: Node[];
   edges: Edge[];
-  // onSelect selects a node or link on the map and opens its panel.
+  // onSelect selects a node or link on the map and opens its panel;
+  // onOpen goes to a stored node the view doesn't show.
   onSelect: (s: Selection) => void;
+  onOpen: (nodeId: string) => void;
   canEdit: boolean;
   live: boolean; // false while replaying
+  // replay: the replayed window, and the frame shown.
+  replay?: ReplayWindow & { at?: string };
   lens: Lens;
   onClose: () => void;
 };
+
+// spark picks a detail chart: the last hour, or while replaying the hour or
+// window to the replay's end, with the frame shown marked.
+function spark(replay: Props['replay']) {
+  if (!replay) return { title: 'Traffic, last hour', query: {} };
+  const minutes = Math.max(60, replay.minutes);
+  return {
+    title: `Traffic, ${minutes > 60 ? `${minutes / 60} hours` : 'hour'} to ${fmtClock(replay.to)}`,
+    query: { range: `${minutes}m`, to: replay.to },
+    mark: replay.at,
+  };
+}
 
 export function DetailPanel(p: Props) {
   // Escape closes the panel, unless it is closing a menu or sheet first, or
@@ -160,6 +178,7 @@ function AlertsPanel({ alerts, onPick }: { alerts: MapAlert[]; onPick: (a: MapAl
           <div className="sub">{plural(alerts.length, 'alert')} in this view</div>
         </div>
       </header>
+      {alerts.length === 0 && <Empty>No firing alerts in this view.</Empty>}
       <ul className="list alert-list">
         {alerts.map((a) => {
           const n = notes.get(a.id);
@@ -207,8 +226,12 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-function NodePanel({ node, nodes, edges, canEdit, lens, onSelect }: Props & { node: Node }) {
-  const detail = useQuery({ ...getNodeOptions({ path: { id: node.node_id } }), refetchOnMount: 'always' });
+function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay }: Props & { node: Node }) {
+  const chart = spark(replay);
+  const detail = useQuery({
+    ...getNodeOptions({ path: { id: node.node_id }, query: { lens, ...chart.query } }),
+    refetchOnMount: 'always',
+  });
   const d = detail.data;
   const [alert, setAlert] = useState<Alert>();
   if (alert) {
@@ -234,6 +257,11 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect }: Props & { no
           </div>
         </div>
       </header>
+      {node.attributes?.match === 'likely' && (
+        <p className="muted">
+          A guess: this network holds only {node.attributes.provider}'s published IP ranges, but no range holds all of it.
+        </p>
+      )}
       {node.child_count > 0 && node.type !== 'stub' && (
         <Link
           to="/"
@@ -246,8 +274,8 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect }: Props & { no
       {detail.error ? <ErrorBox error={detail.error} /> : !d ? <Empty>Loading...</Empty> : null}
       {d && (
         <>
-          <Section title="Traffic, last hour">
-            <Sparkline points={d.sparkline.rate_bps} />
+          <Section title={chart.title}>
+            <Sparkline points={d.sparkline.rate_bps} mark={chart.mark} />
           </Section>
           {canEdit && <NodeOverridesForm key={d.id + JSON.stringify(d.overrides)} detail={d} />}
           {(d.alerts?.length ?? 0) > 0 && (
@@ -276,7 +304,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect }: Props & { no
           )}
           {(d.edges?.length ?? 0) > 0 && (
             <Section title="Links">
-              <LinkGroups node={node} links={d.edges!} nodes={nodes} edges={edges} onSelect={onSelect} />
+              <LinkGroups node={node} links={d.edges!} nodes={nodes} edges={edges} onSelect={onSelect} onOpen={onOpen} />
             </Section>
           )}
           <Section title="Discovered">
@@ -300,8 +328,16 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect }: Props & { no
 
 // LinkGroups lists a node's links by direction, then by the node at the
 // other end, each peer with its total and a chip per port. A peer on the map
-// selects it; a chip selects the map link that carries it.
-function LinkGroups(p: { node: Node; links: EdgeLink[]; nodes: Node[]; edges: Edge[]; onSelect: (s: Selection) => void }) {
+// selects it, and one off it opens the way to it; a chip selects the map
+// link that carries it.
+function LinkGroups(p: {
+  node: Node;
+  links: EdgeLink[];
+  nodes: Node[];
+  edges: Edge[];
+  onSelect: (s: Selection) => void;
+  onOpen: (nodeId: string) => void;
+}) {
   const onMap = (id: string) => p.nodes.find((n) => n.node_id === id && n.type !== 'stub');
   const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
   const groups = (['out', 'in'] as const).map((dir) => {
@@ -335,15 +371,13 @@ function LinkGroups(p: { node: Node; links: EdgeLink[]; nodes: Node[]; edges: Ed
                     <li key={peer.id} className="peer">
                       <div className="peer-head">
                         <Icon size={14} aria-label={g.dir === 'out' ? 'to' : 'from'} />
-                        {n ? (
-                          <button className="link name" title={`${peer.name}: show it on the map`} onClick={() => p.onSelect({ kind: 'node', id: n.id })}>
-                            {shortName(peer.name)}
-                          </button>
-                        ) : (
-                          <span className="name" title={peer.name}>
-                            {shortName(peer.name)}
-                          </span>
-                        )}
+                        <button
+                          className="link name"
+                          title={`${peer.name}: ${n ? 'show it on the map' : 'open the way to it on the map'}`}
+                          onClick={() => (n ? p.onSelect({ kind: 'node', id: n.id }) : p.onOpen(peer.id))}
+                        >
+                          {shortName(peer.name)}
+                        </button>
                         <small>{linkAmount({ proto: peer.unix ? 'unix' : 'tcp', rate_bps: peer.rate, connections: peer.conns })}</small>
                       </div>
                       <div className="chips">
@@ -479,7 +513,7 @@ const linkAmount = (l: { proto: string; rate_bps: number; connections: number })
 // EdgePanel shows a map link, which may combine several stored edges: the
 // totals and chart cover all of them; Discovered and Presentation the one
 // picked.
-function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
+function EdgePanel({ edge, nodes, canEdit, live, replay }: Props & { edge: Edge }) {
   const ids = edge.edge_ids ?? [];
   const [pick, setPick] = useState(0);
   const id = ids[Math.min(pick, ids.length - 1)];
@@ -487,8 +521,9 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
   // already summed, stand.
   const rest = ids.filter((x) => x !== id).slice(0, 100);
   const partial = ids.length > rest.length + 1;
+  const chart = spark(replay);
   const detail = useQuery({
-    ...getEdgeOptions({ path: { id: id ?? '' }, ...(rest.length ? { query: { with: rest } } : {}) }),
+    ...getEdgeOptions({ path: { id: id ?? '' }, query: { ...chart.query, ...(rest.length ? { with: rest } : {}) } }),
     enabled: !!id,
     refetchOnMount: 'always',
   });
@@ -535,8 +570,8 @@ function EdgePanel({ edge, nodes, canEdit, live }: Props & { edge: Edge }) {
       {d && (
         <>
           {!unix && (
-            <Section title="Traffic, last hour">
-              <Sparkline points={d.sparkline.rate_bps} now={live && !partial ? rate : undefined} />
+            <Section title={chart.title}>
+              <Sparkline points={d.sparkline.rate_bps} now={live && !partial ? rate : undefined} mark={chart.mark} />
               {partial && <p className="muted">The chart and lists cover 101 of the {ids.length} links.</p>}
             </Section>
           )}

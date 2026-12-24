@@ -73,6 +73,35 @@ export function liftExternals(nodes: Node[]): Node[] {
   });
 }
 
+// hereId is the frame frameMembers draws around a network's members.
+export const hereId = '~here';
+
+// frameMembers frames the members of the network a view is inside, when
+// something outside it shows beside them: its externals, and stubs for
+// what lies beyond the view. They then sit outside the frame, as when the
+// network is opened in place.
+export function frameMembers(nodes: Node[], here?: { node_id: string; name: string; type: string }): Node[] {
+  if (here?.type !== 'network') return nodes;
+  const outside = (n: Node) => n.type === 'external' || n.type === 'stub';
+  const top = nodes.filter((n) => !n.parent_id);
+  const members = top.filter((n) => !outside(n)).length;
+  if (members === 0 || members === top.length) return nodes;
+  const frame: Node = {
+    id: hereId,
+    node_id: here.node_id,
+    key: '',
+    type: 'network',
+    parent_id: null,
+    name: here.name,
+    icon_url: null,
+    status: 'healthy',
+    collapsed: false,
+    child_count: members,
+    alert_count: 0,
+  };
+  return [frame, ...nodes.map((n) => (n.parent_id || outside(n) ? n : { ...n, parent_id: hereId }))];
+}
+
 // placeStubs puts each stub in the innermost frame holding everything it
 // links to, so it sits next to them instead of outside the frame.
 export function placeStubs(nodes: Node[], edges: Edge[]): Node[] {

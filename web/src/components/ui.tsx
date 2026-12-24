@@ -42,7 +42,8 @@ export function Sheet({ children, narrow }: { children: ReactNode; narrow?: bool
   );
 }
 
-// Menu is a button with a dropdown that closes on an outside click or Escape.
+// Menu is a button with a dropdown that closes on an outside click or
+// Escape; that Escape does nothing else, such as closing a panel.
 export function Menu(props: {
   title: string;
   button: ReactNode;
@@ -55,12 +56,16 @@ export function Menu(props: {
   useEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => !ref.current?.contains(e.target as Element) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setOpen(false);
+    };
     addEventListener('pointerdown', down);
-    addEventListener('keydown', key);
+    addEventListener('keydown', key, true);
     return () => {
       removeEventListener('pointerdown', down);
-      removeEventListener('keydown', key);
+      removeEventListener('keydown', key, true);
     };
   }, [open]);
   return (
@@ -208,8 +213,9 @@ export function fmtClock(s: string, opts: { seconds?: boolean; date?: boolean } 
 }
 
 // Sparkline charts whole steps; now, the live rate, extends the line to the
-// present so its end matches the figure shown beside it.
-export function Sparkline({ points, now }: { points?: SparkPoint[] | null; now?: number }) {
+// present so its end matches the figure shown beside it. mark draws a line
+// at a time, such as a replayed frame's, with the value there.
+export function Sparkline({ points, now, mark }: { points?: SparkPoint[] | null; now?: number; mark?: string }) {
   const pts = [...(points ?? [])];
   if (pts.length && now != null) pts.push({ t: new Date().toISOString(), v: now });
   if (pts.length < 2) return <Empty>No traffic history</Empty>;
@@ -217,16 +223,22 @@ export function Sparkline({ points, now }: { points?: SparkPoint[] | null; now?:
   const w = 300;
   const h = 56;
   const d = pts.map((p, i) => `${(i / (pts.length - 1)) * w},${h - (p.v / max) * (h - 4) - 2}`).join(' L');
+  const [t0, t1] = [Date.parse(pts[0].t), Date.parse(pts[pts.length - 1].t)];
+  const m = mark ? Date.parse(mark) : NaN;
+  const mx = m >= t0 && m <= t1 && t1 > t0 ? ((m - t0) / (t1 - t0)) * w : undefined;
+  const at = mx != null ? pts.findLast((p) => Date.parse(p.t) <= m) : undefined;
+  const shown = at ?? pts[pts.length - 1];
   return (
     <div className="spark">
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
         <path d={`M0,${h} L${d} L${w},${h} Z`} className="area" />
         <path d={`M${d}`} className="line" />
+        {mx != null && <line x1={mx} x2={mx} y1={0} y2={h} className="mark" />}
       </svg>
       <div className="spark-legend">
         <span>peak {fmtRate(max)}</span>
         <span>
-          {fmtClock(pts[pts.length - 1].t)} {fmtRate(pts[pts.length - 1].v)}
+          {fmtClock(mark && at ? mark : shown.t)} {fmtRate(shown.v)}
         </span>
       </div>
     </div>

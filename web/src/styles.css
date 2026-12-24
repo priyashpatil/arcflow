@@ -561,7 +561,7 @@ button.link {
   color: var(--down);
   border-color: rgba(242, 106, 106, 0.4);
 }
-.alerts-chip {
+.alerts-chip.firing {
   color: var(--down);
   border-color: rgba(242, 106, 106, 0.4);
 }
@@ -700,6 +700,9 @@ label.check small {
 }
 .card:hover {
   border-color: #4a4e58;
+}
+.card.likely {
+  border-style: dashed;
 }
 .card.stack {
   box-shadow:
@@ -970,6 +973,15 @@ label.check small {
   min-width: 72px;
 }
 
+/* With the detail panel open, banners and the replay bar centre in the
+   canvas left of it. */
+@media (min-width: 761px) {
+  .map.has-panel :is(.notices, .replay) {
+    left: calc((100% - 424px) / 2);
+    width: min(640px, calc(100% - 448px));
+  }
+}
+
 /* detail panel */
 .panel {
   position: absolute;
@@ -1183,6 +1195,12 @@ button.link-chip:focus-visible {
   fill: none;
   stroke: var(--flow);
   stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.spark .mark {
+  stroke: var(--text);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
   vector-effect: non-scaling-stroke;
 }
 .spark-legend {

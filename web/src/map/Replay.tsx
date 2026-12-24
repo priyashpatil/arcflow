@@ -104,6 +104,7 @@ export function ReplayBar({
       </select>
       <input
         type="range"
+        name="replay-time"
         min={0}
         max={Math.max(0, rp.list.length - 1)}
         value={rp.index}

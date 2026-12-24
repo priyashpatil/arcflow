@@ -197,13 +197,21 @@ function AlertBadge({ n }: { n: Node }) {
 export const alertsText = (n: Node) =>
   `${plural(n.alert_count, 'firing alert')}${n.alert_severity ? `, most severe ${n.alert_severity}` : ''}`;
 
-const kind = (n: Node, lens: Lens) => (n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : n.type);
+const kind = (n: Node, lens: Lens) =>
+  n.collapsed && n.child_count > 0 ? `${n.type} · ${inside(n, lens)}` : likely(n) ? `${n.type} · a guess` : n.type;
+
+// likely: an external named after the one provider whose ranges its network
+// holds, though no range holds all of it.
+const likely = (n: Node) => n.attributes?.match === 'likely';
 
 export function CardNode({ data, selected }: NodeProps<MapNode>) {
   const n = data.node;
   const stack = (n.type === 'group' || n.type === 'network') && n.collapsed;
   return (
-    <div className={`card ${n.status} ${stack ? 'stack' : ''} ${selected ? 'selected' : ''}`}>
+    <div
+      className={`card ${n.status} ${stack ? 'stack' : ''} ${likely(n) ? 'likely' : ''} ${selected ? 'selected' : ''}`}
+      title={likely(n) ? `Guessed from ${n.attributes!.provider}'s published IP ranges` : undefined}
+    >
       <Handles dir={data.dir} />
       <ToggleButton data={data} />
       <span className="icon">
