@@ -881,16 +881,21 @@ function Canvas(props: {
   }, [shape]); // shape stands for nodes, edges, frames, and direction
 
   // place moves a new layout of the same view by the map's shift, and after
-  // an expand or collapse changes the shift so the toggled node's top-left
-  // stays where it was on screen, under the pointer. The camera stays put;
-  // the cards its new size pushes aside move.
+  // an expand or collapse changes the shift so a card stays where it was on
+  // screen: the selected card when it shows and stays, so the reader keeps
+  // what they are looking at, else the toggled node's top-left, under the
+  // pointer. The camera stays put; the cards around it move.
   const shift = useRef({ x: 0, y: 0 });
   const place = (g: Gen): Gen => {
     const held = anchor.current;
     if (fitted.current !== `${g.scope}|${direction}`) shift.current = { x: 0, y: 0 };
     else if (held && !held.fit && prev.current) {
-      const a = absolute(prev.current, held.id);
-      const b = absolute(g, held.id);
+      const was = prev.current;
+      const keep = [sel?.kind === 'node' && shows(was, sel.id) ? sel.id : undefined, held.id].find(
+        (id) => id && absolute(was, id) && absolute(g, id),
+      );
+      const a = keep && absolute(was, keep);
+      const b = keep && absolute(g, keep);
       if (a && b) shift.current = { x: a.x - b.x, y: a.y - b.y };
     }
     const { x: dx, y: dy } = shift.current;
@@ -951,11 +956,11 @@ function Canvas(props: {
     return { xs, ys };
   };
   // fit shows the whole map, or with floor no smaller than that scale: a
-  // map too large for it starts at the head of the network it is about, the
-  // one just opened, the view's own, or the largest open, with the network
-  // and the services outside it framed together when they fit, else moved
-  // so the head of Outside shows, where traffic goes; the rest a pan away.
-  // The Fit button shows the whole map at any scale.
+  // map too large for it shows the network it is about, the one just
+  // opened, the view's own, or the largest open, with the head of Outside,
+  // where traffic goes, when both fit; else it starts at the network's
+  // top-left, with Outside's header too when that fits beside it, the rest
+  // a pan away. The Fit button shows the whole map at any scale.
   const fit = (g: Gen, floor = 0, about?: string) => {
     const { xs, ys } = bounds(g);
     if (!xs.length) return;
@@ -987,11 +992,11 @@ function Canvas(props: {
       ];
       if (fits(hx, hy)) return frame(hx, hy, 1.1, floor);
     } else if (fits(bx, by)) return frame(bx, by, 1.1, floor);
-    let [vx, vy] = [x0 - b.x * floor, y0 - b.y * floor];
-    if (head) {
-      vx = Math.min(vx, a.x1 - (head.x + head.width) * floor);
-      vy = Math.min(vy, a.y1 - (head.y + head.height) * floor);
-    }
+    // Anchored at the top-left, not centred, so each layout of the view
+    // opens on the same corner.
+    let [left, top] = [b.x, b.y];
+    if (head && fits([b.x, head.x + head.width], [b.y, head.y, head.y + 48])) [left, top] = [Math.min(b.x, head.x), Math.min(b.y, head.y)];
+    const [vx, vy] = [x0 - left * floor, y0 - top * floor];
     flow.setViewport({ x: vx, y: vy, zoom: floor }, { duration: 320 });
   };
 
@@ -1129,6 +1134,9 @@ function Canvas(props: {
           deletable: false,
           data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge, onPick: pickEdge },
           zIndex: sel?.id === e.id ? 2 : 1,
+          // Out of the page's own tab sequence, which follows the DOM: only
+          // the map's order reaches a link, after every card (see tabOrder).
+          domAttributes: { tabIndex: -1 },
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -1191,7 +1199,8 @@ function Canvas(props: {
     const links = [...root.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex]')].sort(
       (p, q) => rank(p)[0] - rank(q)[0] || rank(p)[1] - rank(q)[1],
     );
-    const page = [...root.querySelectorAll<HTMLElement>('.react-flow__edge[tabindex], .react-flow__node[tabindex], .react-flow__node button')];
+    // The map's ends in the page's tab sequence, which links are out of.
+    const page = [...root.querySelectorAll<HTMLElement>('.react-flow__node[tabindex="0"], .react-flow__node button')];
     return { cards, links, order: [...cards, ...links], first: page[0], last: page.at(-1) };
   };
   // free is the part of the canvas nothing covers, in canvas pixels: left
@@ -1219,6 +1228,15 @@ function Canvas(props: {
     return out;
   };
 
+  // shows says a card lies whole in the free canvas.
+  const shows = (g: Gen, id: string) => {
+    const b = absolute(g, id);
+    if (!b || !wrap.current) return false;
+    const { x, y, zoom } = flow.getViewport();
+    const f = free();
+    const [l, t] = [b.x * zoom + x, b.y * zoom + y];
+    return l >= f.x0 && t >= f.y0 && l + b.width * zoom <= f.x1 && t + b.height * zoom <= f.y1;
+  };
   // showBox brings a box into the free canvas by the least pan, at the same
   // zoom, as keyboard focus does. A box too large to show whole gives way
   // to orElse, when given.
