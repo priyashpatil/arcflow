@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/priyashpatil/arcflow/internal/db"
@@ -328,5 +329,72 @@ func TestProviderExternals(t *testing.T) {
 	}
 	if len(links) != len(st.Conns) {
 		t.Errorf("replay resolved %d of %d connections", len(links), len(st.Conns))
+	}
+}
+
+// Clients from outside the network become one external per kind, linked to
+// the services they enter at, directly or through a gateway that forwards
+// them, and stay on the map though they own no address.
+func TestClients(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := New(pool, Windows{ArchiveAfter: 24 * time.Hour, Retention: 90 * 24 * time.Hour}, nil)
+	st := topology.Structure{
+		Hosts: []topology.Host{
+			{Network: "lab", Name: "gw-1", Addrs: []string{"10.0.0.5"}},
+			{Network: "lab", Name: "app-1", Addrs: []string{"10.0.0.21"}},
+		},
+		Workloads: []topology.Workload{
+			{Network: "lab", Host: "gw-1", Key: "systemd/gw-1/haproxy.service", Kind: "systemd", Name: "haproxy", Endpoints: []string{"lab/10.0.0.5/tcp/443"}},
+			{Network: "lab", Host: "app-1", Key: "compose/app/web", Kind: "compose", Name: "web", Endpoints: []string{"lab/10.0.0.21/tcp/443"}},
+		},
+		Conns: []topology.Conn{
+			{Network: "lab", Host: "gw-1", Workload: "systemd/gw-1/haproxy.service", Proto: "tcp", Direction: "inbound", Peer: "clients/vpn-clients", Port: 443, Client: "vpn"},
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.21", Port: 443, Client: "vpn"},
+			{Network: "lab", Host: "app-1", Workload: "compose/app/web", Proto: "tcp", Direction: "inbound", Peer: "public", Port: 443, Client: "internet"},
+		},
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	var links []Link
+	for i := range 2 { // the second poll must keep the clients
+		var err error
+		if links, err = s.Apply(ctx, st, now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := pool.Query(ctx, `SELECT e.key FROM edges e WHERE e.archived_at IS NULL ORDER BY e.key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var k string
+		rows.Scan(&k)
+		got = append(got, k)
+	}
+	want := []string{
+		"edge:external:lab/clients/internet|workload:lab/compose/app/web|tcp/443",
+		"edge:external:lab/clients/vpn|workload:lab/compose/app/web|tcp/443",
+		"edge:external:lab/clients/vpn|workload:lab/systemd/gw-1/haproxy.service|tcp/443",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("edges:\n got  %q\n want %q", got, want)
+	}
+	var names []string
+	r2, _ := pool.Query(ctx, `SELECT name FROM nodes WHERE key LIKE 'external:lab/clients/%' AND archived_at IS NULL ORDER BY name`)
+	for r2.Next() {
+		var n string
+		r2.Scan(&n)
+		names = append(names, n)
+	}
+	if !slices.Equal(names, []string{"Internet clients", "VPN clients"}) {
+		t.Errorf("clients nodes %q", names)
+	}
+	var vpn uuid.UUID
+	pool.QueryRow(ctx, `SELECT id FROM nodes WHERE key = 'external:lab/clients/vpn'`).Scan(&vpn)
+	for _, l := range links {
+		if l.Conn.Direction == "forwarded" && l.FromHost != vpn {
+			t.Errorf("forwarded link from host %v, want the clients node %v", l.FromHost, vpn)
+		}
 	}
 }

@@ -1,7 +1,7 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api';
 import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
 import type { Edge, Node, Topology } from '../api';
-import { midTrim, plural } from '../components/ui';
+import { fmtRate, midTrim, plural } from '../components/ui';
 import type { Direction } from '../prefs';
 
 const elk = new ELK({ workerFactory: () => new ElkWorker() });
@@ -287,6 +287,57 @@ export function outsideRegion(nodes: Node[], edges: Edge[]): Node[] {
     frame(outsideId, 'Outside', null, services),
     ...out.map((n) => named(rank.has(n.id) ? { ...n, key: rank.get(n.id)! } : n)),
   ];
+}
+
+// clientsId is the region clientsRegion draws around the kinds of client
+// that come in from outside the view's networks.
+export const clientsId = '~clients';
+export const isClients = (n: Node) => n.type === 'external' && !!n.attributes?.clients;
+
+// clientsRegion gathers the kinds of client beside the view's networks, such
+// as Internet and VPN clients, into one region apart from Outside, busiest
+// first, each with the total traffic of its links. Each card the clients
+// enter at gets the ports they reach as its entry attribute.
+export function clientsRegion(nodes: Node[], edges: Edge[]): Node[] {
+  const ids = new Set(nodes.filter(isClients).map((n) => n.id));
+  if (!ids.size) return nodes;
+  const traffic = new Map<string, number>();
+  const entry = new Map<string, Set<string>>();
+  for (const e of edges) {
+    if (!ids.has(e.source)) continue;
+    traffic.set(e.source, (traffic.get(e.source) ?? 0) + e.rate_bps);
+    if (!ids.has(e.target)) entry.set(e.target, new Set([...(entry.get(e.target) ?? []), ...(e.ports ?? [])]));
+  }
+  const top = nodes.filter((n) => !n.parent_id);
+  const kinds = top.filter((n) => ids.has(n.id)).sort((a, b) => (traffic.get(b.id) ?? 0) - (traffic.get(a.id) ?? 0) || a.key.localeCompare(b.key));
+  const region = kinds.length > 0 && kinds.length < top.length;
+  const rank = new Map(kinds.map((n, i) => [n.id, `${clientsId}/${String(i).padStart(4, '0')}`]));
+  const out = nodes.map((n) => {
+    if (ids.has(n.id))
+      return {
+        ...n,
+        ...(region && rank.has(n.id) ? { parent_id: clientsId, key: rank.get(n.id)! } : {}),
+        attributes: { ...n.attributes, total: fmtRate(traffic.get(n.id) ?? 0) },
+      };
+    const ports = [...(entry.get(n.id) ?? [])].sort((a, b) => Number(a.split('/')[1]) - Number(b.split('/')[1]));
+    return ports.length ? { ...n, attributes: { ...n.attributes, entry: ports.join(',') } } : n;
+  });
+  if (!region) return out;
+  const frame: Node = {
+    id: clientsId,
+    node_id: '',
+    key: clientsId,
+    type: 'external',
+    parent_id: null,
+    name: 'Clients',
+    icon_url: null,
+    status: 'healthy',
+    collapsed: false,
+    child_count: kinds.length,
+    alert_count: 0,
+    attributes: { caption: 'incoming' },
+  };
+  return [frame, ...out];
 }
 
 // placeStubs puts each stub in the innermost frame holding everything it

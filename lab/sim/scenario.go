@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/priyashpatil/arcflow/pkg/contract"
 )
 
 // Scenario is one simulated network, read from lab/scenarios/*.yaml.
@@ -56,13 +58,17 @@ type Device struct {
 
 // Connection is steady traffic from a client to a server.
 //
-// From is "<host>/<workload key>" or "public". To is "<host>:<port>",
-// "<ip>:<port>" for a peer without an exporter, or "public:<port>". Name is
-// the DNS name the client dialed a public server by, as the exporter's DNS
-// collector would learn it.
+// From is "<host>/<workload key>", or a client outside the network:
+// "public", an address, or "clients/<name>", a group an exporter's fold rule
+// publishes. To is "<host>:<port>", "<ip>:<port>" for a peer without an
+// exporter, or "public:<port>". Via is a host that forwards a client group's
+// traffic to To, masquerading it as its own address. Name is the DNS name
+// the client dialed a public server by, as the exporter's DNS collector
+// would learn it.
 type Connection struct {
 	From        string  `yaml:"from"`
 	To          string  `yaml:"to"`
+	Via         string  `yaml:"via"`
 	Name        string  `yaml:"name"`
 	Proto       string  `yaml:"proto"`
 	Count       int     `yaml:"connections"`
@@ -149,10 +155,13 @@ func (s *Scenario) validate() error {
 		if c.Count == 0 {
 			c.Count = 1
 		}
-		if c.From != "public" {
+		if !outsider(c.From) {
 			if _, _, err := s.workload(c.From); err != nil {
 				return fmt.Errorf("connection %d: %w", i, err)
 			}
+		}
+		if c.Via != "" && (s.host(c.Via) == nil || !strings.HasPrefix(c.From, contract.PeerClients)) {
+			return fmt.Errorf("connection %d: via needs a known host and a client group", i)
 		}
 		if _, err := s.resolve(c.To, c.Proto); err != nil {
 			return fmt.Errorf("connection %d: %w", i, err)
@@ -173,6 +182,13 @@ func (s *Scenario) validate() error {
 		}
 	}
 	return nil
+}
+
+// outsider reports whether a connection's From is a client outside the
+// network rather than a workload.
+func outsider(from string) bool {
+	_, err := netip.ParseAddr(from)
+	return from == contract.PeerPublic || strings.HasPrefix(from, contract.PeerClients) || err == nil
 }
 
 func (s *Scenario) host(name string) *Host {

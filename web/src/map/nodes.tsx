@@ -9,7 +9,7 @@ import {
   type Node as FlowNode,
   type NodeProps,
 } from '@xyflow/react';
-import { BellRing, ChevronDown, ChevronRight } from 'lucide-react';
+import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
@@ -204,6 +204,7 @@ export const alertsText = (n: Node) =>
 // its services; an outside service outside a frame of its organization
 // names the organization.
 const kind = (n: Node, lens: Lens, framed: boolean) => {
+  if (n.attributes?.clients) return `clients · ${n.attributes.total ?? fmtRate(0)}`;
   if (n.collapsed && n.child_count > 0) return n.attributes?.caption ?? `${n.type} · ${inside(n, lens)}`;
   if (likely(n)) return `${n.type} · a guess`;
   const o = n.attributes?.org;
@@ -235,7 +236,22 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
       </span>
       <i className="dot" title={n.status} />
       <AlertBadge n={n} />
+      <EntryBadge n={n} />
     </div>
+  );
+}
+
+// EntryBadge marks a card clients from outside the network come in at, with
+// the ports they reach.
+function EntryBadge({ n }: { n: Node }) {
+  const ports = n.attributes?.entry?.split(',') ?? [];
+  if (!ports.length) return null;
+  const shown = ports.map((p) => `:${p.split('/')[1]}`);
+  return (
+    <span className="entry-badge" title={`Entry point: clients come in on ${ports.map((p) => p.replace('/', ' ').toUpperCase()).join(', ')}`}>
+      <LogIn size={11} />
+      {shown.length > 2 ? `${shown.slice(0, 2).join(' ')} +${shown.length - 2}` : shown.join(' ')}
+    </span>
   );
 }
 

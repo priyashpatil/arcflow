@@ -518,6 +518,21 @@ func nodeSelectors(n NodeRow, edges []db.Edge, s *Server) []string {
 	case "workload":
 		return []string{labels(contract.LabelNetwork, network, contract.LabelWorkload, local)}
 	case "device", "external":
+		if n.Attributes["clients"] != "" {
+			// A peer such as public also names outbound series, so a kind of
+			// client is the very series its links carry.
+			var sel []string
+			for _, e := range edges {
+				for _, l := range s.polls.LinksOf(e.ID) {
+					c := l.Conn
+					sel = append(sel, labels(contract.LabelNetwork, network, contract.LabelHost, c.Host, contract.LabelWorkload, c.Workload,
+						contract.LabelDirection, c.Direction, contract.LabelPeer, c.Peer, contract.LabelPort, strconv.Itoa(c.Port)))
+				}
+			}
+			slices.Sort(sel)
+			sel = slices.Compact(sel)
+			return sel[:min(len(sel), maxSparkSeries)]
+		}
 		if n.Attributes["org"] == "" {
 			return []string{labels(contract.LabelNetwork, network, contract.LabelPeer, local)}
 		}

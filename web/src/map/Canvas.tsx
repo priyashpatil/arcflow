@@ -55,6 +55,8 @@ import {
   layout,
   liftExternals,
   outsideRegion,
+  clientsId,
+  clientsRegion,
   nodeSize,
   outsideId,
   zoneFrames,
@@ -877,8 +879,11 @@ function Canvas(props: {
   const nodes = useKeep(
     useMemo(
       () =>
-        outsideRegion(
-          zoneFrames(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1))),
+        clientsRegion(
+          outsideRegion(
+            zoneFrames(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1))),
+            data.edges ?? [],
+          ),
           data.edges ?? [],
         ),
       [data.nodes, data.edges, data.path],
@@ -1009,10 +1014,11 @@ function Canvas(props: {
   };
   // fit shows the whole map, or with floor no smaller than that scale: a
   // map too large for it shows the network it is about, the one just
-  // opened, the view's own, or the largest open, with the head of Outside,
-  // where traffic goes, when both fit; else it starts at the network's
-  // top-left, with Outside's header too when that fits beside it, the rest
-  // a pan away. The Fit button shows the whole map at any scale.
+  // opened, the view's own, or the largest open, with Clients, where
+  // traffic comes from, and the head of Outside, where it goes, as far as
+  // they fit; else it starts at the network's top-left, with Outside's
+  // header, or else Clients, too when that fits beside it, the rest a pan
+  // away. The Fit button shows the whole map at any scale.
   const fit = (g: Gen, floor = 0, about?: string) => {
     const { xs, ys } = bounds(g);
     if (!xs.length) return;
@@ -1025,11 +1031,19 @@ function Canvas(props: {
     const id = [about, open.includes(hereId) ? hereId : undefined, open.sort((p, q) => size(q) - size(p))[0]].find(
       (id) => id && g.boxes.has(id),
     );
-    const b = (id && absolute(g, id)) || { x, y, width: w, height: h };
+    let b = (id && absolute(g, id)) || { x, y, width: w, height: h };
     const f = free();
     const [x0, y0] = [Math.max(a.x0, f.x0 + 16), Math.max(a.y0, f.y0 + 16)];
     const fits = (xs: number[], ys: number[]) =>
       (Math.max(...xs) - Math.min(...xs)) * floor <= a.x1 - x0 && (Math.max(...ys) - Math.min(...ys)) * floor <= a.y1 - y0;
+    const c = !g.parents.get(clientsId) ? g.boxes.get(clientsId) : undefined;
+    if (c) {
+      const [cx, cy] = [
+        [Math.min(c.x, b.x), Math.max(c.x + c.width, b.x + b.width)],
+        [Math.min(c.y, b.y), Math.max(c.y + c.height, b.y + b.height)],
+      ];
+      if (fits(cx, cy)) b = { x: cx[0], y: cy[0], width: cx[1] - cx[0], height: cy[1] - cy[0] };
+    }
     const o = !g.parents.get(outsideId) ? g.boxes.get(outsideId) : undefined;
     // The head of Outside: its first cards.
     const head = o && { x: o.x, y: o.y, width: Math.min(o.width, 300), height: Math.min(o.height, 220) };
@@ -1048,6 +1062,7 @@ function Canvas(props: {
     // opens on the same corner.
     let [left, top] = [b.x, b.y];
     if (head && fits([b.x, head.x + head.width], [b.y, head.y, head.y + 48])) [left, top] = [Math.min(b.x, head.x), Math.min(b.y, head.y)];
+    else if (c && fits([c.x, b.x + 400], [b.y, c.y])) [left, top] = [Math.min(b.x, c.x), Math.min(b.y, c.y)];
     const [vx, vy] = [x0 - left * floor, y0 - top * floor];
     flow.setViewport({ x: vx, y: vy, zoom: floor }, { duration: 320 });
   };

@@ -1,6 +1,7 @@
 # A small shop: a web tier, an API, and a database host, plus a switch, a
 # private peer without an exporter, and a worker that joins later. The hosts
-# share a private /24 they talk over, and a public /20 they never use.
+# share a private /24 they talk over, and a public /20 they never use. Staff
+# come in over a VPN gateway: to its proxy, and forwarded to the API.
 network: lab
 
 hosts:
@@ -40,10 +41,21 @@ hosts:
       - { key: compose/shop/worker, kind: compose, group: shop, role: worker,
           name: worker, image: "ghcr.io/example/shop-worker:2.4" }
 
+  - name: gw-1
+    address: 10.10.0.5/24
+    interfaces: { wt0: 100.92.0.1/16 }
+    labels: { site: blr-1, env: lab }
+    workloads:
+      - { key: systemd/gw-1/haproxy.service, kind: systemd,
+          name: haproxy.service, listen: [tcp/443] }
+
 devices:
   - { name: core-switch, address: 10.10.0.1, port: 161 }
 
 connections:
+  - { from: clients/vpn-clients, to: "gw-1:443", connections: 3, sent_bps: 4000, received_bps: 60000 }
+  - { from: gw-1/systemd/gw-1/haproxy.service, to: "app-1:8080", connections: 3, sent_bps: 4000, received_bps: 60000 }
+  - { from: clients/vpn-clients, via: gw-1, to: "app-1:8080", connections: 2, sent_bps: 2000, received_bps: 30000 }
   - { from: public, to: "web-1:80", connections: 20, sent_bps: 50000, received_bps: 400000 }
   - { from: web-1/compose/shop/web, to: "app-1:8080", connections: 8, sent_bps: 40000, received_bps: 300000 }
   - { from: app-1/compose/shop/api, to: "db-1:5432", connections: 10, sent_bps: 200000, received_bps: 600000 }

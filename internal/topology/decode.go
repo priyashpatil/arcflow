@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,10 @@ type Conn struct {
 	// Via is the interface of the host address an outbound IP peer is,
 	// such as wg0, when one host in the poll has that address.
 	Via string
+	// Client is the kind of client an inbound or forwarded series comes
+	// from, for the clients node it links: internet, vpn, or the name of
+	// an exporter's fold rule. Empty for a client inside the network.
+	Client string
 }
 
 // Target is one `up` target.
@@ -257,8 +262,12 @@ func Decode(res map[string][]promql.Sample) Structure {
 			c.PeerNames = strings.Join(slices.Compact(slices.Sorted(slices.Values(names[[3]string{c.Network, c.Peer, c.PeerDomain}]))), ", ")
 		}
 		port, err := strconv.Atoi(l[contract.LabelPort])
+		// A forwarded series' workload is the client group that sent it.
+		forwarded := c.Direction == contract.DirectionForwarded
+		known := wls[wlID{c.Network, c.Host, c.Workload}] != nil ||
+			forwarded && hosts[hostID{c.Network, c.Host}] != nil && PeerForm(c.Workload) == PeerClients && PeerForm(c.Peer) == PeerIP
 		// A protocol outside the contract would fail the whole write.
-		if err != nil || wls[wlID{c.Network, c.Host, c.Workload}] == nil || c.Peer == "" || (c.Proto != "tcp" && c.Proto != "udp") {
+		if err != nil || !known || c.Peer == "" || (c.Proto != "tcp" && c.Proto != "udp") {
 			continue
 		}
 		c.Port = port
@@ -269,9 +278,14 @@ func Decode(res map[string][]promql.Sample) Structure {
 			if PeerForm(c.Peer) == PeerWorkload || exporterAddrs[c.Network+"/"+c.Peer] {
 				continue
 			}
+			c.Client = clientOf(c.Peer, hosts[hostID{c.Network, c.Host}])
+		}
+		if forwarded {
+			c.Client = clientOf(c.Workload, nil)
 		}
 		s.Conns = append(s.Conns, c)
 	}
+	s.Conns = dropRelayed(s.Conns, slices.Collect(maps.Values(hosts)))
 	for _, r := range res["unix"] {
 		if c := UnixConn(r.Labels); wls[wlID{c.Network, c.Host, c.Workload}] != nil && c.Peer != "" {
 			s.Conns = append(s.Conns, c)
@@ -405,6 +419,7 @@ const (
 	PeerWorkload = "workload"
 	PeerIP       = "ip"
 	PeerNet      = "net"
+	PeerClients  = "clients"
 )
 
 // PeerForm classifies a peer label value.
@@ -412,6 +427,8 @@ func PeerForm(peer string) string {
 	switch {
 	case peer == contract.PeerPublic:
 		return PeerPublic
+	case strings.HasPrefix(peer, contract.PeerClients):
+		return PeerClients
 	case isPrefix(peer):
 		return PeerNet
 	case strings.Contains(peer, "/"):
@@ -440,4 +457,69 @@ func InstanceAddr(instance string) string {
 		return a.Unmap().String()
 	}
 	return ""
+}
+
+// clientOf is the kind of client an inbound peer is: a client group by its
+// fold rule's name, where vpn-clients and internet-clients are the vpn and
+// internet kinds; internet for a public peer; vpn for an address in the
+// carrier-grade NAT range VPN meshes use or on a subnet of the receiving
+// host's tunnel interface; else "", a client inside the network.
+func clientOf(peer string, h *Host) string {
+	switch PeerForm(peer) {
+	case PeerClients:
+		name := strings.TrimPrefix(peer, contract.PeerClients)
+		if kind, ok := strings.CutSuffix(name, "-clients"); ok && (kind == "vpn" || kind == "internet") {
+			return kind
+		}
+		return name
+	case PeerPublic:
+		return "internet"
+	case PeerIP:
+		a, err := netip.ParseAddr(peer)
+		if err != nil {
+			return ""
+		}
+		if cgnat.Contains(a.Unmap()) {
+			return "vpn"
+		}
+		if h != nil {
+			for addr, subnet := range h.Subnets {
+				if p, err := netip.ParsePrefix(subnet); err == nil && tunnel.MatchString(h.Ifaces[addr]) && p.Contains(a.Unmap()) {
+					return "vpn"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+var (
+	cgnat  = netip.MustParsePrefix("100.64.0.0/10")
+	tunnel = regexp.MustCompile(`^(wg|wt|tun|tailscale|zt|nebula)`)
+)
+
+// dropRelayed drops a forwarded series whose destination host reports the
+// same clients itself, as an inbound series on that port: a router that
+// passes the clients' addresses on would otherwise count them twice.
+func dropRelayed(conns []Conn, hosts []*Host) []Conn {
+	owner := map[string]string{} // network/address -> host
+	for _, h := range hosts {
+		for _, a := range h.Addrs {
+			owner[h.Network+"/"+a] = h.Name
+		}
+	}
+	type seen struct {
+		network, host, client string
+		port                  int
+	}
+	reported := map[seen]bool{}
+	for _, c := range conns {
+		if c.Direction == contract.DirectionInbound && c.Client != "" {
+			reported[seen{c.Network, c.Host, c.Client, c.Port}] = true
+		}
+	}
+	return slices.DeleteFunc(conns, func(c Conn) bool {
+		h := owner[c.Network+"/"+c.Peer]
+		return c.Direction == contract.DirectionForwarded && h != "" && reported[seen{c.Network, h, c.Client, c.Port}]
+	})
 }

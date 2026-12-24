@@ -208,6 +208,13 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 	others := map[string]nodeRow{}
 	var released []string
 	for _, c := range st.Conns {
+		if c.Client != "" {
+			r := clientsNode(c.Network, c.Client)
+			others[r.key] = r
+			if c.Direction == contract.DirectionInbound {
+				continue
+			}
+		}
 		switch topology.PeerForm(c.Peer) {
 		case topology.PeerIP:
 			ipPeers.Networks = append(ipPeers.Networks, c.Network)
@@ -238,7 +245,7 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 		}
 		for _, c := range st.Conns {
 			ep := c.Network + "/" + c.Peer
-			if topology.PeerForm(c.Peer) != topology.PeerIP || !unresolved[ep] {
+			if topology.PeerForm(c.Peer) != topology.PeerIP || !unresolved[ep] || c.Client != "" && c.Direction == contract.DirectionInbound {
 				continue
 			}
 			t, target := targets[c.Peer]
@@ -341,12 +348,19 @@ func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *
 	var p db.ResolveConnectionsParams
 	for i, c := range conns {
 		p.Networks = append(p.Networks, c.Network)
-		p.WorkloadKeys = append(p.WorkloadKeys, workloadKey(c.Network, c.Workload))
+		from := workloadKey(c.Network, c.Workload)
+		if c.Direction == contract.DirectionForwarded {
+			from = clientsKey(c.Network, c.Client)
+		}
+		p.WorkloadKeys = append(p.WorkloadKeys, from)
 		p.HostKeys = append(p.HostKeys, hostKey(c.Network, c.Host))
 		form, rangeKey := topology.PeerForm(c.Peer), ""
-		if r, ok := outside(ranges, c); ok && form != topology.PeerWorkload {
+		switch r, ok := outside(ranges, c); {
+		case c.Client != "" && c.Direction == contract.DirectionInbound:
+			form, rangeKey = topology.PeerClients, clientsKey(c.Network, c.Client)
+		case ok && form != topology.PeerWorkload:
 			rangeKey = r.key
-		} else if form == topology.PeerNet {
+		case form == topology.PeerNet:
 			rangeKey = netKey(c.Network, c.Peer)
 		}
 		p.Peers = append(p.Peers, c.Peer)
@@ -383,6 +397,9 @@ func resolve(ctx context.Context, q *db.Queries, conns []topology.Conn, ranges *
 			e.from, e.to = r.WorkloadID, r.ToID.UUID
 			e.key = edgeKey(r.WorkloadKey, r.ToKey, c.Proto, c.Port)
 			l.FromHost, l.ToHost = r.HostID, otherHost
+			if c.Direction == contract.DirectionForwarded {
+				l.FromHost = r.WorkloadID // the clients stand for their own host, not the router's
+			}
 		}
 		if e.from == e.to {
 			continue
@@ -558,6 +575,22 @@ func upsertNodes(ctx context.Context, q *db.Queries, rows map[string]nodeRow, no
 func perHost(kind string) bool {
 	return kind == contract.KindSystemd || kind == contract.KindProcess || kind == contract.KindContainer
 }
+
+// clientsNode is a network's one external for a kind of client coming in
+// from outside it (see topology.Conn.Client).
+func clientsNode(network, kind string) nodeRow {
+	name := kind
+	switch kind {
+	case "internet":
+		name = "Internet clients"
+	case "vpn":
+		name = "VPN clients"
+	}
+	return nodeRow{key: clientsKey(network, kind), typ: "external", parent: "network:" + network, name: name,
+		attrs: map[string]string{"clients": kind}}
+}
+
+func clientsKey(network, kind string) string { return "external:" + network + "/clients/" + slug(kind) }
 
 func hostKey(network, host string) string { return "host:" + network + "/" + host }
 

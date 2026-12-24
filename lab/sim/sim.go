@@ -105,11 +105,14 @@ func (s *Sim) active(h *Host) bool {
 }
 
 func (s *Sim) flowing(c Connection) bool {
-	if c.From != "public" {
+	if !outsider(c.From) {
 		h, _, _ := s.sc.workload(c.From)
 		if !s.active(h) {
 			return false
 		}
+	}
+	if c.Via != "" && !s.active(s.sc.host(c.Via)) {
+		return false
 	}
 	ep, _ := s.sc.resolve(c.To, c.Proto)
 	return ep.host == nil || s.active(ep.host)
@@ -194,7 +197,10 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 		if !flowing {
 			count = 0
 		}
-		if c.From != "public" {
+		if c.Via == h.Name {
+			add(key{c.From, c.Proto, contract.DirectionForwarded, ep.peer, port, ""}, count, s.sent[i], s.recv[i])
+		}
+		if !outsider(c.From) {
 			ch, cw, _ := s.sc.workload(c.From)
 			if ch == h {
 				k := key{cw.Key, c.Proto, contract.DirectionOutbound, ep.peer, port, dns.Domain(c.Name)}
@@ -207,8 +213,11 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 			}
 		}
 		if ep.host == h {
-			peer := contract.PeerPublic
-			if c.From != "public" {
+			peer := c.From
+			switch {
+			case c.Via != "":
+				peer = s.sc.host(c.Via).Address
+			case !outsider(c.From):
 				ch, _, _ := s.sc.workload(c.From)
 				peer = ch.Address
 			}

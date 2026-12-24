@@ -18,6 +18,7 @@ WITH gone AS (
     UPDATE nodes SET archived_at = $1::timestamptz
     WHERE type IN ('external', 'device') AND key NOT LIKE '%/public' AND archived_at IS NULL
       AND cardinality(endpoints) = 0 AND attributes->>'provider' IS NULL AND attributes->>'domain' IS NULL
+      AND attributes->>'clients' IS NULL
     RETURNING id
 )
 UPDATE edges SET archived_at = $1::timestamptz
@@ -26,7 +27,8 @@ WHERE archived_at IS NULL
 `
 
 // A device or external whose address another node now owns leaves the map,
-// with its edges. The Internet, domain, and provider externals need none.
+// with its edges. The Internet, domain, provider, and clients externals need
+// none.
 func (q *Queries) ArchiveClaimedExternals(ctx context.Context, now time.Time) error {
 	_, err := q.db.Exec(ctx, archiveClaimedExternals, now)
 	return err

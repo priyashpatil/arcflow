@@ -218,3 +218,62 @@ func TestZones(t *testing.T) {
 		t.Errorf("zones = %v, want %v", got, want)
 	}
 }
+
+// Inbound series from outside the network carry the kind of client they
+// come from, and a gateway's forwarded series counts only where the
+// destination does not report the same clients itself.
+func TestClients(t *testing.T) {
+	s := func(l ...string) promql.Sample {
+		m := map[string]string{contract.LabelNetwork: "n"}
+		for i := 0; i+1 < len(l); i += 2 {
+			m[l[i]] = l[i+1]
+		}
+		return promql.Sample{Labels: m, Value: 1}
+	}
+	info := func(h string) promql.Sample {
+		return s(contract.LabelHost, h, contract.LabelContract, contract.Version, "instance", h+":9810")
+	}
+	addr := func(h, a, prefix, iface string) promql.Sample {
+		return s(contract.LabelHost, h, contract.LabelAddress, a, contract.LabelPrefix, prefix, contract.LabelInterface, iface)
+	}
+	conn := func(h, w, dir, peer, port string) promql.Sample {
+		return s(contract.LabelHost, h, contract.LabelWorkload, w, contract.LabelProto, "tcp",
+			contract.LabelDirection, dir, contract.LabelPeer, peer, contract.LabelPort, port)
+	}
+	in, fwd := contract.DirectionInbound, contract.DirectionForwarded
+	f := &fake{res: map[string][]promql.Sample{
+		contract.ExporterInfo: {info("gw"), info("app"), info("db")},
+		contract.HostAddress: {addr("gw", "10.0.0.5", "10.0.0.0/24", "eth1"), addr("app", "10.0.0.21", "10.0.0.0/24", "eth0"),
+			addr("app", "10.8.0.1", "10.8.0.0/24", "wg0"), addr("db", "10.0.0.31", "10.0.0.0/24", "eth0")},
+		contract.WorkloadInfo: {s(contract.LabelHost, "gw", contract.LabelWorkload, "proxy"),
+			s(contract.LabelHost, "app", contract.LabelWorkload, "app"), s(contract.LabelHost, "db", contract.LabelWorkload, "db")},
+		"max by (network, host, workload, proto": {
+			conn("gw", "proxy", in, "clients/vpn-clients", "443"),
+			conn("gw", "proxy", in, "clients/partners", "443"),
+			conn("app", "app", in, "public", "443"),
+			conn("app", "app", in, "100.92.3.3", "8443"),
+			conn("app", "app", in, "10.8.0.7", "22"),
+			conn("app", "app", in, "10.0.0.99", "80"),
+			// Forwarded to app, which reports the VPN clients on 8443 itself,
+			// and to db, which does not.
+			conn("gw", "clients/vpn-clients", fwd, "10.0.0.21", "8443"),
+			conn("gw", "clients/vpn-clients", fwd, "10.0.0.31", "5432"),
+		},
+	}}
+	st, err := Poll(context.Background(), f, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range st.Conns {
+		got[c.Direction+" "+c.Peer+":"+strconv.Itoa(c.Port)] = c.Client
+	}
+	want := map[string]string{
+		"inbound clients/vpn-clients:443": "vpn", "inbound clients/partners:443": "partners",
+		"inbound public:443": "internet", "inbound 100.92.3.3:8443": "vpn", "inbound 10.8.0.7:22": "vpn",
+		"inbound 10.0.0.99:80": "", "forwarded 10.0.0.31:5432": "vpn",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("clients = %v\nwant %v", got, want)
+	}
+}
