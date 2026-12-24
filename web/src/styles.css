@@ -504,6 +504,9 @@ button.link {
 .map {
   position: absolute;
   inset: 0;
+  /* A panel sliding in never widens the page: scrollbars shown for its
+     slide would shrink the canvas while the camera aims. */
+  overflow: clip;
 }
 .canvas {
   position: absolute;
