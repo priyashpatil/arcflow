@@ -1206,13 +1206,13 @@ function Canvas(props: {
       );
     // An organization opened past the canvas's edge pans into view, unless
     // a selected card holds the camera. Any other card opened in place
-    // brings its head on screen by the least pan, at the same zoom, so one
-    // opened from below the canvas's edge shows where it opened.
+    // shows as much of itself as fits, its top first, by the least pan at
+    // the same zoom.
     const holds = sel?.kind === 'node' && !!old && !!absolute(old, sel.id) && !!absolute(gen, sel.id);
     const b = toggled?.open && landed ? absolute(gen, toggled.id) : undefined;
     if (b && toggled!.id.startsWith(`${outsideId}/`)) {
       if (!holds) showBox(b, { ...b, height: 56 });
-    } else if (b && !toggled!.fit && gen.frames.has(toggled!.id)) showBox({ ...b, height: Math.min(b.height, 56) });
+    } else if (b && !toggled!.fit && gen.frames.has(toggled!.id)) showBox(b);
     if (!old) return;
     setSettling(true);
     const t = setTimeout(() => setSettling(false), 340);
