@@ -1219,12 +1219,23 @@ function Canvas(props: {
     return () => clearTimeout(t);
   }, [gen]);
 
-  // The architecture lens always shows whole, so ending a card's or link's
-  // selection, as Escape does, goes back to the whole map.
+  // Ending a card's or link's selection, as Escape does, puts the camera
+  // back where it was before the selection, in the same view; one the view
+  // opened with goes back to how the view opens, which in the architecture
+  // lens is the whole map.
   const selected = sel?.kind === 'node' || sel?.kind === 'edge';
   const wasSelected = useRef(selected);
+  const before = useRef<{ v: Viewport; view: string }>(undefined);
   useEffect(() => {
-    if (arch && wasSelected.current && !selected && gen) fit(gen);
+    const here = gen && `${gen.scope}|${direction}`;
+    if (selected && !wasSelected.current) before.current = here ? { v: view(), view: here } : undefined;
+    if (wasSelected.current && !selected && gen) {
+      const b = before.current;
+      if (b && b.view === here) moveTo(b.v, 320);
+      else if (arch) fit(gen);
+      else if (!b) fit(gen, 0.5);
+      before.current = undefined;
+    }
     wasSelected.current = selected;
   }, [selected]);
 
