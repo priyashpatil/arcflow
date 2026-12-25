@@ -39,14 +39,18 @@ service  networks ▶  groups, hosts,      ▶  workloads ▶  hosts each
                      devices, externals                  runs on
 host     networks ▶  hosts, devices,     ▶  workloads
                      externals
+architecture  networks ▶  one card per group, workload, device and
+                          external, each with a role, and no deeper level
 ```
 
 In the service lens a group holds its workloads and a host holds the per-host
-workloads that have no group.
+workloads that have no group. The architecture lens gives one link per pair of
+cards and marks a link `hidden` when all its ports are plumbing
+(`ARCFLOW_HIDDEN_PORTS`); a host gets a card only when a link names it.
 
 Query parameters, shared by all three routes:
 
-- `lens`: `service` (default) or `host`.
+- `lens`: `service` (default), `host`, or `architecture`.
 - `parent`: the stored node whose children to show; omitted means level 0.
 - `depth`: how many levels below `parent` to expand, 1 to 3, default 1. A
   small network at `depth=3` from the root is the whole map on one canvas.

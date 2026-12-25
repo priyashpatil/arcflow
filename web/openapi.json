@@ -671,6 +671,16 @@
             "description": "Clients' traffic a host routes on: the leg from the clients to that host, or from it to the destination",
             "type": "boolean"
           },
+          "hidden": {
+            "description": "Architecture lens: the kinds of plumbing, such as SSH or monitoring, all its connections are; the map hides such links by default",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -1375,6 +1385,16 @@
           "key": {
             "type": "string"
           },
+          "members": {
+            "description": "Architecture lens: the stored nodes the card stands for",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -1386,6 +1406,17 @@
               "string",
               "null"
             ]
+          },
+          "role": {
+            "description": "Architecture lens: the column the card sits in",
+            "enum": [
+              "entry",
+              "edge",
+              "apps",
+              "data",
+              "external"
+            ],
+            "type": "string"
           },
           "status": {
             "enum": [
@@ -1598,6 +1629,20 @@
               "down",
               "left",
               "up"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "description": "The column the node's card sits in on the architecture lens",
+            "enum": [
+              "entry",
+              "edge",
+              "apps",
+              "data",
+              "external"
             ],
             "type": [
               "string",
@@ -3554,7 +3599,8 @@
               "description": "The lens to give the path in",
               "enum": [
                 "service",
-                "host"
+                "host",
+                "architecture"
               ],
               "type": "string"
             }
@@ -3749,14 +3795,17 @@
         "operationId": "getTopology",
         "parameters": [
           {
+            "description": "architecture: a network's services in columns by role, one link per pair",
             "explode": false,
             "in": "query",
             "name": "lens",
             "schema": {
               "default": "service",
+              "description": "architecture: a network's services in columns by role, one link per pair",
               "enum": [
                 "service",
-                "host"
+                "host",
+                "architecture"
               ],
               "type": "string"
             }
@@ -3956,14 +4005,17 @@
         "operationId": "streamTopology",
         "parameters": [
           {
+            "description": "architecture: a network's services in columns by role, one link per pair",
             "explode": false,
             "in": "query",
             "name": "lens",
             "schema": {
               "default": "service",
+              "description": "architecture: a network's services in columns by role, one link per pair",
               "enum": [
                 "service",
-                "host"
+                "host",
+                "architecture"
               ],
               "type": "string"
             }
@@ -4209,14 +4261,17 @@
         "operationId": "getTopologyFrames",
         "parameters": [
           {
+            "description": "architecture: a network's services in columns by role, one link per pair",
             "explode": false,
             "in": "query",
             "name": "lens",
             "schema": {
               "default": "service",
+              "description": "architecture: a network's services in columns by role, one link per pair",
               "enum": [
                 "service",
-                "host"
+                "host",
+                "architecture"
               ],
               "type": "string"
             }

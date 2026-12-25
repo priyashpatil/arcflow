@@ -20,7 +20,7 @@ import (
 // TopologyQuery picks one view: a lens, a parent, a depth, and nodes to
 // open in place.
 type TopologyQuery struct {
-	Lens   string   `query:"lens" enum:"service,host" default:"service"`
+	Lens   string   `query:"lens" enum:"service,host,architecture" default:"service" doc:"architecture: a network's services in columns by role, one link per pair"`
 	Parent string   `query:"parent" format:"uuid" doc:"Stored node whose children to show; omitted means the networks"`
 	Depth  int      `query:"depth" minimum:"1" maximum:"3" default:"1"`
 	Expand []string `query:"expand" maxItems:"100" doc:"Stored nodes to open in place as well, where they fit; unknown ones are ignored"`
@@ -84,7 +84,8 @@ type Heartbeat struct {
 const MaxFrames = 300
 
 func (s *Server) request(q TopologyQuery) (view.Request, error) {
-	r := view.Request{Lens: q.Lens, Depth: q.Depth, DefaultDirection: s.cfg.DefaultDirection, IconBase: s.cfg.IconBase}
+	r := view.Request{Lens: q.Lens, Depth: q.Depth, DefaultDirection: s.cfg.DefaultDirection, IconBase: s.cfg.IconBase,
+		Plumbing: s.cfg.Plumbing}
 	if q.Parent != "" {
 		id, err := uuid.Parse(q.Parent)
 		if err != nil {
@@ -175,7 +176,7 @@ func (s *Server) registerTopology() {
 		if d := ctx.Query("depth"); d != "" {
 			q.Depth, _ = strconv.Atoi(d)
 		}
-		if _, err := uuid.Parse(q.Parent); (q.Parent == "" || err == nil) && q.Depth >= 1 && q.Depth <= 3 && (q.Lens == "service" || q.Lens == "host") {
+		if _, err := uuid.Parse(q.Parent); (q.Parent == "" || err == nil) && q.Depth >= 1 && q.Depth <= 3 && (q.Lens == "service" || q.Lens == "host" || q.Lens == "architecture") {
 			req, _ := s.request(q)
 			st, rev := s.polls.Hub.Current()
 			if _, err := build(st, req, rev); err != nil {

@@ -37,6 +37,9 @@ func (t *Topology) Text() string {
 			if n.Status != StatusHealthy {
 				detail += ", " + n.Status
 			}
+			if n.Role != "" {
+				detail += ", " + n.Role
+			}
 			if n.Collapsed {
 				detail += fmt.Sprintf(", %d inside", n.ChildCount)
 			}

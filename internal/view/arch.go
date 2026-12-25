@@ -1,0 +1,391 @@
+package view
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/priyashpatil/arcflow/internal/live"
+)
+
+// LensArchitecture shows a network as its services in columns by role, one
+// link per pair of services, without hosts; the root lists the networks as
+// the service lens does.
+const LensArchitecture = "architecture"
+
+// Roles are the architecture lens's columns, left to right: where clients
+// come from, the services they reach, the apps behind them, the data stores,
+// and what lies outside the network.
+var Roles = []string{"entry", "edge", "apps", "data", "external"}
+
+// DefaultPlumbing names the ports whose links the architecture lens hides by
+// default, by kind: remote access, name and time services, and the metrics,
+// logs and traces every host ships.
+var DefaultPlumbing = map[int]string{
+	22: "SSH", 53: "DNS", 123: "NTP", 161: "monitoring", 162: "monitoring",
+	514: "logs", 6514: "logs", 3100: "logs", 9428: "logs",
+	4317: "monitoring", 4318: "monitoring", 8428: "monitoring", 8429: "monitoring",
+	9090: "monitoring", 9091: "monitoring", 9093: "monitoring", 9100: "monitoring",
+}
+
+// Data stores, by kind, recognised from a workload's name or image words,
+// or from the ports it listens on or is reached on.
+var (
+	dataKinds = map[string]string{
+		"redis": "cache", "valkey": "cache", "memcached": "cache", "keydb": "cache", "dragonfly": "cache",
+		"rabbitmq": "queue", "kafka": "queue", "nats": "queue", "redpanda": "queue", "mosquitto": "queue", "emqx": "queue",
+		"vault": "secrets", "openbao": "secrets",
+		"minio": "storage", "garage": "storage", "seaweedfs": "storage",
+		"elasticsearch": "search", "opensearch": "search", "meilisearch": "search", "typesense": "search",
+	}
+	dataPorts = map[int]string{
+		5432: "database", 6432: "database", 3306: "database", 27017: "database", 9042: "database", 2379: "database",
+		6379: "cache", 11211: "cache", 5672: "queue", 9092: "queue", 4222: "queue", 1883: "queue",
+		8200: "secrets", 9200: "search",
+	}
+)
+
+// unit is one card of the architecture lens: a group with the workloads it
+// holds, a workload, a host traffic must name, a device, or an outside node.
+type unit struct {
+	v       *vnode
+	members []*GNode
+	data    string // the data store kind, for one
+	role    string
+}
+
+type archLink struct {
+	src, dst  *unit
+	ids       map[uuid.UUID]bool
+	ports     map[string]bool
+	via       map[string]bool
+	kinds     map[string]bool // plumbing kinds of its connections
+	plumbing  bool            // every connection is plumbing
+	traffic   float64
+	conns     int
+	forwarded bool
+	aggregate bool
+	reported  bool
+}
+
+// architecture builds the architecture lens of network net. A group is one
+// card, except that the data stores of a group that also holds other
+// workloads get cards of their own, so they sit in the data column. A host
+// gets a card only when a link must name it, as a gateway forwarding
+// clients' traffic does.
+func (b *builder) architecture(net *GNode) *Topology {
+	g := b.g
+	t := &Topology{Depth: DepthInfo{Requested: 1, Used: 1}, Layout: Layout{Direction: "right"},
+		Nodes: []Node{}, Edges: []Edge{}, Path: []PathItem{{NodeID: net.ID, Name: b.name(net), Type: net.Type, Status: b.agg(net)}},
+		Parent: &Ref{NodeID: net.ID, Key: net.Key, Name: b.name(net)}}
+	root := &vnode{g: net, path: LensArchitecture + "/" + net.Key}
+	inPorts := map[uuid.UUID][]int{}
+	for _, e := range g.Edges {
+		inPorts[e.To] = append(inPorts[e.To], e.Port)
+	}
+	// A name or image counts only for a workload that serves, one reached or
+	// listening, and not for one named as a client or exporter of a store.
+	dataKind := func(w *GNode) string {
+		words := append(strings.Split(baseName(w.Name), "-"), strings.Split(baseName(w.Attrs["image"]), "-")...)
+		named := (len(inPorts[w.ID]) > 0 || len(w.Endpoints) > 0) &&
+			!slices.ContainsFunc(words, func(s string) bool { return s == "client" || s == "cli" || s == "exporter" })
+		for _, word := range words {
+			if k := dataKinds[word]; k != "" && named {
+				return k
+			}
+		}
+		ports := slices.Clone(inPorts[w.ID])
+		for _, ep := range w.Endpoints {
+			if p, err := strconv.Atoi(ep[strings.LastIndexByte(ep, '/')+1:]); err == nil {
+				ports = append(ports, p)
+			}
+		}
+		for _, p := range ports {
+			if k := dataPorts[p]; k != "" {
+				return k
+			}
+		}
+		if named && category(w) == "database" {
+			return "database"
+		}
+		return ""
+	}
+
+	var units []*unit
+	unitOf := map[uuid.UUID]*unit{}
+	add := func(n *GNode, members []*GNode, data string) *unit {
+		u := &unit{v: &vnode{g: n, parent: root, path: root.path + "/" + n.Key}, members: members, data: data}
+		u.v.id = viewID(u.v.path)
+		units = append(units, u)
+		for _, m := range members {
+			unitOf[m.ID] = u
+		}
+		return u
+	}
+	var walk func(n *GNode, keep, stores *[]*GNode)
+	walk = func(n *GNode, keep, stores *[]*GNode) {
+		for _, c := range g.Children[n.ID] {
+			switch c.Type {
+			case "group":
+				*keep = append(*keep, c)
+				walk(c, keep, stores)
+			case "workload":
+				if dataKind(c) != "" {
+					*stores = append(*stores, c)
+				} else {
+					*keep = append(*keep, c)
+				}
+			}
+		}
+	}
+	for _, c := range g.Children[net.ID] {
+		switch c.Type {
+		case "group":
+			keep, stores := []*GNode{c}, []*GNode{}
+			walk(c, &keep, &stores)
+			if !slices.ContainsFunc(keep, func(m *GNode) bool { return m.Type == "workload" }) && len(stores) > 0 {
+				add(c, append(keep, stores...), dataKind(stores[0]))
+				continue
+			}
+			add(c, keep, "")
+			for _, s := range stores {
+				add(s, []*GNode{s}, dataKind(s))
+			}
+		case "host":
+			for _, w := range g.Children[c.ID] {
+				if w.Type == "workload" {
+					add(w, []*GNode{w}, dataKind(w))
+				}
+			}
+		case "workload":
+			add(c, []*GNode{c}, dataKind(c))
+		case "device", "external":
+			add(c, []*GNode{c}, "")
+		}
+	}
+
+	// end is the card a link's end shows on: its own, its host's when a link
+	// names a host, or a stub for what lies outside the network.
+	stubs := map[string]*vnode{}
+	budget := MaxNodes - len(units)
+	end := func(n *GNode, host uuid.UUID) *unit {
+		for m := n; m != nil; m = g.Nodes[m.ParentID] {
+			if u := unitOf[m.ID]; u != nil {
+				return u
+			}
+			if m.Type == "host" && m.ParentID == net.ID {
+				return add(m, []*GNode{m}, "")
+			}
+			if m.Type == "network" {
+				break
+			}
+		}
+		if g.NetworkOf(n) == net {
+			return nil
+		}
+		s := b.stub(n, host, []*GNode{net}, stubs, &budget)
+		if s == nil {
+			return nil
+		}
+		if u := unitOf[s.g.ID]; u != nil {
+			return u
+		}
+		u := &unit{v: s, members: []*GNode{s.g}}
+		units = append(units, u)
+		unitOf[s.g.ID] = u
+		return u
+	}
+
+	links := map[[2]*unit]*archLink{}
+	link := func(src, dst *unit, e *GEdge, p HostPair, forwarded, via bool) {
+		if src == nil || dst == nil || src == dst || src.v.stub && dst.v.stub {
+			return
+		}
+		l := links[[2]*unit{src, dst}]
+		if l == nil {
+			l = &archLink{src: src, dst: dst, ids: map[uuid.UUID]bool{}, ports: map[string]bool{}, via: map[string]bool{},
+				kinds: map[string]bool{}, plumbing: true}
+			links[[2]*unit{src, dst}] = l
+		}
+		l.ids[e.ID] = true
+		port := e.Proto
+		if e.Port != 0 {
+			port += "/" + strconv.Itoa(e.Port)
+		}
+		l.ports[port] = true
+		if k := b.req.Plumbing[e.Port]; k != "" && e.Proto != "unix" {
+			l.kinds[k] = true
+		} else {
+			l.plumbing = false
+		}
+		if via {
+			for _, v := range p.Via {
+				l.via[v] = true
+			}
+		}
+		tr := b.h.Live.Pairs[live.Pair{Edge: e.ID, FromHost: p.From, ToHost: p.To}]
+		l.traffic += tr.RateBps
+		l.conns += tr.Connections
+		l.forwarded = l.forwarded || forwarded
+		l.reported = l.reported || b.reported(p)
+		l.aggregate = l.aggregate || src.v.g.ID != e.From || dst.v.g.ID != e.To
+	}
+	for _, e := range g.Edges {
+		pairs := g.Pairs[e.ID]
+		if len(pairs) == 0 {
+			pairs = []HostPair{{}}
+		}
+		from, to := g.Nodes[e.From], g.Nodes[e.To]
+		if g.NetworkOf(from) != net && g.NetworkOf(to) != net {
+			continue
+		}
+		for _, p := range pairs {
+			src, dst := end(from, p.From), end(to, p.To)
+			// Clients' traffic a host forwards to another runs through it.
+			if gw := g.Nodes[p.From]; from.Attrs["clients"] != "" && gw != nil && gw.Type == "host" && gw.ParentID == net.ID &&
+				p.To != uuid.Nil && p.To != p.From {
+				h := end(gw, gw.ID)
+				link(src, h, e, p, true, false)
+				link(h, dst, e, p, true, true)
+				continue
+			}
+			link(src, dst, e, p, false, true)
+		}
+	}
+
+	// Roles: an override, else entry for clients, external for what lies
+	// outside, edge for what clients reach, data for data stores, and apps
+	// for the rest.
+	reached := map[*unit]bool{}
+	for _, l := range links {
+		if !l.plumbing && l.src.v.g.Attrs["clients"] != "" {
+			reached[l.dst] = true
+		}
+	}
+	for _, u := range units {
+		n := u.v.g
+		switch r := g.Override("node", n.Key, "role"); {
+		case slices.Contains(Roles, r):
+			u.role = r
+		case n.Attrs["clients"] != "":
+			u.role = "entry"
+		case n.Type == "external" || u.v.stub:
+			u.role = "external"
+		case reached[u]:
+			u.role = "edge"
+		case u.data != "":
+			u.role = "data"
+		default:
+			u.role = "apps"
+		}
+	}
+
+	for _, u := range units {
+		t.Nodes = append(t.Nodes, b.card(u, links))
+	}
+	slices.SortFunc(t.Nodes, func(x, y Node) int { return strings.Compare(x.Key, y.Key) })
+	for _, l := range links {
+		ids := slices.SortedFunc(maps.Keys(l.ids), func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+		e := Edge{
+			ID: viewID(l.src.v.id + ">" + l.dst.v.id), Source: l.src.v.id, Target: l.dst.v.id, EdgeIDs: ids,
+			Ports: slices.Sorted(maps.Keys(l.ports)), Via: append([]string{}, slices.Sorted(maps.Keys(l.via))...),
+			RateBps: l.traffic, Connections: l.conns, Status: StatusHealthy, Aggregate: l.aggregate, Forwarded: l.forwarded,
+			Reported: l.reported,
+		}
+		if l.plumbing {
+			e.Hidden = slices.Sorted(maps.Keys(l.kinds))
+		}
+		if b.unitStatus(l.src) == StatusStale || b.unitStatus(l.dst) == StatusStale {
+			e.Status = StatusStale
+		}
+		if len(ids) == 1 {
+			if name := g.Override("edge", g.EdgeByID[ids[0]].Key, "display_name"); name != "" {
+				e.Name = &name
+			}
+		}
+		t.Edges = append(t.Edges, e)
+	}
+	slices.SortFunc(t.Edges, func(x, y Edge) int { return strings.Compare(x.ID, y.ID) })
+	t.Alerts = b.alerts(root)
+	return t
+}
+
+// card is a unit's node: no parent, nothing to open, with its role, the
+// stored nodes it stands for, and a caption saying what it is.
+func (b *builder) card(u *unit, links map[[2]*unit]*archLink) Node {
+	n := u.v.g
+	out := Node{
+		ID: u.v.id, NodeID: n.ID, Key: n.Key, Type: n.Type, Name: b.name(n), Status: b.unitStatus(u),
+		IconURL: b.icon(n), Category: category(n), Role: u.role, Attributes: maps.Clone(n.Attrs),
+	}
+	if out.Attributes == nil {
+		out.Attributes = map[string]string{}
+	}
+	if u.v.stub {
+		out.Type = "stub"
+		return out
+	}
+	var alerts alertSum
+	proxy := false
+	for _, m := range u.members {
+		out.Members = append(out.Members, m.ID)
+		alerts = alerts.add(b.alertsOn(m, false))
+		proxy = proxy || category(m) == "proxy"
+	}
+	out.AlertCount, out.AlertSeverity = alerts.count, alerts.severity
+	gateway := false
+	for _, l := range links {
+		gateway = gateway || l.forwarded && l.src == u
+	}
+	switch {
+	case n.Attrs["clients"] != "":
+		out.Attributes["caption"] = "clients"
+	case n.Type == "external":
+		out.Attributes["caption"] = cmp.Or(n.Attrs["org"], "outside")
+	case u.data != "":
+		out.Attributes["caption"], out.Category = u.data, "database"
+	case n.Type == "host" && gateway:
+		out.Attributes["caption"] = "gateway"
+	case n.Type == "host" || n.Type == "device":
+		out.Attributes["caption"] = n.Type
+	case proxy:
+		out.Attributes["caption"], out.Category = "proxy", "proxy"
+	case n.Type == "group":
+		services := 0
+		for _, m := range u.members {
+			if m.Type == "workload" {
+				services++
+			}
+		}
+		out.Attributes["caption"] = "app"
+		if services > 1 {
+			out.Attributes["caption"] = "app · " + strconv.Itoa(services) + " services"
+		}
+	default:
+		out.Attributes["caption"] = "app"
+	}
+	return out
+}
+
+// unitStatus is a card's health: the worst of what it stands for, a host's
+// own for a host, which stands for none of its workloads here.
+func (b *builder) unitStatus(u *unit) string {
+	if u.v.stub {
+		return b.agg(u.v.g)
+	}
+	s := StatusHealthy
+	for _, m := range u.members {
+		switch {
+		case b.h.Retired[m.ID]:
+		case m.Type == "workload" || m.Type == "device" || m.Type == "external":
+			s = worst(s, b.agg(m))
+		default:
+			s = worst(s, cmp.Or(b.h.Own[m.ID], StatusHealthy))
+		}
+	}
+	return s
+}

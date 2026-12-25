@@ -190,6 +190,10 @@ export type Edge = {
      * Clients' traffic a host routes on: the leg from the clients to that host, or from it to the destination
      */
     forwarded: boolean;
+    /**
+     * Architecture lens: the kinds of plumbing, such as SSH or monitoring, all its connections are; the map hides such links by default
+     */
+    hidden?: Array<string> | null;
     id: string;
     name: string | null;
     ports: Array<string> | null;
@@ -416,9 +420,17 @@ export type Node = {
     icon_url: string | null;
     id: string;
     key: string;
+    /**
+     * Architecture lens: the stored nodes the card stands for
+     */
+    members?: Array<string> | null;
     name: string;
     node_id: string;
     parent_id: string | null;
+    /**
+     * Architecture lens: the column the card sits in
+     */
+    role?: 'entry' | 'edge' | 'apps' | 'data' | 'external';
     status: 'healthy' | 'degraded' | 'down' | 'stale';
     type: 'network' | 'group' | 'host' | 'workload' | 'device' | 'external' | 'stub';
 };
@@ -471,6 +483,10 @@ export type NodeOverrides = {
      * Network and group nodes only
      */
     layout_direction?: 'right' | 'down' | 'left' | 'up';
+    /**
+     * The column the node's card sits in on the architecture lens
+     */
+    role?: 'entry' | 'edge' | 'apps' | 'data' | 'external';
 };
 
 export type NodeRef = {
@@ -1328,7 +1344,7 @@ export type GetNodeData = {
         /**
          * The lens to give the path in
          */
-        lens?: 'service' | 'host';
+        lens?: 'service' | 'host' | 'architecture';
     };
     url: '/api/v1alpha1/nodes/{id}';
 };
@@ -1422,7 +1438,10 @@ export type GetTopologyData = {
     body?: never;
     path?: never;
     query?: {
-        lens?: 'service' | 'host';
+        /**
+         * architecture: a network's services in columns by role, one link per pair
+         */
+        lens?: 'service' | 'host' | 'architecture';
         /**
          * Stored node whose children to show; omitted means the networks
          */
@@ -1498,7 +1517,10 @@ export type StreamTopologyData = {
     body?: never;
     path?: never;
     query?: {
-        lens?: 'service' | 'host';
+        /**
+         * architecture: a network's services in columns by role, one link per pair
+         */
+        lens?: 'service' | 'host' | 'architecture';
         /**
          * Stored node whose children to show; omitted means the networks
          */
@@ -1602,7 +1624,10 @@ export type GetTopologyFramesData = {
     body?: never;
     path?: never;
     query: {
-        lens?: 'service' | 'host';
+        /**
+         * architecture: a network's services in columns by role, one link per pair
+         */
+        lens?: 'service' | 'host' | 'architecture';
         /**
          * Stored node whose children to show; omitted means the networks
          */

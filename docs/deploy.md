@@ -211,6 +211,7 @@ durations, such as `90s`, `2m`, or `24h`.
 | `ARCFLOW_AUDIT_RETENTION`      | `8760h`              | delete audit events     |
 | `ARCFLOW_DEFAULT_DIRECTION`    | `right`              | map flow at the root    |
 | `ARCFLOW_TIMEZONE`             | viewer's own         | IANA zone times show in |
+| `ARCFLOW_HIDDEN_PORTS`         | SSH, DNS, metrics    | links Architecture hides |
 | `ARCFLOW_ICON_CDN`             | dashboard-icons      | icon base URL; empty: off |
 | `ARCFLOW_ICON_ORIGINS`         | none                 | more icon URL origins   |
 | `ARCFLOW_CONFIG_FILE`          | none                 | file of settings        |
@@ -226,6 +227,10 @@ durations, such as `90s`, `2m`, or `24h`.
   `ARCFLOW_RETIRE_AFTER` between twice that interval and the archive window.
   `ARCFLOW_DEFAULT_DIRECTION` is `right`, `down`, `left`, or `up`. Settings
   can override `ARCFLOW_TIMEZONE`, a name such as `Asia/Kolkata`, per browser.
+- `ARCFLOW_HIDDEN_PORTS` is `port=kind` pairs, such as
+  `22=SSH,53=DNS,9100-9101=monitoring`; set but empty hides nothing. Unset, it
+  hides SSH, DNS, NTP, syslog, SNMP, OTLP, Prometheus, node_exporter,
+  VictoriaMetrics, VictoriaLogs and Loki ports.
 - With `openbao`, the token needs `encrypt`, `decrypt`, and `rewrap` on the
   Transit key. Prefer AppRole: set `ARCFLOW_OPENBAO_ROLE_ID` and
   `ARCFLOW_OPENBAO_SECRET_ID_FILE`, and `ARCFLOW_OPENBAO_APPROLE_MOUNT` for

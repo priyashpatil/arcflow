@@ -129,6 +129,34 @@ func list(v string) []string {
 	return out
 }
 
+// hiddenPorts reads ARCFLOW_HIDDEN_PORTS, the ports whose links the
+// architecture lens hides, as port=kind pairs such as 22=SSH or
+// 9100-9101=monitoring; unset keeps the defaults, and set but empty hides
+// nothing.
+func hiddenPorts() (map[int]string, error) {
+	v, set := os.LookupEnv("ARCFLOW_HIDDEN_PORTS")
+	if !set {
+		return view.DefaultPlumbing, nil
+	}
+	out := map[int]string{}
+	for _, item := range list(v) {
+		ports, kind, ok := strings.Cut(item, "=")
+		lo, hi, isRange := strings.Cut(ports, "-")
+		if !isRange {
+			hi = lo
+		}
+		a, errA := strconv.Atoi(strings.TrimSpace(lo))
+		z, errZ := strconv.Atoi(strings.TrimSpace(hi))
+		if kind = strings.TrimSpace(kind); !ok || kind == "" || errA != nil || errZ != nil || a < 1 || z > 65535 || a > z {
+			return nil, fmt.Errorf("ARCFLOW_HIDDEN_PORTS %q: want port=kind pairs such as 22=SSH,9100-9101=monitoring", item)
+		}
+		for p := a; p <= z; p++ {
+			out[p] = kind
+		}
+	}
+	return out, nil
+}
+
 // iconCDN is the base URL of icons by name; set but empty turns them off, so
 // the page loads no icon unless an override names its URL.
 func iconCDN() string {
@@ -274,6 +302,10 @@ func run(log *slog.Logger) error {
 	if _, err := time.LoadLocation(timeZone); err != nil || timeZone == "Local" {
 		return fmt.Errorf("ARCFLOW_TIMEZONE %q: want an IANA time zone such as UTC or Europe/Berlin", timeZone)
 	}
+	plumbing, err := hiddenPorts()
+	if err != nil {
+		return err
+	}
 	iconBase := iconCDN()
 	iconOrigins, err := origins(iconBase, list(os.Getenv("ARCFLOW_ICON_ORIGINS")))
 	if err != nil {
@@ -364,6 +396,7 @@ func run(log *slog.Logger) error {
 		TrustedProxies:   proxies,
 		Retention:        retention,
 		TimeZone:         timeZone,
+		Plumbing:         plumbing,
 	}, log)
 	mux.Handle("/", web.Handler(os.Getenv("ARCFLOW_OIDC_ISSUER"), iconOrigins))
 

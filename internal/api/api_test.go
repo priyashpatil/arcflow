@@ -286,6 +286,9 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 		t.Errorf("patch event: %.300s", ev)
 	}
 	e.want(t, 200, "PATCH", "/api/v1alpha1/nodes/"+group+"/overrides", editor, mergePatch, `{"layout_direction":"down"}`)
+	e.want(t, 422, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", editor, mergePatch, `{"role":"backend"}`)
+	e.want(t, 200, "PATCH", "/api/v1alpha1/nodes/"+group+"/overrides", editor, mergePatch, `{"role":"data"}`)
+	e.want(t, 200, "GET", "/api/v1alpha1/topology?lens=architecture&parent="+group, editor, "", "")
 	b = e.want(t, 200, "PATCH", "/api/v1alpha1/nodes/"+web+"/overrides", editor, mergePatch, `{"display_name":null}`)
 	if strings.Contains(string(b), "display_name") || !strings.Contains(string(b), `"icon":"nginx"`) {
 		t.Errorf("null did not remove only display_name: %s", b)
@@ -372,7 +375,7 @@ func TestTopologyOverridesAndEvents(t *testing.T) {
 	}
 
 	b = e.want(t, 200, "GET", "/api/v1alpha1/audit?action=node.override", admin, "", "")
-	if strings.Count(string(b), `"action":"node.override"`) != 3 || !strings.Contains(string(b), `"actor_name":"Ada"`) {
+	if strings.Count(string(b), `"action":"node.override"`) != 4 || !strings.Contains(string(b), `"actor_name":"Ada"`) {
 		t.Errorf("audit: %s", b)
 	}
 }

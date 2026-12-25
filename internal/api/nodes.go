@@ -87,6 +87,7 @@ type NodeOverrides struct {
 	DisplayName     *string `json:"display_name,omitempty" nullable:"true" minLength:"1" maxLength:"200"`
 	Icon            *string `json:"icon,omitempty" nullable:"true" maxLength:"2048" pattern:"^([a-z0-9][a-z0-9-]*|https://\\S+)$" doc:"A dashboard-icons name or an https URL"`
 	LayoutDirection *string `json:"layout_direction,omitempty" nullable:"true" enum:"right,down,left,up" doc:"Network and group nodes only"`
+	Role            *string `json:"role,omitempty" nullable:"true" enum:"entry,edge,apps,data,external" doc:"The column the node's card sits in on the architecture lens"`
 }
 
 // EdgeOverrides are the presentation fields a user may lay over an edge.
@@ -173,7 +174,7 @@ type SparkQuery struct {
 type detailInput struct {
 	ID string `path:"id" format:"uuid"`
 	SparkQuery
-	Lens string `query:"lens" enum:"service,host" default:"service" doc:"The lens to give the path in"`
+	Lens string `query:"lens" enum:"service,host,architecture" default:"service" doc:"The lens to give the path in"`
 }
 
 type edgeDetailInput struct {

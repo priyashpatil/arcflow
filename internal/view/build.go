@@ -32,11 +32,12 @@ var ErrNotFound = errors.New("parent node not found")
 // Request selects one view.
 type Request struct {
 	Lens             string
-	Parent           uuid.UUID   // uuid.Nil: the root, whose children are the networks
-	Depth            int         // levels below Parent to expand, 1 to 3
-	Expand           []uuid.UUID // stored nodes to open as well, where they fit
-	DefaultDirection string      // layout direction without an override
-	IconBase         string      // CDN base for dashboard-icons names; empty: no name icons
+	Parent           uuid.UUID      // uuid.Nil: the root, whose children are the networks
+	Depth            int            // levels below Parent to expand, 1 to 3
+	Expand           []uuid.UUID    // stored nodes to open as well, where they fit
+	DefaultDirection string         // layout direction without an override
+	IconBase         string         // CDN base for dashboard-icons names; empty: no name icons
+	Plumbing         map[int]string // architecture lens: ports whose links are plumbing, by kind; nil: DefaultPlumbing
 }
 
 // Topology is one /topology response.
@@ -103,8 +104,10 @@ type Node struct {
 	Attributes map[string]string `json:"attributes,omitempty"`
 	// Alerts count the firing alerts on the node, and on everything
 	// inside it while it is collapsed.
-	AlertCount    int    `json:"alert_count" doc:"Firing alerts on the node, and inside it while it is collapsed"`
-	AlertSeverity string `json:"alert_severity,omitempty" doc:"The most severe of those alerts' severity labels"`
+	AlertCount    int         `json:"alert_count" doc:"Firing alerts on the node, and inside it while it is collapsed"`
+	AlertSeverity string      `json:"alert_severity,omitempty" doc:"The most severe of those alerts' severity labels"`
+	Role          string      `json:"role,omitempty" enum:"entry,edge,apps,data,external" doc:"Architecture lens: the column the card sits in"`
+	Members       []uuid.UUID `json:"members,omitempty" doc:"Architecture lens: the stored nodes the card stands for"`
 }
 
 // Edge is one link between two view nodes: the stored edges between them,
@@ -122,6 +125,7 @@ type Edge struct {
 	Status      string      `json:"status" enum:"healthy,stale"`
 	Aggregate   bool        `json:"aggregate"`
 	Forwarded   bool        `json:"forwarded" doc:"Clients' traffic a host routes on: the leg from the clients to that host, or from it to the destination"`
+	Hidden      []string    `json:"hidden,omitempty" doc:"Architecture lens: the kinds of plumbing, such as SSH or monitoring, all its connections are; the map hides such links by default"`
 	// Reported says a host that reports its traffic had a sample, for
 	// replay frames; live polls mark such hosts stale instead.
 	Reported bool `json:"-"`
@@ -155,12 +159,27 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 	if req.Lens == "" {
 		req.Lens = LensService
 	}
-	if req.Lens != LensService && req.Lens != LensHost {
+	if req.Lens != LensService && req.Lens != LensHost && req.Lens != LensArchitecture {
 		return nil, fmt.Errorf("unknown lens %q", req.Lens)
+	}
+	if req.Plumbing == nil {
+		req.Plumbing = DefaultPlumbing
 	}
 	req.Depth = min(max(req.Depth, 1), 3)
 	b := &builder{g: g, h: h, req: req, memo: map[uuid.UUID]string{},
 		vis: map[uuid.UUID]*vnode{}, pair: map[[2]uuid.UUID]*vnode{}}
+	// The architecture lens shows a network, the one its parent is in, or
+	// at the root the networks alone.
+	if req.Lens == LensArchitecture {
+		if req.Parent == uuid.Nil {
+			b.req.Depth, b.req.Expand = 1, nil
+			req = b.req
+		} else if p := g.Nodes[req.Parent]; p == nil {
+			return nil, ErrNotFound
+		} else if net := g.NetworkOf(p); net != nil {
+			return b.architecture(net), nil
+		}
+	}
 
 	t := &Topology{Depth: DepthInfo{Requested: req.Depth}, Layout: Layout{Direction: req.DefaultDirection},
 		Nodes: []Node{}, Edges: []Edge{}, Alerts: []MapAlert{}, Path: []PathItem{}}

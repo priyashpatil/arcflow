@@ -572,3 +572,87 @@ func TestForwardedThroughGateway(t *testing.T) {
 		t.Errorf("edges %v, want %v", got, want)
 	}
 }
+
+// The architecture lens shows a network's services in columns: a group as
+// one card with its data stores pulled out, hosts only where a link names
+// one, one link per pair, and plumbing such as SSH and metrics marked
+// hidden.
+func TestArchitectureLens(t *testing.T) {
+	pool := testPool(t)
+	st := topology.Structure{
+		Hosts: []topology.Host{
+			{Network: "lab", Name: "gw-1", Addrs: []string{"10.0.0.5"}},
+			{Network: "lab", Name: "web-1", Addrs: []string{"10.0.0.11"}},
+			{Network: "lab", Name: "db-1", Addrs: []string{"10.0.0.31"}},
+		},
+		Workloads: []topology.Workload{
+			{Network: "lab", Host: "gw-1", Key: "systemd/gw-1/haproxy.service", Kind: "systemd", Name: "haproxy.service", Endpoints: []string{"lab/10.0.0.5/tcp/443"}},
+			{Network: "lab", Host: "web-1", Key: "compose/shop/web", Kind: "compose", Group: "shop", Name: "web", Endpoints: []string{"lab/10.0.0.11/tcp/80"}},
+			{Network: "lab", Host: "web-1", Key: "compose/shop/api", Kind: "compose", Group: "shop", Name: "api", Endpoints: []string{"lab/10.0.0.11/tcp/8080"}},
+			{Network: "lab", Host: "db-1", Key: "compose/shop/db", Kind: "compose", Group: "shop", Name: "db", Image: "postgres:17", Endpoints: []string{"lab/10.0.0.31/tcp/5432"}},
+			{Network: "lab", Host: "db-1", Key: "systemd/db-1/node_exporter.service", Kind: "systemd", Name: "node_exporter.service", Endpoints: []string{"lab/10.0.0.31/tcp/9100"}},
+			// Named after a data store, but only a client of one.
+			{Network: "lab", Host: "web-1", Key: "systemd/web-1/redis-client.service", Kind: "systemd", Name: "redis-client.service"},
+		},
+		Conns: []topology.Conn{
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.11", Port: 8080, Client: "vpn"},
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.31", Port: 22, Client: "vpn"},
+			{Network: "lab", Host: "gw-1", Workload: "systemd/gw-1/haproxy.service", Proto: "tcp", Direction: "inbound", Peer: "100.100.3.3", Port: 443, Client: "vpn"},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "outbound", Peer: "compose/shop/api", PeerHost: "web-1", Port: 8080},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/api", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 5432},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 9100},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/api", Proto: "tcp", Direction: "outbound", Peer: "public", Port: 443},
+			{Network: "lab", Host: "web-1", Workload: "systemd/web-1/redis-client.service", Proto: "tcp", Direction: "outbound", Peer: "compose/shop/api", PeerHost: "web-1", Port: 8080},
+		},
+	}
+	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(context.Background(), st, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	h := Evaluate(g, snapshot(g, links), 0)
+	top, err := Build(g, h, Request{Lens: LensArchitecture, Parent: g.Networks[0].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, roles, captions := map[string]string{}, map[string]string{}, map[string]string{}
+	for _, n := range top.Nodes {
+		if n.ParentID != nil || n.Collapsed {
+			t.Errorf("%s has a parent or opens; cards here stand alone", n.Name)
+		}
+		if n.Type == "external" && n.Attributes["clients"] == "" {
+			n.Name = "outside"
+		}
+		name[n.ID], roles[n.Name], captions[n.Name] = n.Name, n.Role, n.Attributes["caption"]
+	}
+	wantRoles := map[string]string{"VPN clients": "entry", "haproxy.service": "edge", "gw-1": "edge", "shop": "apps", "db": "data",
+		"node_exporter.service": "apps", "db-1": "apps", "outside": "external", "redis-client.service": "apps"}
+	if !maps.Equal(roles, wantRoles) {
+		t.Errorf("roles %v, want %v", roles, wantRoles)
+	}
+	if captions["gw-1"] != "gateway" || captions["db"] != "database" || captions["shop"] != "app · 2 services" {
+		t.Errorf("captions %v", captions)
+	}
+	if shop := find(t, top, "group:lab/shop"); len(shop.Members) != 3 {
+		t.Errorf("shop stands for %v, want itself, web and api", shop.Members)
+	}
+	got := map[string]string{}
+	for _, e := range top.Edges {
+		got[name[e.Source]+" -> "+name[e.Target]] = strings.Join(e.Hidden, ",")
+	}
+	want := map[string]string{
+		"VPN clients -> gw-1": "", "gw-1 -> shop": "", "gw-1 -> db-1": "SSH", "VPN clients -> haproxy.service": "",
+		"shop -> db": "", "shop -> node_exporter.service": "monitoring", "shop -> outside": "",
+		"redis-client.service -> shop": "",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("links %v, want %v", got, want)
+	}
+
+	// A role set on a card's node moves it to that column.
+	g.Overrides["node:"+find(t, top, "group:lab/shop").Key] = map[string]any{"role": "edge"}
+	top, _ = Build(g, h, Request{Lens: LensArchitecture, Parent: g.Networks[0].ID})
+	if r := find(t, top, "group:lab/shop").Role; r != "edge" {
+		t.Errorf("overridden shop role %q, want edge", r)
+	}
+}
