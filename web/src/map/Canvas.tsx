@@ -153,14 +153,17 @@ const frameScale = 0.6;
 const colHead = 40;
 const linkScale = 0.5;
 
-// The map is read-only: keyboard hints say how to select, not delete.
-const ariaLabels = {
-  'node.a11yDescription.default':
-    'Press enter to show its details, space to open or close it in place, arrow keys to move between cards, and tab to leave the map.',
-  'node.a11yDescription.keyboardDisabled':
-    'Press enter to show its details, space to open or close it in place, arrow keys to move between cards, and tab to leave the map.',
+// The map is read-only: keyboard hints say how to select, not delete. In
+// the architecture lens cards don't open in place, so space shows details.
+const cardHint = (arch: boolean) =>
+  arch
+    ? 'Press enter or space to show its details, arrow keys to move between cards, and tab to leave the map.'
+    : 'Press enter to show its details, space to open or close it in place when it holds others, arrow keys to move between cards, and tab to leave the map.';
+const ariaLabels = (arch: boolean) => ({
+  'node.a11yDescription.default': cardHint(arch),
+  'node.a11yDescription.keyboardDisabled': cardHint(arch),
   'edge.a11yDescription.default': 'Press enter or space to select the link and show its details.',
-};
+});
 
 // quiet is set while the code moves focus itself, such as back to what
 // opened a panel, so the map doesn't take it for focus tabbed in.
@@ -1078,6 +1081,7 @@ function Canvas(props: {
   useEffect(() => {
     document.fonts.load(`500 14px ${getComputedStyle(document.documentElement).fontFamily}`).then(() => setFont(true));
   }, []);
+  const labelConfig = useMemo(() => ariaLabels(arch), [arch]);
   // A small architecture map widens its cards to fit the longest name.
   const big = arch && nodes.length <= roomy;
   const width = useMemo(
@@ -1909,7 +1913,7 @@ function Canvas(props: {
         nodesConnectable={false}
         edgesFocusable
         deleteKeyCode={null}
-        ariaLabelConfig={ariaLabels}
+        ariaLabelConfig={labelConfig}
         minZoom={minZoom}
         maxZoom={2}
         autoPanOnNodeFocus={false}
