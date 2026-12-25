@@ -82,7 +82,9 @@ export const inside = (n: Node, lens: Lens) =>
 
 // room is the width a card has for its name, in pixels: less with the
 // expand button.
-const room = (n: Node) => (canExpand(n) ? 120 : 154);
+// A card's name gets its width less the icon, status dot, gaps, padding
+// and border, and less the expand button when it has one.
+const room = (n: Node, card: number) => card - 86 - (canExpand(n) ? 34 : 0);
 
 let ctx: CanvasRenderingContext2D | null | undefined;
 // textWidth measures a card name in the card's font.
@@ -91,6 +93,13 @@ function textWidth(s: string) {
   if (!ctx) return s.length * 7.5;
   ctx.font = `500 14px ${getComputedStyle(document.documentElement).fontFamily}`;
   return ctx.measureText(s).width;
+}
+
+// roomyWidth is the card width that fits every name at 16px, between the
+// usual 240 and 340.
+export function roomyWidth(nodes: Node[]) {
+  const need = nodes.map((n) => (n.type === 'stub' ? 0 : (textWidth(n.name) * 16) / 14 + 240 - room(n, 240)));
+  return Math.min(340, Math.max(240, Math.ceil(Math.max(0, ...need)) + 4));
 }
 
 const sep = /[-_.:/@ ]/;
@@ -106,14 +115,16 @@ export type Label = { text: string; small?: boolean };
 // ellipsis, and then also from siblings that fit, so a frame's units show
 // it all or none. Other names keep their start and end. When the label at
 // 12px shows more of the name than at 14px, it is set at 12px.
-export function cardLabels(nodes: Node[], width: (s: string) => number = textWidth): Map<string, Label> {
+// card is the cards' width and px the name's font size.
+export function cardLabels(nodes: Node[], card = 240, px = 14, width: (s: string) => number = textWidth): Map<string, Label> {
+  const fits = (n: Node, s: string, size: number) => (width(s) * size) / 14 <= room(n, card);
   const siblings = new Map<string | null, Node[]>();
   for (const n of nodes) siblings.set(n.parent_id, [...(siblings.get(n.parent_id) ?? []), n]);
   const out = new Map<string, Label>();
   for (const n of nodes) {
-    if (n.type === 'stub' || width(n.name) <= room(n)) continue;
-    const text = shorten(n.name, siblings.get(n.parent_id)!, (s) => width(s) <= room(n));
-    const smaller = shorten(n.name, siblings.get(n.parent_id)!, (s) => (width(s) * 12) / 14 <= room(n));
+    if (n.type === 'stub' || fits(n, n.name, px)) continue;
+    const text = shorten(n.name, siblings.get(n.parent_id)!, (s) => fits(n, s, px));
+    const smaller = shorten(n.name, siblings.get(n.parent_id)!, (s) => fits(n, s, px - 2));
     const kept = (t: string) => t.replaceAll('…', '').replace(/\.[a-z]+$/i, '').length;
     out.set(n.id, kept(smaller) > kept(text) ? { text: smaller, small: true } : { text });
   }

@@ -25,15 +25,15 @@ const sides = {
 const stubChars = 34;
 export const stubLabel = (n: Node) => midTrim(`to ${n.name}`, stubChars);
 
-export function nodeSize(n: Node, isFrame: boolean): { width: number; height: number } | undefined {
+export function nodeSize(n: Node, isFrame: boolean, width = 240): { width: number; height: number } | undefined {
   if (isFrame) return undefined;
   if (n.type === 'stub') return { width: Math.max(96, Math.round(stubLabel(n).length * 6.8 + 30)), height: 40 };
   if (isBox(n.id)) {
     const chips = boxChips(n);
     const items = Math.min(chips.length, boxShown) + (chips.length > boxShown ? 1 : 0);
-    return { width: 240, height: 52 + Math.ceil(items / 2) * 30 };
+    return { width, height: 52 + Math.ceil(items / 2) * 30 };
   }
-  return { width: 240, height: 60 };
+  return { width, height: 60 };
 }
 
 // isUnix: a link made only of Unix sockets, which have a connection count
@@ -553,6 +553,7 @@ export async function layout(
   was?: { boxes: Map<string, Box>; parents: Map<string, string | null> },
   cache?: Map<string, ElkNode>,
   columns = false,
+  width = 240,
 ): Promise<Layout> {
   if (columns) was = undefined;
   const column = (id: string) => {
@@ -580,7 +581,7 @@ export async function layout(
   for (const n of sorted) {
     elkNodes.set(n.id, {
       id: n.id,
-      ...nodeSize(n, frames.has(n.id)),
+      ...nodeSize(n, frames.has(n.id), width),
       layoutOptions: frames.has(n.id)
         ? {
             ...level,

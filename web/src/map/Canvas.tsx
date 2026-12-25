@@ -75,7 +75,7 @@ import {
   type Layout,
   type XY,
 } from './layout';
-import { alertsText, canExpand, cardLabels, edgeTypes, nodeTypes, type MapEdge, type MapNode } from './nodes';
+import { alertsText, canExpand, cardLabels, edgeTypes, roomyWidth, nodeTypes, type MapEdge, type MapNode } from './nodes';
 import { iso, ReplayBar, replayWindow, useReplay } from './Replay';
 import { baseline, tourStops, type Stop } from './tour';
 
@@ -1043,15 +1043,27 @@ function Canvas(props: {
   const edges = useKeep(useMemo(() => validEdges(nodes, data.edges ?? []), [nodes, data.edges]));
   const frames = useMemo(() => new Set(nodes.flatMap((n) => (n.parent_id ? [n.parent_id] : []))), [nodes]);
 
+  // Labels are measured in the card font, so measure again once it loads.
+  const [font, setFont] = useState(false);
+  useEffect(() => {
+    document.fonts.load(`500 14px ${getComputedStyle(document.documentElement).fontFamily}`).then(() => setFont(true));
+  }, []);
+  // A small architecture map widens its cards to fit the longest name.
+  const big = arch && nodes.length <= roomy;
+  const width = useMemo(
+    () => (big ? roomyWidth(nodes.filter((n) => !frames.has(n.id))) : undefined),
+    [big, nodes, frames, font],
+  );
   // Re-layout only when the structure changes, not on every traffic patch.
   const shape = useMemo(
     () =>
       JSON.stringify([
         direction,
+        width,
         nodes.map((n) => [n.id, n.parent_id, n.type, frames.has(n.id), n.role ?? '']).sort(),
         edges.map((e) => [e.id, e.source, e.target, edgeLabel(e)]).sort(),
       ]),
-    [direction, nodes, edges, frames],
+    [direction, width, nodes, edges, frames],
   );
   const [gen, setGen] = useState<Gen>();
   // The layouts of this view by shape, so closing what was opened puts
@@ -1069,7 +1081,7 @@ function Canvas(props: {
     const parents = new Map(nodes.map((n) => [n.id, n.parent_id ?? null]));
     // The last layout of this view seeds this one, so cards keep their places.
     const was = gen?.scope === scope && fitted.current === view ? gen : undefined;
-    layout(nodes, edges, frames, direction, was, seen.current.levels, arch).then(
+    layout(nodes, edges, frames, direction, was, seen.current.levels, arch, width).then(
       (l) => {
         if (!live) return;
         const g = { ...l, shape, scope, frames, parents };
@@ -1320,12 +1332,7 @@ function Canvas(props: {
   // sequence while the view holds it.
   const [rove, setRove] = useState<string>();
 
-  // Labels are measured in the card font, so measure again once it loads.
-  const [font, setFont] = useState(false);
-  useEffect(() => {
-    document.fonts.load(`500 14px ${getComputedStyle(document.documentElement).fontFamily}`).then(() => setFont(true));
-  }, []);
-  const labels = useMemo(() => cardLabels(nodes), [nodes, font]);
+  const labels = useMemo(() => cardLabels(nodes, width, big ? 16 : 14), [nodes, width, big, font]);
 
   // Cards whose parent changed since the last generation jump rather than
   // slide: their positions are relative to a different frame.
@@ -1352,7 +1359,7 @@ function Canvas(props: {
       .map(({ n }) => {
         const b = gen.boxes.get(n.id)!;
         const isFrame = gen.frames.has(n.id);
-        const size = nodeSize(n, isFrame) ?? { width: b.width, height: b.height };
+        const size = nodeSize(n, isFrame, width) ?? { width: b.width, height: b.height };
         const jump = before?.parents.has(n.id) && before.parents.get(n.id) !== (n.parent_id ?? null);
         return {
           id: n.id,
@@ -1788,7 +1795,7 @@ function Canvas(props: {
   return (
     <div
       ref={wrap}
-      className={`canvas ${settling ? 'settling' : ''} ${arch && nodes.length <= roomy ? 'roomy' : ''}`}
+      className={`canvas ${settling ? 'settling' : ''} ${big ? 'roomy' : ''}`}
       onKeyDown={onKeyDown}
       onFocus={onFocusIn}
       onPointerDownCapture={() => (pressed.current = performance.now())}
