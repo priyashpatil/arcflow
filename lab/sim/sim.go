@@ -190,6 +190,9 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 		a.recv += recv
 	}
 	for i, c := range s.sc.Connections {
+		if c.Alternate && s.elapsed/(30*time.Second)%2 == 1 {
+			c.Via = ""
+		}
 		ep, _ := s.sc.resolve(c.To, c.Proto)
 		port := strconv.Itoa(ep.port)
 		flowing := s.flowing(c)

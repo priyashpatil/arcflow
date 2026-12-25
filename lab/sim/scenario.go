@@ -72,11 +72,13 @@ type Device struct {
 // exporter, or "public:<port>". Via is a host that forwards a client group's
 // traffic to To, masquerading it as its own address. Name is the DNS name
 // the client dialed a public server by, as the exporter's DNS collector
-// would learn it.
+// would learn it. Alternate, with Via, has the clients reach To directly
+// every other 30 s, so the gateway reports the flow only half the time.
 type Connection struct {
 	From        string  `yaml:"from"`
 	To          string  `yaml:"to"`
 	Via         string  `yaml:"via"`
+	Alternate   bool    `yaml:"alternate"`
 	Name        string  `yaml:"name"`
 	Proto       string  `yaml:"proto"`
 	Count       int     `yaml:"connections"`
@@ -187,6 +189,9 @@ func (s *Scenario) validate() error {
 		}
 		if c.Via != "" && (s.host(c.Via) == nil || !strings.HasPrefix(c.From, contract.PeerClients)) {
 			return fmt.Errorf("connection %d: via needs a known host and a client group", i)
+		}
+		if c.Alternate && c.Via == "" {
+			return fmt.Errorf("connection %d: alternate needs via", i)
 		}
 		if _, err := s.resolve(c.To, c.Proto); err != nil {
 			return fmt.Errorf("connection %d: %w", i, err)

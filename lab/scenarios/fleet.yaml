@@ -7,7 +7,11 @@
 # projects: billing, an identity provider with its own database, metrics
 # with alerting, and CI. A Prometheus scrapes app ports outside the usual
 # metrics ports, the gateway also forwards staff to a secrets store known
-# only by its address, and the database host has an alert firing.
+# only by its address, and the database host has an alert firing. Staff
+# reach the database through the gateway only half the time, directly
+# otherwise; a vmauth proxy fronts the metrics store for Grafana, vmalert
+# and MCP servers, which CI queries. The secrets store signs in staff
+# through the identity provider.
 network: fleet
 
 every_host:
@@ -111,9 +115,14 @@ hosts:
       - { key: compose/obs/victoriametrics, kind: compose, group: obs, name: victoriametrics,
           image: "victoriametrics/victoria-metrics:v1.159.0", listen: [tcp/8428] }
       - { key: compose/obs/grafana, kind: compose, group: obs, name: grafana, image: "grafana/grafana:12.1", listen: [tcp/3001] }
-      - { key: compose/obs/vmalert, kind: compose, group: obs, name: vmalert, image: "victoriametrics/vmalert:v1.159.0" }
+      - { key: compose/obs/vmalert, kind: compose, group: obs, name: vmalert, image: "victoriametrics/vmalert:v1.159.0", listen: [tcp/8880] }
       - { key: compose/obs/alertmanager, kind: compose, group: obs, name: alertmanager, image: "prom/alertmanager:v0.28.1", listen: [tcp/9093] }
       - { key: systemd/ops-1/prometheus.service, kind: systemd, name: prometheus.service, listen: [tcp/9090] }
+      - { key: systemd/ops-1/vmauth.service, kind: systemd, name: vmauth.service, listen: [tcp/8427] }
+      - { key: systemd/ops-1/grafana-server.service, kind: systemd, name: grafana-server.service, listen: [tcp/3000] }
+      - { key: container/ops-1/mcp-victoriametrics, kind: container, name: mcp-victoriametrics,
+          image: "ghcr.io/victoriametrics/mcp-victoriametrics:1.4", listen: [tcp/8081] }
+      - { key: container/ops-1/vmauth-mcp, kind: container, name: vmauth-mcp, image: "victoriametrics/vmauth:v1.159.0", listen: [tcp/8082] }
 
   - name: ci-1
     address: 10.0.1.61/24
@@ -123,7 +132,7 @@ hosts:
 connections:
   - { from: public, to: "web-1:80", connections: 30, sent_bps: 60000, received_bps: 500000 }
   - { from: clients/vpn-clients, to: "gw-1:443", connections: 4, sent_bps: 5000, received_bps: 80000 }
-  - { from: clients/vpn-clients, via: gw-1, to: "db-1:5432", connections: 1, sent_bps: 2000, received_bps: 20000 }
+  - { from: clients/vpn-clients, via: gw-1, alternate: true, to: "db-1:5432", connections: 1, sent_bps: 2000, received_bps: 20000 }
   - { from: clients/vpn-clients, via: gw-1, to: "app-1:22", connections: 1, sent_bps: 500, received_bps: 2000 }
   - { from: clients/vpn-clients, via: gw-1, to: "db-1:22", connections: 1, sent_bps: 500, received_bps: 2000 }
   - { from: clients/vpn-clients, via: gw-1, to: "10.0.1.90:8200", connections: 1, sent_bps: 1000, received_bps: 4000 }
@@ -170,3 +179,13 @@ connections:
   - { from: ops-1/compose/obs/vmalert, to: "ops-1:8428", connections: 1, sent_bps: 2000, received_bps: 10000 }
   - { from: ops-1/compose/obs/vmalert, to: "ops-1:9093", connections: 1, sent_bps: 500, received_bps: 200 }
   - { from: ops-1/compose/obs/alertmanager, to: "public:443", name: hooks.slack.com, connections: 1, sent_bps: 300, received_bps: 300 }
+  - { from: ops-1/systemd/ops-1/grafana-server.service, to: "ops-1:8427", connections: 2, sent_bps: 2000, received_bps: 40000 }
+  - { from: ops-1/systemd/ops-1/grafana-server.service, to: "ops-1:8880", connections: 1, sent_bps: 500, received_bps: 3000 }
+  - { from: ops-1/compose/obs/vmalert, to: "ops-1:8427", connections: 1, sent_bps: 1000, received_bps: 8000 }
+  - { from: ops-1/systemd/ops-1/vmauth.service, to: "ops-1:8428", connections: 3, sent_bps: 4000, received_bps: 60000 }
+  - { from: ops-1/systemd/ops-1/vmauth.service, to: "ops-1:8880", connections: 1, sent_bps: 300, received_bps: 2000 }
+  - { from: ops-1/container/ops-1/mcp-victoriametrics, to: "ops-1:8427", connections: 1, sent_bps: 500, received_bps: 9000 }
+  - { from: ops-1/container/ops-1/vmauth-mcp, to: "ops-1:8081", connections: 1, sent_bps: 400, received_bps: 6000 }
+  - { from: ci-1/compose/ci/runner, to: "ops-1:8082", connections: 1, sent_bps: 400, received_bps: 6000 }
+  - { from: "10.0.1.90", to: "auth-1:8443", connections: 1, sent_bps: 300, received_bps: 900 }
+  - { from: gw-1/systemd/gw-1/haproxy.service, to: "ops-1:3000", connections: 1, sent_bps: 1000, received_bps: 20000 }
