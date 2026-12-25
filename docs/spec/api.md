@@ -39,14 +39,17 @@ service  networks ▶  groups, hosts,      ▶  workloads ▶  hosts each
                      devices, externals                  runs on
 host     networks ▶  hosts, devices,     ▶  workloads
                      externals
-architecture  networks ▶  one card per group, workload, device and
-                          external, each with a role, and no deeper level
+architecture  networks ▶  one card per group, service, gateway, device
+                          and external, each with a role, no deeper level
 ```
 
 In the service lens a group holds its workloads and a host holds the per-host
 workloads that have no group. The architecture lens gives one link per pair of
 cards and marks a link `hidden` when all its ports are plumbing
-(`ARCFLOW_HIDDEN_PORTS`); a host gets a card only when a link names it.
+(`ARCFLOW_HIDDEN_PORTS`) or it reaches an exporter or agent, and a card
+`plumbing` when all its links are hidden. Same-named workloads without a group
+share one card across hosts; OS units, tools and cards without links are left
+out; a host gets a card only as a gateway forwarding clients' traffic.
 
 Query parameters, shared by all three routes:
 

@@ -574,9 +574,10 @@ func TestForwardedThroughGateway(t *testing.T) {
 }
 
 // The architecture lens shows a network's services in columns: a group as
-// one card with its data stores pulled out, hosts only where a link names
-// one, one link per pair, and plumbing such as SSH and metrics marked
-// hidden.
+// one card with its data stores pulled out, a service on several hosts as
+// one card, hosts only as gateways, one link per pair, and plumbing such as
+// SSH and metrics marked hidden. OS units, tools and cards without links
+// are left out.
 func TestArchitectureLens(t *testing.T) {
 	pool := testPool(t)
 	st := topology.Structure{
@@ -593,6 +594,12 @@ func TestArchitectureLens(t *testing.T) {
 			{Network: "lab", Host: "db-1", Key: "systemd/db-1/node_exporter.service", Kind: "systemd", Name: "node_exporter.service", Endpoints: []string{"lab/10.0.0.31/tcp/9100"}},
 			// Named after a data store, but only a client of one.
 			{Network: "lab", Host: "web-1", Key: "systemd/web-1/redis-client.service", Kind: "systemd", Name: "redis-client.service"},
+			{Network: "lab", Host: "web-1", Key: "container/web-1/edge-proxy", Kind: "container", Name: "edge-proxy", Endpoints: []string{"lab/10.0.0.11/tcp/80"}},
+			{Network: "lab", Host: "db-1", Key: "container/db-1/edge-proxy", Kind: "container", Name: "edge-proxy", Endpoints: []string{"lab/10.0.0.31/tcp/80"}},
+			{Network: "lab", Host: "web-1", Key: "container/web-1/3f9a1c2b7d8e", Kind: "container", Name: "3f9a1c2b7d8e", Image: "ghcr.io/example/shop-worker:2.4"},
+			{Network: "lab", Host: "web-1", Key: "systemd/web-1/systemd-resolved.service", Kind: "systemd", Name: "systemd-resolved.service"},
+			{Network: "lab", Host: "db-1", Key: "process/db-1/docker", Kind: "process", Name: "docker"},
+			{Network: "lab", Host: "db-1", Key: "systemd/db-1/backup.service", Kind: "systemd", Name: "backup.service"},
 		},
 		Conns: []topology.Conn{
 			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.11", Port: 8080, Client: "vpn"},
@@ -603,6 +610,12 @@ func TestArchitectureLens(t *testing.T) {
 			{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 9100},
 			{Network: "lab", Host: "web-1", Workload: "compose/shop/api", Proto: "tcp", Direction: "outbound", Peer: "public", Port: 443},
 			{Network: "lab", Host: "web-1", Workload: "systemd/web-1/redis-client.service", Proto: "tcp", Direction: "outbound", Peer: "compose/shop/api", PeerHost: "web-1", Port: 8080},
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.31", Port: 5432, Client: "vpn"},
+			{Network: "lab", Host: "web-1", Workload: "container/web-1/edge-proxy", Proto: "tcp", Direction: "inbound", Peer: "public", Port: 80, Client: "internet"},
+			{Network: "lab", Host: "db-1", Workload: "container/db-1/edge-proxy", Proto: "tcp", Direction: "inbound", Peer: "public", Port: 80, Client: "internet"},
+			{Network: "lab", Host: "web-1", Workload: "container/web-1/3f9a1c2b7d8e", Proto: "tcp", Direction: "outbound", Peer: "compose/shop/api", PeerHost: "web-1", Port: 8080},
+			{Network: "lab", Host: "web-1", Workload: "systemd/web-1/systemd-resolved.service", Proto: "udp", Direction: "outbound", Peer: "10.0.0.53", Port: 53},
+			{Network: "lab", Host: "db-1", Workload: "process/db-1/docker", Proto: "tcp", Direction: "outbound", Peer: "public", Port: 443},
 		},
 	}
 	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(context.Background(), st, time.Now())
@@ -615,7 +628,7 @@ func TestArchitectureLens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, roles, captions := map[string]string{}, map[string]string{}, map[string]string{}
+	name, roles, captions, plumbing := map[string]string{}, map[string]string{}, map[string]string{}, map[string]bool{}
 	for _, n := range top.Nodes {
 		if n.ParentID != nil || n.Collapsed {
 			t.Errorf("%s has a parent or opens; cards here stand alone", n.Name)
@@ -623,15 +636,25 @@ func TestArchitectureLens(t *testing.T) {
 		if n.Type == "external" && n.Attributes["clients"] == "" {
 			n.Name = "outside"
 		}
-		name[n.ID], roles[n.Name], captions[n.Name] = n.Name, n.Role, n.Attributes["caption"]
+		name[n.ID], roles[n.Name], captions[n.Name], plumbing[n.Name] = n.Name, n.Role, n.Attributes["caption"], n.Plumbing
 	}
-	wantRoles := map[string]string{"VPN clients": "entry", "haproxy.service": "edge", "gw-1": "edge", "shop": "apps", "db": "data",
-		"node_exporter.service": "apps", "db-1": "apps", "outside": "external", "redis-client.service": "apps"}
+	wantRoles := map[string]string{"VPN clients": "entry", "Internet clients": "entry", "haproxy.service": "edge", "gw-1": "edge",
+		"edge-proxy": "edge", "shop": "apps", "db": "data", "node_exporter.service": "apps", "outside": "external",
+		"redis-client.service": "apps", "shop-worker": "apps"}
 	if !maps.Equal(roles, wantRoles) {
 		t.Errorf("roles %v, want %v", roles, wantRoles)
 	}
-	if captions["gw-1"] != "gateway" || captions["db"] != "database" || captions["shop"] != "app · 2 services" {
+	if captions["gw-1"] != "gateway" || captions["db"] != "database" || captions["shop"] != "app · 2 services" ||
+		captions["edge-proxy"] != "proxy · ×2 hosts" {
 		t.Errorf("captions %v", captions)
+	}
+	if !plumbing["node_exporter.service"] || plumbing["shop"] || plumbing["edge-proxy"] {
+		t.Errorf("plumbing cards %v, want only node_exporter.service", plumbing)
+	}
+	for _, n := range top.Nodes {
+		if n.Name == "edge-proxy" && len(n.Members) != 2 {
+			t.Errorf("edge-proxy stands for %v, want both hosts' containers", n.Members)
+		}
 	}
 	if shop := find(t, top, "group:lab/shop"); len(shop.Members) != 3 {
 		t.Errorf("shop stands for %v, want itself, web and api", shop.Members)
@@ -641,9 +664,9 @@ func TestArchitectureLens(t *testing.T) {
 		got[name[e.Source]+" -> "+name[e.Target]] = strings.Join(e.Hidden, ",")
 	}
 	want := map[string]string{
-		"VPN clients -> gw-1": "", "gw-1 -> shop": "", "gw-1 -> db-1": "SSH", "VPN clients -> haproxy.service": "",
+		"VPN clients -> gw-1": "", "gw-1 -> shop": "", "gw-1 -> db": "", "VPN clients -> haproxy.service": "",
 		"shop -> db": "", "shop -> node_exporter.service": "monitoring", "shop -> outside": "",
-		"redis-client.service -> shop": "",
+		"redis-client.service -> shop": "", "Internet clients -> edge-proxy": "", "shop-worker -> shop": "",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("links %v, want %v", got, want)

@@ -49,13 +49,51 @@ var (
 	}
 )
 
+// noise names the workloads that never get a card: the OS's units and
+// jobs, the container runtime, command-line tools, package managers'
+// helpers, and cloud guest agents, by base name.
+var noise = set("modemmanager", "apport", "apt", "apt-get", "apt-daily", "apt-daily-upgrade", "apt-news", "apt-check",
+	"update-notifier", "unattended-upgrade", "cloud-config", "cloud-final", "cloud-init", "cloud-init-local", "dmesg",
+	"fwupd", "fwupd-refresh", "networkd-dispatcher", "packagekit", "packagekitd", "esm-cache", "man-db", "user",
+	"serial-getty", "docker", "dockerd", "docker-proxy", "docker-compose", "containerd", "containerd-shim",
+	"containerd-shim-runc-v2", "runc", "podman", "systemctl", "journalctl", "http", "https", "gpgv", "store", "logrotate",
+	"motd-news", "e2scrub-all", "e2scrub-reap", "fstrim", "plocate-updatedb", "mlocate", "sysstat", "sysstat-collect",
+	"sysstat-summary", "ua-timer", "ubuntu-advantage", "snap", "thermald", "upower", "accounts-daemon", "atd", "anacron",
+	"run-parts", "sh", "bash", "sudo", "sleep", "curl", "wget", "git", "ssh-agent", "tailscaled", "wpa-supplicant",
+	"qemu-guest-agent", "rpcbind", "lxcfs", "iscsid", "dm-event", "lvm2-monitor", "kmod", "rsync", "pollinate",
+	"certbot", "droplet-agent", "do-agent", "amazon-ssm-agent", "google-guest-agent", "google-osconfig-agent", "waagent")
+
+// agents ship metrics, logs or traces, as exporters do: their cards and
+// links are plumbing.
+var agents = set("cadvisor", "promtail", "fluent-bit", "fluentd", "telegraf", "alloy", "grafana-agent", "vector",
+	"filebeat", "metricbeat", "auditbeat", "otelcol", "otelcol-contrib", "otel-collector", "datadog-agent",
+	"newrelic-infra", "vmagent", "collectd", "netdata", "zabbix-agent", "zabbix-agent2")
+
 // unit is one card of the architecture lens: a group with the workloads it
-// holds, a workload, a host traffic must name, a device, or an outside node.
+// holds, the same-named workloads across hosts, a gateway host, a device,
+// or an outside node.
 type unit struct {
 	v       *vnode
 	members []*GNode
 	data    string // the data store kind, for one
+	agent   bool   // an exporter or agent: its links are plumbing
 	role    string
+}
+
+// archName is a card's name: a display name set on it, else its name
+// without hash words, such as a deploy tool's commit suffix, or its image's
+// when the name is only a hash.
+func (b *builder) archName(n *GNode) string {
+	if s := b.g.Override("node", n.Key, "display_name"); s != "" {
+		return s
+	}
+	if n.Type != "workload" {
+		return n.Name
+	}
+	if words := slices.DeleteFunc(strings.Split(n.Name, "-"), isHash); len(words) > 0 {
+		return strings.Join(words, "-")
+	}
+	return cmp.Or(baseName(n.Attrs["image"]), n.Name)
 }
 
 type archLink struct {
@@ -74,9 +112,10 @@ type archLink struct {
 
 // architecture builds the architecture lens of network net. A group is one
 // card, except that the data stores of a group that also holds other
-// workloads get cards of their own, so they sit in the data column. A host
-// gets a card only when a link must name it, as a gateway forwarding
-// clients' traffic does.
+// workloads get cards of their own, so they sit in the data column. A
+// host's own services with the same name are one card across hosts, and
+// its OS units and tools none. A host gets a card only as a gateway
+// forwarding clients' traffic. A card without links is left out.
 func (b *builder) architecture(net *GNode) *Topology {
 	g := b.g
 	t := &Topology{Depth: DepthInfo{Requested: 1, Used: 1}, Layout: Layout{Direction: "right"},
@@ -117,15 +156,21 @@ func (b *builder) architecture(net *GNode) *Topology {
 
 	var units []*unit
 	unitOf := map[uuid.UUID]*unit{}
-	add := func(n *GNode, members []*GNode, data string) *unit {
-		u := &unit{v: &vnode{g: n, parent: root, path: root.path + "/" + n.Key}, members: members, data: data}
+	place := func(u *unit, n *GNode) {
+		u.v = &vnode{g: n, parent: root, path: root.path + "/" + n.Key}
 		u.v.id = viewID(u.v.path)
+	}
+	add := func(n *GNode, members []*GNode, data string) *unit {
+		u := &unit{members: members, data: data}
+		place(u, n)
 		units = append(units, u)
 		for _, m := range members {
 			unitOf[m.ID] = u
 		}
 		return u
 	}
+	dropped := map[uuid.UUID]bool{}
+	byName := map[string]*unit{}
 	var walk func(n *GNode, keep, stores *[]*GNode)
 	walk = func(n *GNode, keep, stores *[]*GNode) {
 		for _, c := range g.Children[n.ID] {
@@ -157,9 +202,23 @@ func (b *builder) architecture(net *GNode) *Topology {
 			}
 		case "host":
 			for _, w := range g.Children[c.ID] {
-				if w.Type == "workload" {
-					add(w, []*GNode{w}, dataKind(w))
+				if w.Type != "workload" {
+					continue
 				}
+				if base := baseName(w.Name); base == "" || noise[base] || category(w) == "system" {
+					dropped[w.ID] = true
+					continue
+				}
+				name := b.archName(w)
+				u := byName[name]
+				if u == nil {
+					u = add(w, nil, "")
+					byName[name] = u
+				}
+				u.members = append(u.members, w)
+				unitOf[w.ID] = u
+				u.data = cmp.Or(u.data, dataKind(w))
+				u.agent = u.agent || category(w) == "exporter" || agents[baseName(w.Name)] || agents[baseName(w.Attrs["image"])]
 			}
 		case "workload":
 			add(c, []*GNode{c}, dataKind(c))
@@ -167,9 +226,28 @@ func (b *builder) architecture(net *GNode) *Topology {
 			add(c, []*GNode{c}, "")
 		}
 	}
+	// A merged card stands for its first member by key, so its id and the
+	// node an override goes on stay put as hosts come and go.
+	for _, u := range byName {
+		slices.SortFunc(u.members, func(x, y *GNode) int { return strings.Compare(x.Key, y.Key) })
+		place(u, u.members[0])
+	}
+	// Gateways: hosts that forward clients' traffic to another host.
+	for _, e := range g.Edges {
+		if g.Nodes[e.From].Attrs["clients"] == "" {
+			continue
+		}
+		for _, p := range g.Pairs[e.ID] {
+			if gw := g.Nodes[p.From]; gw != nil && gw.Type == "host" && gw.ParentID == net.ID && p.To != uuid.Nil &&
+				p.To != p.From && unitOf[gw.ID] == nil {
+				add(gw, []*GNode{gw}, "")
+			}
+		}
+	}
 
-	// end is the card a link's end shows on: its own, its host's when a link
-	// names a host, or a stub for what lies outside the network.
+	// end is the card a link's end shows on: its own, its gateway's for a
+	// gateway host, or a stub for what lies outside the network; none for a
+	// left-out workload or another host.
 	stubs := map[string]*vnode{}
 	budget := MaxNodes - len(units)
 	end := func(n *GNode, host uuid.UUID) *unit {
@@ -177,10 +255,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 			if u := unitOf[m.ID]; u != nil {
 				return u
 			}
-			if m.Type == "host" && m.ParentID == net.ID {
-				return add(m, []*GNode{m}, "")
-			}
-			if m.Type == "network" {
+			if dropped[m.ID] || m.Type == "network" {
 				break
 			}
 		}
@@ -219,6 +294,8 @@ func (b *builder) architecture(net *GNode) *Topology {
 		l.ports[port] = true
 		if k := b.req.Plumbing[e.Port]; k != "" && e.Proto != "unix" {
 			l.kinds[k] = true
+		} else if src.agent || dst.agent {
+			l.kinds["monitoring"] = true
 		} else {
 			l.plumbing = false
 		}
@@ -245,10 +322,13 @@ func (b *builder) architecture(net *GNode) *Topology {
 		}
 		for _, p := range pairs {
 			src, dst := end(from, p.From), end(to, p.To)
+			if src == nil || dst == nil {
+				continue
+			}
 			// Clients' traffic a host forwards to another runs through it.
 			if gw := g.Nodes[p.From]; from.Attrs["clients"] != "" && gw != nil && gw.Type == "host" && gw.ParentID == net.ID &&
 				p.To != uuid.Nil && p.To != p.From {
-				h := end(gw, gw.ID)
+				h := unitOf[gw.ID]
 				link(src, h, e, p, true, false)
 				link(h, dst, e, p, true, true)
 				continue
@@ -258,7 +338,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 	}
 
 	// Roles: an override, else entry for clients, external for what lies
-	// outside, edge for what clients reach, data for data stores, and apps
+	// outside, data for data stores, edge for what clients reach, and apps
 	// for the rest.
 	reached := map[*unit]bool{}
 	for _, l := range links {
@@ -275,17 +355,32 @@ func (b *builder) architecture(net *GNode) *Topology {
 			u.role = "entry"
 		case n.Type == "external" || u.v.stub:
 			u.role = "external"
-		case reached[u]:
-			u.role = "edge"
 		case u.data != "":
 			u.role = "data"
+		case reached[u]:
+			u.role = "edge"
 		default:
 			u.role = "apps"
 		}
 	}
 
+	// A card is kept when it has a link, and is plumbing when every link it
+	// has is. Cards that share a name name their host.
+	linked, open, names := map[*unit]bool{}, map[*unit]bool{}, map[string]int{}
+	for _, l := range links {
+		linked[l.src], linked[l.dst] = true, true
+		if !l.plumbing {
+			open[l.src], open[l.dst] = true, true
+		}
+	}
+	units = slices.DeleteFunc(units, func(u *unit) bool { return !linked[u] })
 	for _, u := range units {
-		t.Nodes = append(t.Nodes, b.card(u, links))
+		names[b.archName(u.v.g)]++
+	}
+	for _, u := range units {
+		n := b.card(u, links, names[b.archName(u.v.g)] > 1)
+		n.Plumbing = !open[u]
+		t.Nodes = append(t.Nodes, n)
 	}
 	slices.SortFunc(t.Nodes, func(x, y Node) int { return strings.Compare(x.Key, y.Key) })
 	for _, l := range links {
@@ -315,11 +410,13 @@ func (b *builder) architecture(net *GNode) *Topology {
 }
 
 // card is a unit's node: no parent, nothing to open, with its role, the
-// stored nodes it stands for, and a caption saying what it is.
-func (b *builder) card(u *unit, links map[[2]*unit]*archLink) Node {
+// stored nodes it stands for, and a caption saying what it is, how many
+// hosts it runs on when it stands for one service on several, and its host
+// when another card shares its name.
+func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node {
 	n := u.v.g
 	out := Node{
-		ID: u.v.id, NodeID: n.ID, Key: n.Key, Type: n.Type, Name: b.name(n), Status: b.unitStatus(u),
+		ID: u.v.id, NodeID: n.ID, Key: n.Key, Type: n.Type, Name: b.archName(n), Status: b.unitStatus(u),
 		IconURL: b.icon(n), Category: category(n), Role: u.role, Attributes: maps.Clone(n.Attrs),
 	}
 	if out.Attributes == nil {
@@ -352,6 +449,8 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink) Node {
 		out.Attributes["caption"] = "gateway"
 	case n.Type == "host" || n.Type == "device":
 		out.Attributes["caption"] = n.Type
+	case u.agent:
+		out.Attributes["caption"] = "monitoring"
 	case proxy:
 		out.Attributes["caption"], out.Category = "proxy", "proxy"
 	case n.Type == "group":
@@ -367,6 +466,18 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink) Node {
 		}
 	default:
 		out.Attributes["caption"] = "app"
+	}
+	hosts := map[string]bool{}
+	for _, m := range u.members {
+		for _, h := range b.hostsUnder(m) {
+			hosts[h.Name] = true
+		}
+	}
+	switch {
+	case n.Type == "workload" && len(u.members) > 1 && len(hosts) > 1:
+		out.Attributes["caption"] += " · ×" + strconv.Itoa(len(hosts)) + " hosts"
+	case shared && len(hosts) == 1:
+		out.Attributes["caption"] += " · " + slices.Collect(maps.Keys(hosts))[0]
 	}
 	return out
 }

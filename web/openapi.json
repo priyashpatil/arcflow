@@ -1407,6 +1407,10 @@
               "null"
             ]
           },
+          "plumbing": {
+            "description": "Architecture lens: every link of the card is plumbing; the map hides such cards by default",
+            "type": "boolean"
+          },
           "role": {
             "description": "Architecture lens: the column the card sits in",
             "enum": [

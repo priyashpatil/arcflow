@@ -428,6 +428,10 @@ export type Node = {
     node_id: string;
     parent_id: string | null;
     /**
+     * Architecture lens: every link of the card is plumbing; the map hides such cards by default
+     */
+    plumbing?: boolean;
+    /**
      * Architecture lens: the column the card sits in
      */
     role?: 'entry' | 'edge' | 'apps' | 'data' | 'external';

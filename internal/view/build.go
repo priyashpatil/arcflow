@@ -108,6 +108,7 @@ type Node struct {
 	AlertSeverity string      `json:"alert_severity,omitempty" doc:"The most severe of those alerts' severity labels"`
 	Role          string      `json:"role,omitempty" enum:"entry,edge,apps,data,external" doc:"Architecture lens: the column the card sits in"`
 	Members       []uuid.UUID `json:"members,omitempty" doc:"Architecture lens: the stored nodes the card stands for"`
+	Plumbing      bool        `json:"plumbing,omitempty" doc:"Architecture lens: every link of the card is plumbing; the map hides such cards by default"`
 }
 
 // Edge is one link between two view nodes: the stored edges between them,
