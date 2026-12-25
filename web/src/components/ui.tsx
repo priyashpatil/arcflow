@@ -226,14 +226,15 @@ export function fmtTime(s: string | null | undefined): string {
 }
 
 // fmtClock is a time of day shown on its own, with its zone's short name,
-// such as "7:55 PM GMT+5:30"; seconds and date add those.
-export function fmtClock(s: string, opts: { seconds?: boolean; date?: boolean } = {}): string {
+// such as "7:55 PM GMT+5:30"; seconds and date add those, and bare leaves
+// out the zone.
+export function fmtClock(s: string, opts: { seconds?: boolean; date?: boolean; bare?: boolean } = {}): string {
   return new Date(s).toLocaleString(undefined, {
     ...(opts.date ? { year: 'numeric', month: 'short', day: 'numeric' } : {}),
     hour: 'numeric',
     minute: '2-digit',
     ...(opts.seconds ? { second: '2-digit' } : {}),
-    timeZoneName: 'short',
+    ...(opts.bare ? {} : { timeZoneName: 'short' }),
     timeZone: zone,
   });
 }

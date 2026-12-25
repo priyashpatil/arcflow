@@ -548,6 +548,37 @@ func TestReplacedContainerLeaves(t *testing.T) {
 			t.Errorf("edge %s ends outside the map", e.Key)
 		}
 	}
+	// The two running instances share a name: each says when it started,
+	// the newest first, and no tag, as both run the same image.
+	top, err := Build(g, Evaluate(g, snapshot(g, nil), 0), Request{Lens: LensHost, Depth: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started []string
+	for _, n := range top.Nodes {
+		if n.Name == "api" {
+			started = append(started, n.Attributes["started"])
+			if n.Attributes["tag"] != "" {
+				t.Errorf("instances of one image got tag %q", n.Attributes["tag"])
+			}
+		}
+	}
+	if len(started) != 2 || started[0] == "" || started[0] <= started[1] {
+		t.Errorf("instances started %v, want two, newest first", started)
+	}
+}
+
+func TestImageTag(t *testing.T) {
+	for image, want := range map[string]string{
+		"ghcr.io/example/api:1.4":                 "1.4",
+		"registry.local:5000/api":                 "",
+		"api@sha256:0a1b2c3d4e5f60718293a4b5c6d7": "0a1b2c3d4e5f",
+		"": "",
+	} {
+		if got := imageTag(image); got != want {
+			t.Errorf("imageTag(%q) = %q, want %q", image, got, want)
+		}
+	}
 }
 
 func TestIconName(t *testing.T) {

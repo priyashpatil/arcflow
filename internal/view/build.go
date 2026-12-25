@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -260,12 +261,67 @@ func Build(g *Graph, h *Health, req Request) (*Topology, error) {
 	for _, v := range all {
 		t.Nodes = append(t.Nodes, b.node(v))
 	}
+	instances(t.Nodes, all)
 	for _, k := range slices.Sorted(maps.Keys(stubs)) {
 		t.Nodes = append(t.Nodes, b.node(stubs[k]))
 	}
 
 	t.Alerts = b.alerts(root)
 	return t, nil
+}
+
+// instances tells apart workloads of one name side by side under one
+// parent, such as replicas of an app: each gets attribute started, when it
+// was first seen, and tag, its image's tag, when their tags differ; and
+// they are listed newest first, in the places they held. ns[i] is vs[i].
+func instances(ns []Node, vs []*vnode) {
+	same := map[string][]int{}
+	for i, n := range ns {
+		if n.Type == "workload" && n.ParentID != nil {
+			k := *n.ParentID + "\x00" + n.Name
+			same[k] = append(same[k], i)
+		}
+	}
+	for _, idx := range same {
+		if len(idx) < 2 {
+			continue
+		}
+		tags := map[string]bool{}
+		for _, i := range idx {
+			tags[imageTag(vs[i].g.Attrs["image"])] = true
+		}
+		byAge := slices.Clone(idx)
+		slices.SortStableFunc(byAge, func(a, b int) int { return vs[b].g.FirstSeen.Compare(vs[a].g.FirstSeen) })
+		moved := make([]Node, len(idx))
+		for j, i := range byAge {
+			n := ns[i]
+			n.Attributes = maps.Clone(n.Attributes)
+			if n.Attributes == nil {
+				n.Attributes = map[string]string{}
+			}
+			n.Attributes["started"] = vs[i].g.FirstSeen.UTC().Format(time.RFC3339)
+			if t := imageTag(vs[i].g.Attrs["image"]); len(tags) > 1 && t != "" {
+				n.Attributes["tag"] = t
+			}
+			moved[j] = n
+		}
+		for j, i := range idx {
+			ns[i] = moved[j]
+		}
+	}
+}
+
+// imageTag is an image reference's tag, or the start of its digest.
+func imageTag(image string) string {
+	if at := strings.LastIndexByte(image, '@'); at >= 0 {
+		d := image[at+1:]
+		d = d[strings.IndexByte(d, ':')+1:]
+		return d[:min(len(d), 12)]
+	}
+	if c := strings.LastIndexByte(image, ':'); c > strings.LastIndexByte(image, '/') {
+		return image[c+1:]
+	}
+	return ""
 }
 
 // alerts lists the firing alerts within the view's parent: those on nodes

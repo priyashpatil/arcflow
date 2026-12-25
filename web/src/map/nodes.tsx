@@ -12,7 +12,7 @@ import {
 import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
 import { useState } from 'react';
 import type { Edge, Node } from '../api';
-import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
+import { fmtClock, fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
 import { boxFirst, boxMore, type BoxChip, isUnix, isZone, outsideId, chips, stubLabel, type Route, type XY } from './layout';
 
@@ -224,9 +224,13 @@ const kind = (n: Node, lens: Lens, framed: boolean) => {
   if (n.attributes?.clients) return `clients · ${n.attributes.total ?? fmtRate(0)}`;
   if (n.collapsed && n.child_count > 0) return n.attributes?.caption ?? `${n.type} · ${inside(n, lens)}`;
   if (likely(n)) return `${n.type} · a guess`;
-  // The kind tells apart a unit and a process of the same name on a host.
+  // The kind tells apart a unit and a process of the same name on a host,
+  // and the tag or start time instances of one app.
   const k = n.type === 'workload' ? n.attributes?.kind : undefined;
-  if (k) return `workload · ${workloadKinds[k] ?? k}`;
+  const started = n.attributes?.started;
+  const when = started && `started ${fmtClock(started, { bare: true, date: Date.now() - Date.parse(started) > 20 * 3600_000 })}`;
+  const which = n.attributes?.tag ?? when;
+  if (k) return which ? `${workloadKinds[k] ?? k} · ${which}` : `workload · ${workloadKinds[k] ?? k}`;
   const o = n.attributes?.org;
   return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;
 };
