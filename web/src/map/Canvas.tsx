@@ -1720,18 +1720,19 @@ function Canvas(props: {
   };
 
   // focusCard frames a card with the cards linked to it in the canvas clear
-  // of the panel, the minimap and the controls, zooming out as far as the
-  // floor: frameScale, or the scale the whole map fits at when that is
-  // smaller, though not below linkScale. When they can't all show there,
-  // the camera, at the floor, shows the card whole and as many of them as
-  // it can, the nearer ones when it must choose; with no links, the card is
-  // centred as focus does.
+  // of the panel, the minimap and the controls: their bounding box,
+  // centred as far as the minimap and controls allow, at the largest zoom
+  // that shows them all, down to the floor: frameScale, or the scale the
+  // whole map fits at when that is smaller, though not below linkScale.
+  // When they can't all show there, the camera, at the floor, shows the
+  // card whole and as many of them as it can, the nearer ones when it must
+  // choose; with no links, the card is centred as focus does.
   const focusCard = (g: Gen, id: string, n: NonNullable<ReturnType<typeof nodeBoxes>>) => {
     if (!wrap.current) return;
     const scale = (b: Box, a = area(b.width || 1, b.height || 1)) =>
       Math.min((a.x1 - a.x0) / (b.width || 1), (a.y1 - a.y0) / (b.height || 1));
     const { xs, ys } = bounds(g);
-    const map = around(xs.map((x, i) => ({ x, y: ys[i] })));
+    const map = around([{ x: Math.min(...xs), y: Math.min(...ys) }, { x: Math.max(...xs), y: Math.max(...ys) }]);
     const floor = Math.max(linkScale, Math.min(frameScale, scale(map, area(map.width || 1, map.height || 1, false))));
     const self = scale(n.whole) >= floor ? n.whole : (n.head ?? n.whole);
     const mid = { x: self.x + self.width / 2, y: self.y + self.height / 2 };
@@ -1743,32 +1744,58 @@ function Canvas(props: {
       });
     if (!peers.length) return focus(n.whole, n.head);
     const corners = (bs: Box[]) => bs.flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]);
-    let [b, z] = [around(corners([self, ...peers])), 0];
-    if (scale(b) >= floor) z = scaleFor(scale(b), floor);
-    else {
-      // The window the canvas shows at the floor, in map units, tried at
-      // each place where an edge of it meets a card's edge, keeping the
-      // card inside: the place showing the most linked cards whole wins,
-      // then the one whose cards are nearest the selected one.
-      z = floor;
-      const a = area(b.width || 1, b.height || 1);
-      const [W, H] = [(a.x1 - a.x0) / z, (a.y1 - a.y0) / z];
-      const gap = (p: Box) => Math.hypot(p.x + p.width / 2 - mid.x, p.y + p.height / 2 - mid.y);
-      const starts = (lo: (b: Box) => number, len: (b: Box) => number, size: number) => {
-        const [min, max] = [lo(self) + len(self) - size, lo(self)];
-        return [...new Set([self, ...peers].flatMap((p) => [lo(p), lo(p) + len(p) - size]).map((v) => Math.min(max, Math.max(min, v))))];
-      };
-      let best = { shown: [] as Box[], score: [-1, 0] };
-      for (const x of starts((p) => p.x, (p) => p.width, W))
-        for (const y of starts((p) => p.y, (p) => p.height, H)) {
-          const shown = peers.filter((p) => p.x >= x && p.x + p.width <= x + W && p.y >= y && p.y + p.height <= y + H);
-          const score = [shown.length, -shown.reduce((s, p) => s + gap(p), 0)];
-          if (score[0] > best.score[0] || (score[0] === best.score[0] && score[1] > best.score[1])) best = { shown, score };
+    // Whether box b shows whole at viewport v, in the free canvas and clear
+    // of the minimap and the controls, with a margin.
+    const f = free();
+    const m = 10;
+    const cs = covers().map((c) => ({ x0: c.x0 - m / 2, y0: c.y0 - m / 2, x1: c.x1 + m / 2, y1: c.y1 + m / 2 }));
+    const shows = (v: Viewport, b: Box) => {
+      const [l, t, r, bt] = [b.x * v.zoom + v.x, b.y * v.zoom + v.y, (b.x + b.width) * v.zoom + v.x, (b.y + b.height) * v.zoom + v.y];
+      return l >= f.x0 + m && r <= f.x1 - m && t >= f.y0 + m && bt <= f.y1 - m && !cs.some((c) => l < c.x1 && r > c.x0 && t < c.y1 && bt > c.y0);
+    };
+    // The places along one axis where a box's edge meets the canvas's or a
+    // cover's, as camera offsets at zoom z, for each box in bs.
+    const offsets = (bs: Box[], z: number, axis: 'x' | 'y') => {
+      const len = axis === 'x' ? 'width' : 'height';
+      const [lo, hi] = axis === 'x' ? [f.x0 + m, f.x1 - m] : [f.y0 + m, f.y1 - m];
+      const stops = [lo, hi, ...cs.flatMap((c) => (axis === 'x' ? [c.x0, c.x1] : [c.y0, c.y1]))];
+      return bs.flatMap((b) => stops.flatMap((s) => [s - b[axis] * z, s - (b[axis] + b[len]) * z]));
+    };
+    // place is the viewport at zoom z nearest to centring the box around bs
+    // that shows every box in bs, if any.
+    const place = (bs: Box[], z: number): Viewport | undefined => {
+      const b = around(corners(bs));
+      const c = { x: (f.x0 + f.x1) / 2 - (b.x + b.width / 2) * z, y: (f.y0 + f.y1) / 2 - (b.y + b.height / 2) * z };
+      const box = [b];
+      let best: { v: Viewport; d: number } | undefined;
+      for (const x of [c.x, ...offsets(box, z, 'x')])
+        for (const y of [c.y, ...offsets(box, z, 'y')]) {
+          const v = { x, y, zoom: z };
+          const d = Math.hypot(x - c.x, y - c.y);
+          if ((!best || d < best.d) && bs.every((p) => shows(v, p))) best = { v, d };
         }
-      b = around(corners([self, ...best.shown]));
+      return best?.v;
+    };
+    const all = [self, ...peers];
+    const most = Math.min(1, scale(around(corners(all)), f));
+    for (let z = Math.max(most, floor); z >= floor - 1e-9; z = z - 0.005 < floor && z > floor ? floor : z - 0.005) {
+      const v = place(all, z);
+      if (v) return moveTo(v, 450);
     }
-    const a = area(b.width || 1, b.height || 1);
-    moveTo({ x: (a.x0 + a.x1) / 2 - (b.x + b.width / 2) * z, y: (a.y0 + a.y1) / 2 - (b.y + b.height / 2) * z, zoom: z }, 450);
+    // At the floor, the place showing the card whole and the most linked
+    // cards whole wins, then the one whose cards are nearest the card.
+    const gap = (p: Box) => Math.hypot(p.x + p.width / 2 - mid.x, p.y + p.height / 2 - mid.y);
+    let best = { v: undefined as Viewport | undefined, shown: [] as Box[], score: [-1, 0] };
+    for (const x of offsets(all, floor, 'x'))
+      for (const y of offsets(all, floor, 'y')) {
+        const v = { x, y, zoom: floor };
+        if (!shows(v, self)) continue;
+        const shown = peers.filter((p) => shows(v, p));
+        const score = [shown.length, -shown.reduce((s, p) => s + gap(p), 0)];
+        if (score[0] > best.score[0] || (score[0] === best.score[0] && score[1] > best.score[1])) best = { v, shown, score };
+      }
+    if (!best.v) return focus(n.whole, n.head);
+    moveTo(place([self, ...best.shown], floor) ?? best.v, 450);
   };
 
   // focusOn centres a card (see focusCard) or a link (see focusLink), and
