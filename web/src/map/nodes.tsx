@@ -339,7 +339,7 @@ export function BoxNode({ data, selected }: NodeProps<MapNode>) {
               setOpen(!open);
             }}
           >
-            +{more.length} more
+            {open ? 'Show fewer' : `+${more.length} more`}
           </button>
         )}
       </div>

@@ -1067,9 +1067,20 @@ h3 small {
     left: calc((100% - 424px) / 2);
     width: min(640px, calc(100% - 448px));
   }
-  /* The zoom controls sit beside the panel rather than under it. */
+  /* The zoom controls lie flat below the panel, in its column, so they
+     cover no card in the canvas left of it. */
+  .map.has-panel .panel {
+    bottom: 56px;
+  }
   .map.has-panel .react-flow__controls {
-    margin-right: 424px;
+    flex-direction: row;
+  }
+  .map.has-panel .react-flow__controls-button {
+    border-bottom: none;
+    border-right: 1px solid var(--border);
+  }
+  .map.has-panel .react-flow__controls-button:last-child {
+    border-right: none;
   }
 }
 

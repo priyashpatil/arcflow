@@ -1106,12 +1106,13 @@ function Canvas(props: {
   };
 
   // On a new generation: fit when the view or direction changed, and again
-  // on each new layout of that view until the user pans, zooms or opens
-  // something, since the view's first layout can come from partial data;
-  // and hide links while cards slide to their new places.
+  // when a later layout of that view has other cards, until the user pans,
+  // zooms or opens something, since the view's first layout can come from
+  // partial data; and hide links while cards slide to their new places.
   const prev = useRef<Gen>(undefined);
   const fitted = useRef('');
   const refit = useRef(false);
+  const fittedCards = useRef('');
   const [settling, setSettling] = useState(false);
   const [focusEdge, setFocusEdge] = useState<string | null>(null);
   useEffect(() => {
@@ -1134,11 +1135,18 @@ function Canvas(props: {
         // The architecture lens is small by design: it always shows whole.
         fit(gen, arch ? 0 : 0.5, toggled?.fit ? toggled.id : undefined, toggled ? undefined : open);
     };
+    // A later layout of the same cards, such as after a link came or went,
+    // keeps the camera; only a new set of cards refits it.
+    const cards = [...gen.boxes.keys()].sort().join('\n');
     if (fitted.current !== view) {
       fitted.current = view;
       refit.current = true;
+      fittedCards.current = cards;
       fitOrFocus();
-    } else if (refit.current) fitOrFocus();
+    } else if (refit.current && (toggled?.fit || cards !== fittedCards.current)) {
+      fittedCards.current = cards;
+      fitOrFocus();
+    }
     // The card and its toggle button are redrawn, so focus moves to the new
     // one, without moving the camera, which the anchor holds.
     if (toggled?.focus && landed)
@@ -1162,6 +1170,15 @@ function Canvas(props: {
     const t = setTimeout(() => setSettling(false), 340);
     return () => clearTimeout(t);
   }, [gen]);
+
+  // The architecture lens always shows whole, so ending a card's or link's
+  // selection, as Escape does, goes back to the whole map.
+  const selected = sel?.kind === 'node' || sel?.kind === 'edge';
+  const wasSelected = useRef(selected);
+  useEffect(() => {
+    if (arch && wasSelected.current && !selected && gen) fit(gen);
+    wasSelected.current = selected;
+  }, [selected]);
 
   // aim is where the camera's last move is going, so a move made while it
   // is still under way starts from there, not from part way.

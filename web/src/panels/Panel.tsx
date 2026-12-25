@@ -237,9 +237,9 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
 
 function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay }: Props & { node: Node }) {
   const chart = spark(replay);
-  // An architecture card that stands for one service on several hosts
-  // lists all of them.
-  const others = lens === 'architecture' && node.type === 'workload' ? (node.members ?? []).filter((m) => m !== node.node_id).slice(0, 100) : [];
+  // An architecture card that stands for several stored nodes, as a group
+  // with its services or one service on several hosts, lists all of them.
+  const others = lens === 'architecture' ? (node.members ?? []).filter((m) => m !== node.node_id).slice(0, 100) : [];
   const detail = useQuery({
     ...getNodeOptions({ path: { id: node.node_id }, query: { lens, ...chart.query, ...(others.length && { with: others }) } }),
     // Fresh on each opening, unless just fetched, as by going to a peer.
@@ -347,14 +347,14 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
             </Section>
           )}
           {(d.workloads?.length ?? 0) > 0 && (
-            <Section title="Workloads">
-              <ul className="list">{d.workloads!.map((w) => <li key={w.node_id}>{w.name}</li>)}</ul>
+            <Section title={d.type === 'host' ? 'Workloads' : 'Services'}>
+              <ul className="list">{d.workloads!.map((w) => <li key={w.node_id}>{d.type === 'host' ? w.name : refName(w)}</li>)}</ul>
             </Section>
           )}
           {(d.edges?.length ?? 0) > 0 && (
             <Section title="Links">
               <LinkGroups
-                own={new Set([node.node_id, ...(d.workloads ?? []).map((w) => w.node_id)])}
+                own={new Set([node.node_id, ...others, ...(d.workloads ?? []).map((w) => w.node_id)])}
                 links={d.edges!}
                 nodes={nodes}
                 edges={edges}
@@ -408,11 +408,12 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
   );
 }
 
-// LinkGroups lists a node's links by direction, then by the node at the
-// other end, each peer with its total and a chip per port. A host's own
-// links include its workloads', and those it forwards, between two other
-// ends, list apart. A peer on the map selects it, and one off it opens the
-// way to it; a chip selects the map link that carries it.
+// LinkGroups lists a node's links by direction, then by the card at the
+// other end, or the node when it is off the map, each peer with its total
+// and a chip per port. A host's own links include its workloads', and those
+// it forwards, between two other ends, list apart. A peer on the map
+// selects it, and one off it opens the way to it; a chip selects the map
+// link that carries it.
 function LinkGroups(p: {
   own: Set<string>;
   links: EdgeLink[];
@@ -423,16 +424,22 @@ function LinkGroups(p: {
 }) {
   const onMap = (id: string) => p.nodes.find((n) => (n.node_id === id || n.members?.includes(id)) && n.type !== 'stub');
   const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
-  const label = (r: EdgeLink['to']) => refName(r, shortName(r.name));
+  // An end on the map stands as its card, so the same link from each host
+  // of a card lists once.
+  const card = (r: EdgeLink['to']) => {
+    const n = onMap(r.node_id);
+    return n ? { id: n.id, name: shortName(n.name) } : { id: r.node_id, name: refName(r, shortName(r.name)) };
+  };
   const groups = (['out', 'in', 'fwd'] as const).map((dir) => {
     const peers = new Map<string, { key: string; id: string; name: string; links: EdgeLink[]; rate: number; conns: number; unix: boolean }>();
     for (const l of p.links) {
       const [self, other] = dir === 'in' ? [l.to, l.from] : [l.from, l.to];
       const through = !p.own.has(l.from.node_id) && !p.own.has(l.to.node_id);
       if (dir === 'fwd' ? !through : !p.own.has(self.node_id) || p.own.has(other.node_id)) continue;
-      const key = dir === 'fwd' ? `${l.from.node_id}>${other.node_id}` : `${other.node_id}${l.through?.length ? '>' + l.through.join() : ''}`;
+      const [from, to] = [card(l.from), card(other)];
+      const key = dir === 'fwd' ? `${from.id}>${to.id}` : `${to.id}${l.through?.length ? '>' + l.through.join() : ''}`;
       const via = dir === 'out' && l.through?.length ? ` via ${l.through.join(', ')}` : '';
-      const name = dir === 'fwd' ? `${shortName(l.from.name)} to ${label(other)}` : `${label(other)}${via}`;
+      const name = dir === 'fwd' ? `${from.name} to ${to.name}` : `${to.name}${via}`;
       const peer = peers.get(key) ?? { key, id: other.node_id, name, links: [], rate: 0, conns: 0, unix: true };
       peer.links.push(l);
       peer.rate += l.rate_bps;
@@ -645,7 +652,7 @@ const refName = (r: { name: string; host?: string }, name = r.name) => (r.host ?
 // EdgePanel shows a map link, which may combine several stored edges: the
 // totals and chart cover all of them; Discovered and Presentation the one
 // picked.
-function EdgePanel({ edge, nodes, canEdit, live, replay }: Props & { edge: Edge }) {
+function EdgePanel({ edge, nodes, canEdit, lens, live, replay }: Props & { edge: Edge }) {
   const ids = edge.edge_ids ?? [];
   const [pick, setPick] = useState(0);
   const id = ids[Math.min(pick, ids.length - 1)];
@@ -655,7 +662,7 @@ function EdgePanel({ edge, nodes, canEdit, live, replay }: Props & { edge: Edge 
   const partial = ids.length > rest.length + 1;
   const chart = spark(replay);
   const detail = useQuery({
-    ...getEdgeOptions({ path: { id: id ?? '' }, query: { ...chart.query, ...(rest.length ? { with: rest } : {}) } }),
+    ...getEdgeOptions({ path: { id: id ?? '' }, query: { lens, ...chart.query, ...(rest.length ? { with: rest } : {}) } }),
     enabled: !!id,
     refetchOnMount: 'always',
   });

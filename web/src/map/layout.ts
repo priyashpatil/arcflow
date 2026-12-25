@@ -194,6 +194,7 @@ function joinEdges(all: Edge[], into: Map<string, string>) {
 // The architecture lens's columns, left to right, by the role the server
 // gives each card.
 export const roles = ['entry', 'edge', 'apps', 'data', 'external'] as const;
+type Role = (typeof roles)[number];
 export const roleNames = { entry: 'Entry', edge: 'Edge', apps: 'Apps', data: 'Data', external: 'External' };
 
 // A box is a card archFold gathers other cards into: ~box/external for a
@@ -621,14 +622,17 @@ export async function layout(
   // A link from a service outside into the view's networks, such as an
   // old inbound one, is laid out the other way, as the outbound links to
   // Outside are, so it comes in on the side facing Outside instead of
-  // wrapping around the frames; its route is turned back after.
+  // wrapping around the frames; its route is turned back after. So is a
+  // link from a column to one left of it, such as a secrets store calling
+  // an app, so it doesn't cut back through the columns between.
   const node = new Map(nodes.map((n) => [n.id, n]));
   const away = (id: string) => node.get(id)?.type === 'external' && !isClients(node.get(id)!);
-  const turned = new Set(edges.filter((e) => away(e.source) && !away(e.target)).map((e) => e.id));
+  const role = (id: string) => node.get(id)?.role ?? 'apps';
+  const back = (e: Edge) => columns && roles.indexOf(role(e.source) as Role) > roles.indexOf(role(e.target) as Role);
+  const turned = new Set(edges.filter((e) => (away(e.source) && !away(e.target)) || back(e)).map((e) => e.id));
   // In columns, a link between two cards of one column is left out of the
   // layout, which would give the column a layer per hop, and drawn beside
   // the column after.
-  const role = (id: string) => node.get(id)?.role ?? 'apps';
   const beside = columns ? edges.filter((e) => role(e.source) === role(e.target)).sort((a, b) => a.id.localeCompare(b.id)) : [];
   for (const e of [...edges].sort((a, b) => a.id.localeCompare(b.id))) {
     if (beside.includes(e)) continue;
