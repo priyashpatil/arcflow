@@ -43,10 +43,11 @@ export const isUnix = (e: Edge) => (e.ports?.length ?? 0) > 0 && e.ports!.every(
 // systemServices returns OS plumbing rather than the services the map is
 // about. Plumbing candidates are systemd units and plain processes, such as
 // PID 1 outside any service unit, whose every link is a Unix socket, and
-// that are healthy, stopped, or idle between scheduled runs. A candidate
-// unit goes; a candidate process goes when every peer is a candidate and the
-// candidates link it to a unit, so two processes linked only to each other
-// stay: that is an app. A running workload with a problem always stays on
+// that are healthy, stopped, or idle between scheduled runs; a running one
+// with no links at all, such as a login prompt running since boot, is a
+// candidate too. A candidate unit goes; a candidate process goes when every
+// peer is a candidate and the candidates link it to a unit, so two processes
+// linked only to each other stay: that is an app. A running workload with a problem always stays on
 // the map.
 export function systemServices(nodes: Node[], edges: Edge[]) {
   const unixOnly = new Map<string, boolean>();
@@ -61,12 +62,17 @@ export function systemServices(nodes: Node[], edges: Edge[]) {
     }
   const kind = new Map(
     nodes
-      .filter((n) => (n.type === 'workload' || n.type === 'stub') && (n.status === 'healthy' || idle(n)) && unixOnly.get(n.id))
+      .filter(
+        (n) =>
+          (n.type === 'workload' || n.type === 'stub') &&
+          (n.status === 'healthy' || idle(n)) &&
+          (unixOnly.get(n.id) ?? (n.status === 'healthy' && !idle(n))),
+      )
       .flatMap((n) => (n.attributes?.kind === 'systemd' || n.attributes?.kind === 'process' ? [[n.id, n.attributes.kind]] : [])),
   );
   // The candidates a unit reaches; a Set walk visits what it adds.
   const reach = new Set([...kind].flatMap(([id, k]) => (k === 'systemd' ? [id] : [])));
-  for (const id of reach) for (const p of peers.get(id)!) if (kind.has(p)) reach.add(p);
+  for (const id of reach) for (const p of peers.get(id) ?? []) if (kind.has(p)) reach.add(p);
   return new Set([...reach].filter((id) => kind.get(id) === 'systemd' || peers.get(id)!.every((p) => kind.has(p))));
 }
 
