@@ -965,6 +965,20 @@ h3 small {
   animation: flow linear infinite;
   pointer-events: none;
 }
+/* The architecture lens's links: plain lines that read without motion;
+   plumbing, when shown, dashed. */
+.flow-line.arch {
+  stroke-opacity: 0.55;
+}
+.flow-line.arch.plumbing {
+  stroke: var(--muted);
+  stroke-opacity: 0.45;
+  stroke-dasharray: 4 4;
+}
+.react-flow__edge.selected .flow-line.arch,
+.react-flow__edge:hover .flow-line.arch {
+  stroke-opacity: 0.9;
+}
 @keyframes flow {
   to {
     stroke-dashoffset: -13;
@@ -1575,4 +1589,74 @@ summary {
     transform: translateY(24px);
     opacity: 0;
   }
+}
+
+/* The architecture lens: column headers and rules, drawn on the canvas,
+   and the External services card with a chip per organization. */
+.col-head {
+  position: absolute;
+  height: 24px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+  pointer-events: none;
+}
+.col-rule {
+  position: absolute;
+  width: 0;
+  border-left: 1px dashed var(--border);
+  pointer-events: none;
+}
+.card.box {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 10px;
+}
+.box-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.box-chips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.box-chips .link-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  font-family: inherit;
+}
+.box-chips .link-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.box-chips .link-chip small {
+  color: var(--faint);
+}
+.box-chips .more {
+  align-self: center;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding-left: 4px;
+}
+.hidden-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 999px;
+  padding: 5px 8px 5px 14px;
+}
+.hidden-pill button {
+  font-size: 13px;
 }

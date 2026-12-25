@@ -9,6 +9,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  ViewportPortal,
   type Viewport,
 } from '@xyflow/react';
 import {
@@ -44,12 +45,17 @@ import { useAuth } from 'react-oidc-context';
 import type { Edge, MapAlert, Node, Topology } from '../api';
 import { getNodeOptions, whoAmIOptions } from '../api/@tanstack/react-query.gen';
 import { signout } from '../auth';
-import { Empty, errorText, Menu, typeName } from '../components/ui';
+import { Empty, errorText, Menu, plural, typeName } from '../components/ui';
 import { useLiveTopology, type TopologyQuery } from '../live';
 import { DetailPanel } from '../panels/Panel';
-import { loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
+import { defaults, loadPrefs, savePrefs, type Direction, type Lens } from '../prefs';
 import {
+  archFold,
+  boxFirst,
   edgeLabel,
+  externalId,
+  roleNames,
+  roles,
   foldOrgs,
   frameMembers,
   hereId,
@@ -108,7 +114,11 @@ const order = ['lens', 'depth', 'dir', 'parent', 'expand', 'orgs', 'select', 're
 export function canonicalSearch(s: Record<string, unknown>) {
   const p = loadPrefs();
   const omit = (k: string, v: unknown) =>
-    v === undefined || v === null || v === '' || (k === 'lens' && v === 'service' && p.lens === 'service') || (k === 'depth' && v === 1 && p.depth === 1);
+    v === undefined ||
+    v === null ||
+    v === '' ||
+    (k === 'lens' && v === defaults.lens && p.lens === defaults.lens) ||
+    (k === 'depth' && v === 1 && p.depth === 1);
   const out: Record<string, unknown> = {};
   for (const k of [...order, ...Object.keys(s).filter((k) => !order.includes(k)).sort()]) if (k in s && !omit(k, s[k])) out[k] = s[k];
   return out;
@@ -128,11 +138,14 @@ const held = (id: string): Anchor['focus'] => {
 };
 
 const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: ArrowUp };
+const lensNames = { architecture: 'Architecture', service: 'Traffic', host: 'Hosts' };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
 const minimap = { width: 160, height: 110 };
 // The scale a selection is shown at, at least: a 240 px card is 180 px wide.
 // A link is shown whole down to linkScale, so both its ends show.
 const readable = 0.75;
+// The height of the architecture lens's column headers above the cards.
+const colHead = 40;
 const linkScale = 0.5;
 
 // The map is read-only: keyboard hints say how to select, not delete.
@@ -208,6 +221,9 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const q: TopologyQuery = { lens, depth, parent: search.parent, ...(expand.length ? { expand } : {}) };
   const scope = `${lens}|${search.parent ?? ''}`;
   const [hideSystem, setHideSystem] = useState(prefs.hideSystem);
+  // The architecture lens hides plumbing links until asked to show them.
+  const arch = lens === 'architecture';
+  const [showHidden, setShowHidden] = useState(false);
   // Replay without to ends at the minute it began, kept while it lasts; a
   // picked frame writes that end down, so the link replays the same frames.
   const began = useRef<string>(undefined);
@@ -239,7 +255,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // Until a new view's first snapshot lands, the last map stays on screen,
   // unless the new view failed. The map refits when the view, its depth, or
   // the filter changes.
-  const view = `${scope}|${depth}|${hideSystem}`;
+  const view = `${scope}|${depth}|${hideSystem}|${arch && showHidden}`;
   const last = useRef<{ data: Topology; scope: string }>(undefined);
   if (fresh) last.current = { data: fresh, scope: view };
   const shown = fresh || replay || live.error == null ? last.current : undefined;
@@ -249,8 +265,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const selected = search.select?.startsWith('node:') ? search.select.slice(5) : undefined;
   const selectedOrg = shown?.data.nodes?.find((n) => n.node_id === selected && n.type === 'external')?.attributes?.org;
   const folded = useMemo(
-    () => shown && foldOrgs(shown.data, new Set(selectedOrg ? [...orgs, selectedOrg] : orgs)),
-    [shown?.data, orgs, selectedOrg],
+    () =>
+      shown &&
+      (arch
+        ? archFold(shown.data, showHidden, selected)
+        : { ...foldOrgs(shown.data, new Set(selectedOrg ? [...orgs, selectedOrg] : orgs)), hidden: undefined }),
+    [shown?.data, orgs, selectedOrg, arch, showHidden, arch ? selected : undefined],
   );
   const data = folded?.topology;
   const offline = live.error != null && !replay;
@@ -265,7 +285,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const system = useMemo(() => systemServices(data?.nodes ?? [], data?.edges ?? []), [data]);
   const drawn = useMemo(
     () =>
-      data && hideSystem && system.size
+      data && hideSystem && system.size && !(arch && showHidden)
         ? {
             ...data,
             nodes: (data.nodes ?? []).filter((n) => !system.has(n.id)),
@@ -286,8 +306,9 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     savePrefs({ ...loadPrefs(), hideSystem: !hideSystem });
   };
 
-  const direction: Direction =
-    search.dir ?? (prefs.direction !== 'auto' ? prefs.direction : undefined) ?? data?.layout.direction ?? 'right';
+  const direction: Direction = arch
+    ? 'right'
+    : (search.dir ?? (prefs.direction !== 'auto' ? prefs.direction : undefined) ?? data?.layout.direction ?? 'right');
   const me = useQuery(whoAmIOptions());
   const kiosk = !!search.kiosk;
   const canEdit = (me.data?.role === 'editor' || me.data?.role === 'admin') && !kiosk;
@@ -303,8 +324,16 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   }, []);
   // Stable between expand changes, so cards are not redrawn on every update.
   // deselect also ends the selection in the same step.
+  // pickChip selects a stored node from the External services card, which
+  // lets it out of the card while it is selected.
+  const pickChip = useCallback((id: string) => navigate({ to: '.', search: (old) => ({ ...old, select: `node:${id}` }) }), [navigate]);
   const toggle = useCallback(
     (n: Node, deselect?: boolean) => {
+      // The External services card opens its busiest service; a network in
+      // the architecture lens opens as its own view, which has no levels.
+      if (n.id === externalId) return void (boxFirst(n)[0] && pickChip(boxFirst(n)[0].node_id));
+      if (arch && n.type === 'network')
+        return navigate({ to: '.', search: (old) => ({ ...old, parent: n.node_id, expand: undefined, select: undefined }) });
       if (n.id.startsWith(`${outsideId}/`)) {
         // Closing an organization ends a selection inside it, which would
         // hold it open.
@@ -328,12 +357,13 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
         search: (old) => ({ ...old, expand: next.length ? next.sort().join(',') : undefined, ...(deselect ? { select: undefined } : {}) }),
       });
     },
-    [expand, orgs, selectedOrg, navigate],
+    [expand, orgs, selectedOrg, navigate, arch, pickChip],
   );
 
   // The selection is the URL's select, found in the view: a node by its
-  // stored ID, preferring the card last clicked when a node shows more than
-  // once; a link by a stored edge it carries.
+  // stored ID, or the card standing for it in the architecture lens,
+  // preferring the card last clicked when a node shows more than once; a
+  // link by a stored edge it carries.
   const picked = useRef<string>(undefined);
   const [selKind, selRef] = (() => {
     const s = search.select ?? '';
@@ -341,10 +371,11 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     return i < 0 ? [s, ''] : [s.slice(0, i), s.slice(i + 1)];
   })();
   const alerts = data?.alerts ?? [];
+  const holds = (n: Node, id: string) => n.node_id === id || !!n.members?.includes(id);
   const selNode =
     selKind === 'node'
-      ? (data?.nodes?.find((n) => n.id === picked.current && n.node_id === selRef) ??
-        data?.nodes?.find((n) => n.node_id === selRef && n.type !== 'stub'))
+      ? (data?.nodes?.find((n) => n.id === picked.current && holds(n, selRef)) ??
+        data?.nodes?.find((n) => holds(n, selRef) && n.type !== 'stub'))
       : undefined;
   // A poll can drop a link for a moment, such as while its hosts are
   // re-resolved; its panel then stays with the last values it had.
@@ -440,7 +471,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const reach = () => {
     const p = pending.current;
     if (!p || !drawn || (drawn.parent?.node_id ?? '') !== p.view) return;
-    const shown = (id: string) => drawn.nodes?.find((n) => n.node_id === id && n.type !== 'stub');
+    const shown = (id: string) => drawn.nodes?.find((n) => holds(n, id) && n.type !== 'stub');
     const target = shown(p.path.at(-1)!);
     const shut = p.path.slice(0, -1).some((id) => shown(id)?.collapsed);
     if (!target && shut && Date.now() < p.until) return;
@@ -457,6 +488,12 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // parent, as an alert's path is; away: from the networks instead, for a
   // node outside the parent, opened in place there.
   const pickPath = (path: string[], o: { replace?: boolean; frame?: boolean; away?: boolean } = {}) => {
+    // The architecture lens opens nothing in place: its cards stand for
+    // what they hold.
+    if (arch && !o.away) {
+      pending.current = { path, until: Date.now() + 10_000, view: data?.parent?.node_id ?? search.parent ?? '', frame: o.frame };
+      return navigate({ to: '.', search: (old) => ({ ...old, select: `node:${path.at(-1)}` }), replace: o.replace });
+    }
     const nodes = o.away ? [] : (data?.nodes ?? []);
     const shut = path.slice(0, -1).filter((id) => !nodes.some((n) => n.node_id === id && n.type !== 'stub' && !n.collapsed));
     pending.current = { path, until: Date.now() + 10_000, view: o.away ? '' : (search.parent ?? ''), frame: o.frame };
@@ -474,13 +511,25 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
       replace: o.replace,
     });
   };
+  // An alert on a node no architecture card stands for, such as a host
+  // no link names, shows as the alert itself.
+  const onCard = (a: MapAlert) => !arch || !!a.path?.some((id) => data?.nodes?.some((n) => holds(n, id)));
   const pickAlert = (a: MapAlert, replace = false, frame = false) =>
-    a.node_id && a.path?.length ? pickPath(a.path, { replace, frame }) : setSel({ kind: 'alert', id: a.id });
+    a.node_id && a.path?.length && onCard(a) ? pickPath(a.path, { replace, frame }) : setSel({ kind: 'alert', id: a.id });
   // openNode goes to a stored node by its path in the lens, such as a
   // panel's peer that the view doesn't show, and reports whether it could.
   const queryClient = useQueryClient();
   const openNode = async (id: string, replace = false) => {
     const path = (await queryClient.fetchQuery(getNodeOptions({ path: { id }, query: { lens } }))).path ?? [];
+    // In the architecture lens a node in the view's network is selected,
+    // which shows the card standing for it, and one outside opens that
+    // network's view.
+    if (arch) {
+      if (!path[0]) return false;
+      if (path[0] === (data?.parent?.node_id ?? search.parent)) return pickPath(path, { replace }), true;
+      navigate({ to: '.', search: (old) => ({ ...old, parent: path[0], expand: undefined, select: `node:${id}` }), replace });
+      return true;
+    }
     const i = search.parent ? path.indexOf(search.parent) : -1;
     if (!path.length || i === path.length - 1) return false;
     if (search.parent && i < 0) pickPath(path, { away: true, replace });
@@ -546,7 +595,15 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
   }, [search.tour]);
-  const tooBig = fresh ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
+  const tooBig = fresh && !arch ? (fresh.nodes ?? []).filter((n) => expand.includes(n.node_id) && canExpand(n)) : [];
+  // The architecture lens shows one network: at the root it opens the one
+  // a link opened in place, or the only one there is.
+  useEffect(() => {
+    if (!arch || search.parent || !fresh || replay) return;
+    const nets = (fresh.nodes ?? []).filter((n) => n.type === 'network');
+    const to = nets.find((n) => expand.includes(n.node_id)) ?? (nets.length === 1 ? nets[0] : undefined);
+    if (to) navigate({ to: '.', search: (old) => ({ ...old, parent: to.node_id, expand: undefined }), replace: true });
+  }, [arch, search.parent, fresh, replay]);
 
   return (
     <>
@@ -572,14 +629,22 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
           </nav>
           <div className="tools">
             <div className="seg" role="group" aria-label="Lens">
-              {(['service', 'host'] as const).map((l) => (
+              {(['architecture', 'service', 'host'] as const).map((l) => (
                 <button
                   key={l}
                   className={lens === l ? 'on' : ''}
                   aria-pressed={lens === l}
-                  onClick={() => set({ lens: l, parent: data?.path?.[0]?.node_id })}
+                  onClick={() =>
+                    // The architecture lens shows one network: the one open
+                    // in place, if any.
+                    set(
+                      l === 'architecture'
+                        ? { lens: l, parent: data?.path?.[0]?.node_id ?? inPlace(data?.nodes)[0]?.node_id, expand: undefined, orgs: undefined }
+                        : { lens: l, parent: data?.path?.[0]?.node_id },
+                    )
+                  }
                 >
-                  {l === 'service' ? 'Services' : 'Hosts'}
+                  {lensNames[l]}
                 </button>
               ))}
             </div>
@@ -594,6 +659,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               <span className="hide-sm">{alerts.length ? 'firing' : 'Alerts'}</span>
             </button>
             <ViewMenu
+              arch={arch}
               depth={depth}
               direction={direction}
               tour={search.tour}
@@ -645,6 +711,19 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             )}
             {fresh?.truncated && <div className="banner">Showing the first 500 nodes; see New nodes for the rest.</div>}
             {noData && <div className="banner">No data at this moment: no exporter reported.</div>}
+            {folded?.hidden && (folded.hidden.links > 0 || folded.hidden.cards > 0) && (
+              <div className="banner hidden-pill" role="status">
+                {`${showHidden ? 'Showing' : 'Hidden'}: ${folded.hidden.kinds.join(', ')} · ${[
+                  folded.hidden.links && plural(folded.hidden.links, 'link'),
+                  folded.hidden.cards && plural(folded.hidden.cards, 'card'),
+                ]
+                  .filter(Boolean)
+                  .join(', ')}`}
+                <button className="link" aria-pressed={showHidden} onClick={() => setShowHidden(!showHidden)}>
+                  {showHidden ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            )}
           </div>
           <ReactFlowProvider>
             {!data || !drawn ? (
@@ -675,6 +754,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 reveal={reveal}
                 silent={silent}
                 hidden={hiddenIn}
+                onChip={pickChip}
               />
             )}
           </ReactFlowProvider>
@@ -712,6 +792,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
 }
 
 function ViewMenu(p: {
+  arch: boolean;
   depth: number;
   direction: Direction;
   tour?: number;
@@ -745,34 +826,38 @@ function ViewMenu(p: {
           >
             <Play size={15} /> {p.tour ? 'Stop the tour' : 'Tour the map'}
           </button>
-          <label>
-            Levels shown
-            <select name="depth" value={p.depth} onChange={(e) => p.set({ depth: Number(e.target.value) as 1 | 2 | 3 })}>
-              <option value={1}>1: what is here</option>
-              <option value={2}>2: and what is inside</option>
-              <option value={3}>3: one level deeper</option>
-            </select>
-          </label>
-          <div className="field">
-            Flow direction
-            <div className="seg" role="group" aria-label="Direction">
-              {(['right', 'down', 'left', 'up'] as const).map((d) => {
-                const Icon = dirIcons[d];
-                return (
-                  <button
-                    key={d}
-                    title={`Flow ${d}`}
-                    aria-label={`Flow ${d}`}
-                    aria-pressed={p.direction === d}
-                    className={p.direction === d ? 'on' : ''}
-                    onClick={() => p.set({ dir: d })}
-                  >
-                    <Icon size={15} />
-                  </button>
-                );
-              })}
+          {!p.arch && (
+            <label>
+              Levels shown
+              <select name="depth" value={p.depth} onChange={(e) => p.set({ depth: Number(e.target.value) as 1 | 2 | 3 })}>
+                <option value={1}>1: what is here</option>
+                <option value={2}>2: and what is inside</option>
+                <option value={3}>3: one level deeper</option>
+              </select>
+            </label>
+          )}
+          {!p.arch && (
+            <div className="field">
+              Flow direction
+              <div className="seg" role="group" aria-label="Direction">
+                {(['right', 'down', 'left', 'up'] as const).map((d) => {
+                  const Icon = dirIcons[d];
+                  return (
+                    <button
+                      key={d}
+                      title={`Flow ${d}`}
+                      aria-label={`Flow ${d}`}
+                      aria-pressed={p.direction === d}
+                      className={p.direction === d ? 'on' : ''}
+                      onClick={() => p.set({ dir: d })}
+                    >
+                      <Icon size={15} />
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
           <label className="check">
             <input type="checkbox" name="hide-system" checked={p.hideSystem} onChange={p.toggleSystem} />
             Hide system services
@@ -850,7 +935,7 @@ type Gen = Layout & { shape: string; scope: string; frames: Set<string>; parents
 
 // takesFocus says a box is a card the keyboard reaches: any node's, and an
 // organization's card or open frame; not a frame the map adds around a view.
-const takesFocus = (n: Node) => !synthetic(n.id) || canExpand(n) || n.id.startsWith(`${outsideId}/`);
+const takesFocus = (n: Node) => !synthetic(n.id) || canExpand(n) || n.id.startsWith(`${outsideId}/`) || n.id === externalId;
 
 // readingOrder lists a layout's boxes as a reader goes along the flow:
 // layer by layer, across each layer, every frame followed by its contents.
@@ -927,21 +1012,25 @@ function Canvas(props: {
   reveal: RefObject<{ id: string; frame?: boolean } | undefined>;
   silent: Set<string>;
   hidden: Map<string, number>;
+  onChip: (nodeId: string) => void;
 }) {
-  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, reveal, silent, hidden } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, reveal, silent, hidden, onChip } = props;
+  // The architecture lens's cards come from the server in columns, with no
+  // frames, regions or labels to add.
+  const arch = lens === 'architecture';
   const flow = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
   const nodes = useKeep(
     useMemo(
       () =>
-        clientsRegion(
+        arch ? (data.nodes ?? []) : clientsRegion(
           outsideRegion(
             zoneFrames(frameMembers(placeStubs(liftExternals(data.nodes ?? []), data.edges ?? []), data.path?.at(-1))),
             data.edges ?? [],
           ),
           data.edges ?? [],
         ),
-      [data.nodes, data.edges, data.path],
+      [data.nodes, data.edges, data.path, arch],
     ),
   );
   const edges = useKeep(useMemo(() => validEdges(nodes, data.edges ?? []), [nodes, data.edges]));
@@ -952,7 +1041,7 @@ function Canvas(props: {
     () =>
       JSON.stringify([
         direction,
-        nodes.map((n) => [n.id, n.parent_id, n.type, frames.has(n.id)]).sort(),
+        nodes.map((n) => [n.id, n.parent_id, n.type, frames.has(n.id), n.role ?? '']).sort(),
         edges.map((e) => [e.id, e.source, e.target, edgeLabel(e)]).sort(),
       ]),
     [direction, nodes, edges, frames],
@@ -973,7 +1062,7 @@ function Canvas(props: {
     const parents = new Map(nodes.map((n) => [n.id, n.parent_id ?? null]));
     // The last layout of this view seeds this one, so cards keep their places.
     const was = gen?.scope === scope && fitted.current === view ? gen : undefined;
-    layout(nodes, edges, frames, direction, was, seen.current.levels).then(
+    layout(nodes, edges, frames, direction, was, seen.current.levels, arch).then(
       (l) => {
         if (!live) return;
         const g = { ...l, shape, scope, frames, parents };
@@ -1084,6 +1173,8 @@ function Canvas(props: {
     const ys: number[] = [];
     for (const [id, b] of g.boxes) if (!g.parents.get(id)) xs.push(b.x, b.x + b.width), ys.push(b.y, b.y + b.height);
     for (const r of g.routes.values()) for (const p of r.points) xs.push(p.x), ys.push(p.y);
+    // Room for the column headers above the cards.
+    if (arch && ys.length) ys.push(Math.min(...ys) - colHead);
     return { xs, ys };
   };
   // fit shows the whole map, or with floor no smaller than that scale: a
@@ -1240,7 +1331,7 @@ function Canvas(props: {
         const jump = before?.parents.has(n.id) && before.parents.get(n.id) !== (n.parent_id ?? null);
         return {
           id: n.id,
-          type: isFrame ? 'frame' : n.type === 'stub' ? 'stub' : 'card',
+          type: n.id === externalId ? 'box' : isFrame ? 'frame' : n.type === 'stub' ? 'stub' : 'card',
           position: { x: b.x, y: b.y },
           ...size,
           parentId: n.parent_id ?? undefined,
@@ -1253,6 +1344,7 @@ function Canvas(props: {
             onToggle,
             label: labels.get(n.id),
             hidden: hidden.get(n.id),
+            onChip,
           },
           // A zone is announced as a group, and every card in it says so.
           ...(isZone(n) ? { ariaRole: 'group' as const } : {}),
@@ -1261,6 +1353,8 @@ function Canvas(props: {
               ? `${n.name}, outside this view`
               : isZone(n)
                 ? `${n.name}, ${n.child_count} inside`
+                : n.id === externalId
+                  ? `${n.name}, ${n.attributes?.caption}, ${n.status}; press enter to show the busiest`
                 : synthetic(n.id) && canExpand(n)
                   ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
                   : n.id.startsWith(`${outsideId}/`)
@@ -1282,7 +1376,7 @@ function Canvas(props: {
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
       });
-  }, [gen, nodes, direction, lens, expand, sel, rove, lit, onToggle, labels, hidden]);
+  }, [gen, nodes, direction, lens, expand, sel, rove, lit, onToggle, labels, hidden, onChip]);
 
   const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
   // Stable, so links are not redrawn when setSel changes.
@@ -1297,8 +1391,8 @@ function Canvas(props: {
           id: e.id,
           source: e.source,
           target: e.target,
-          type: 'traffic',
-          ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}`,
+          type: arch ? 'arch' : 'traffic',
+          ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}${e.hidden?.length ? `, ${e.hidden.join(', ')}` : ''}`,
           deletable: false,
           data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge, onPick: pickEdge },
           zIndex: sel?.id === e.id ? 2 : 1,
@@ -1308,15 +1402,32 @@ function Canvas(props: {
           selected: sel?.kind === 'edge' && sel.id === e.id,
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            width: 12,
-            height: 12,
+            width: arch ? 9 : 12,
+            height: arch ? 9 : 12,
             markerUnits: 'userSpaceOnUse',
             color: lineColor[e.status],
           },
           className: litEdge(e) ? undefined : 'dim',
         })),
-    [edges, sel, lit, gen, names, silent, focusEdge],
+    [edges, sel, lit, gen, names, silent, focusEdge, arch],
   );
+  // The architecture lens's columns: each role's span across the canvas,
+  // headed by its name, with a rule between two.
+  const columns = useMemo(() => {
+    if (!arch || !gen) return undefined;
+    const role = new Map(nodes.map((n) => [n.id, n.role]));
+    const span = new Map<string, { x0: number; x1: number }>();
+    let [top, bottom] = [Infinity, -Infinity];
+    for (const [id, b] of gen.boxes) {
+      const r = role.get(id);
+      if (!r || gen.parents.get(id)) continue;
+      const s = span.get(r) ?? { x0: Infinity, x1: -Infinity };
+      span.set(r, { x0: Math.min(s.x0, b.x), x1: Math.max(s.x1, b.x + b.width) });
+      [top, bottom] = [Math.min(top, b.y), Math.max(bottom, b.y + b.height)];
+    }
+    const cols = roles.filter((r) => span.has(r)).map((r) => ({ role: r, ...span.get(r)! }));
+    return cols.length ? { cols, top, bottom } : undefined;
+  }, [arch, gen, nodes]);
   const keptNodes = useKeep(flowNodes);
   const keptEdges = useKeep(flowEdges);
 
@@ -1691,6 +1802,26 @@ function Canvas(props: {
         }}
       >
         <Background gap={22} size={1.2} color="#2a2c31" />
+        {columns && (
+          <ViewportPortal>
+            {columns.cols.map((c, i) => (
+              <Fragment key={c.role}>
+                <div className="col-head" style={{ transform: `translate(${c.x0}px, ${columns.top - colHead}px)`, width: c.x1 - c.x0 }}>
+                  {roleNames[c.role]}
+                </div>
+                {i > 0 && (
+                  <div
+                    className="col-rule"
+                    style={{
+                      transform: `translate(${(columns.cols[i - 1].x1 + c.x0) / 2}px, ${columns.top - colHead}px)`,
+                      height: columns.bottom - columns.top + colHead + 16,
+                    }}
+                  />
+                )}
+              </Fragment>
+            ))}
+          </ViewportPortal>
+        )}
         <MiniMap
           position="bottom-left"
           width={minimap.width}

@@ -323,7 +323,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           <Section title={chart.title}>
             <Sparkline points={d.sparkline.rate_bps} mark={chart.mark} />
           </Section>
-          {canEdit && <NodeOverridesForm key={d.id + JSON.stringify(d.overrides)} detail={d} />}
+          {canEdit && <NodeOverridesForm key={d.id + JSON.stringify(d.overrides)} detail={d} lens={lens} />}
           {(d.alerts?.length ?? 0) > 0 && (
             <Section title="Firing alerts">
               <ul className="list">
@@ -418,7 +418,7 @@ function LinkGroups(p: {
   onSelect: (s: Selection) => void;
   onOpen: (nodeId: string) => void;
 }) {
-  const onMap = (id: string) => p.nodes.find((n) => n.node_id === id && n.type !== 'stub');
+  const onMap = (id: string) => p.nodes.find((n) => (n.node_id === id || n.members?.includes(id)) && n.type !== 'stub');
   const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
   const label = (r: EdgeLink['to']) => refName(r, shortName(r.name));
   const groups = (['out', 'in', 'fwd'] as const).map((dir) => {
@@ -502,7 +502,10 @@ function mergePatch(before: Record<string, string | null | undefined>, after: Re
   return out;
 }
 
-function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
+// The architecture lens's columns, which a card's role override picks.
+const roleOptions = { entry: 'Entry', edge: 'Edge', apps: 'Apps', data: 'Data', external: 'External' };
+
+function NodeOverridesForm({ detail, lens }: { detail: NodeDetail; lens: Lens }) {
   const qc = useQueryClient();
   const o = detail.overrides;
   const save = useMutation({
@@ -510,10 +513,16 @@ function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: getNodeQueryKey({ path: { id: detail.id } }) }),
   });
   const directional = detail.type === 'network' || detail.type === 'group';
+  const column = lens === 'architecture' && detail.type !== 'network';
   const form = useForm({
-    defaultValues: { display_name: o.display_name ?? '', icon: o.icon ?? '', layout_direction: o.layout_direction ?? '' },
+    defaultValues: { display_name: o.display_name ?? '', icon: o.icon ?? '', layout_direction: o.layout_direction ?? '', role: o.role ?? '' },
     onSubmit: async ({ value }) => {
-      const body = mergePatch(o, directional ? value : { display_name: value.display_name, icon: value.icon });
+      const body = mergePatch(o, {
+        display_name: value.display_name,
+        icon: value.icon,
+        ...(directional ? { layout_direction: value.layout_direction } : {}),
+        ...(column ? { role: value.role } : {}),
+      });
       if (Object.keys(body).length) await save.mutateAsync({ path: { id: detail.id }, body: body as NodeOverrides });
     },
   });
@@ -570,6 +579,23 @@ function NodeOverridesForm({ detail }: { detail: NodeDetail }) {
                   <option value="down">Top to bottom</option>
                   <option value="left">Right to left</option>
                   <option value="up">Bottom to top</option>
+                </select>
+              </label>
+            )}
+          </form.Field>
+        )}
+        {column && (
+          <form.Field name="role">
+            {(f) => (
+              <label htmlFor="node-role">
+                Column
+                <select id="node-role" name={f.name} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)}>
+                  <option value="">Automatic</option>
+                  {Object.entries(roleOptions).map(([v, name]) => (
+                    <option key={v} value={v}>
+                      {name}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}

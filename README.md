@@ -16,7 +16,8 @@ current as things change.
   and rate; health shows on every card and goes grey when data goes stale.
 - **Open in place**: open a network, group, or host inside the current map,
   or move into it; the breadcrumb always shows where you are.
-- **Two lenses**: see the map by service (groups and workloads) or by host.
+- **Three lenses**: see a network's architecture as services in columns from
+  entry to data, its traffic by service (groups and workloads), or its hosts.
 - **Replay**: scrub back through the last minutes or hours, played from your
   metrics database.
 - **Details on demand**: select a node or link for its traffic history,

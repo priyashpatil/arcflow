@@ -10,7 +10,7 @@ const pick = <T extends string | number>(v: unknown, allowed: readonly T[]) =>
 // The map's settings live on the root, so they survive opening a page over it.
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   validateSearch: (s: Record<string, unknown>): MapSearch => ({
-    lens: pick(s.lens, ['service', 'host'] as const),
+    lens: pick(s.lens, ['architecture', 'service', 'host'] as const),
     depth: pick(Number(s.depth), [1, 2, 3] as const),
     dir: pick(s.dir, ['right', 'down', 'left', 'up'] as const),
     parent: typeof s.parent === 'string' ? s.parent : undefined,

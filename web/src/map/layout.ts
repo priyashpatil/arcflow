@@ -27,6 +27,11 @@ export const stubLabel = (n: Node) => midTrim(`to ${n.name}`, stubChars);
 export function nodeSize(n: Node, isFrame: boolean): { width: number; height: number } | undefined {
   if (isFrame) return undefined;
   if (n.type === 'stub') return { width: Math.max(96, Math.round(stubLabel(n).length * 6.8 + 30)), height: 40 };
+  if (n.id === externalId) {
+    const chips = boxChips(n);
+    const items = Math.min(chips.length, boxShown) + (chips.length > boxShown ? 1 : 0);
+    return { width: 240, height: 52 + Math.ceil(items / 2) * 30 };
+  }
   return { width: 240, height: 60 };
 }
 
@@ -144,19 +149,27 @@ export function foldOrgs(t: Topology, open: Set<string>): { topology: Topology; 
       attributes: { org: o, caption: plural(ns.length, 'service') },
     });
   }
+  if (!groups.length) return { topology: t, parts: new Map() };
+  const { edges, parts } = joinEdges(t.edges ?? [], into);
+  return { topology: { ...t, nodes: [...(t.nodes ?? []).filter((n) => !into.has(n.id)), ...groups], edges }, parts };
+}
+
+// joinEdges moves the ends of links into the cards into names, one link per
+// pair of ends, summed; parts lists the links each joined link stands for.
+function joinEdges(all: Edge[], into: Map<string, string>) {
   const parts = new Map<string, string[]>();
-  if (!groups.length) return { topology: t, parts };
   const edges = new Map<string, Edge>();
-  for (const e of t.edges ?? []) {
+  for (const e of all) {
     const [s, d] = [into.get(e.source) ?? e.source, into.get(e.target) ?? e.target];
     if (s === e.source && d === e.target) {
       edges.set(e.id, e);
       continue;
     }
+    if (s === d) continue;
     const id = `~${s}>${d}${e.forwarded ? '>forwarded' : ''}`;
     const was = edges.get(id);
     parts.set(id, [...(parts.get(id) ?? []), e.id]);
-    const union = (a: string[] | null, b: string[] | null) => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
+    const union = (a: string[] | null | undefined, b: string[] | null | undefined) => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
     edges.set(
       id,
       was
@@ -170,14 +183,90 @@ export function foldOrgs(t: Topology, open: Set<string>): { topology: Topology; 
             rate_bps: was.rate_bps + e.rate_bps,
             status: was.status === 'healthy' || e.status === 'healthy' ? 'healthy' : 'stale',
             via: union(was.via, e.via),
+            hidden: was.hidden?.length && e.hidden?.length ? union(was.hidden, e.hidden) : null,
           }
         : { ...e, id, source: s, target: d },
     );
   }
-  return {
-    topology: { ...t, nodes: [...(t.nodes ?? []).filter((n) => !into.has(n.id)), ...groups], edges: [...edges.values()] },
-    parts,
+  return { edges: [...edges.values()], parts };
+}
+
+// The architecture lens's columns, left to right, by the role the server
+// gives each card.
+export const roles = ['entry', 'edge', 'apps', 'data', 'external'] as const;
+export const roleNames = { entry: 'Entry', edge: 'Edge', apps: 'Apps', data: 'Data', external: 'External' };
+
+// externalId is the card archFold gathers a network's outside services into.
+export const externalId = '~external';
+// The box shows the first boxShown organizations as chips, the rest as a
+// count.
+const boxShown = 6;
+export type BoxChip = { name: string; count: number; node_id: string };
+export const boxChips = (n: Node): BoxChip[] => JSON.parse(n.attributes?.chips ?? '[]');
+export const boxMore = (n: Node) => boxChips(n).slice(boxShown);
+export const boxFirst = (n: Node) => boxChips(n).slice(0, boxShown);
+
+// archFold readies an architecture view: unless showHidden, it leaves out
+// the plumbing links the server marks hidden, the cards only those links
+// reach, and exporters and system services; and it gathers two or more
+// outside services into one card, externalId, with a chip per organization,
+// busiest first. The selected node stays out of the card, and on the map.
+// hidden counts the links and cards left out and names their kinds.
+export function archFold(t: Topology, showHidden: boolean, selected?: string) {
+  const all = t.edges ?? [];
+  const plumbing = all.filter((e) => e.hidden?.length);
+  const hidden = { links: plumbing.length, cards: 0, kinds: [...new Set(plumbing.flatMap((e) => e.hidden!))].sort() };
+  const keep = (n: Node) => !!selected && (n.node_id === selected || !!n.members?.includes(selected));
+  let nodes = t.nodes ?? [];
+  let edges = all;
+  if (!showHidden) {
+    edges = all.filter((e) => !e.hidden?.length);
+    const linked = new Set(all.flatMap((e) => [e.source, e.target]));
+    const shown = new Set(edges.flatMap((e) => [e.source, e.target]));
+    const quiet = (n: Node) => n.category === 'exporter' || n.category === 'system' || (linked.has(n.id) && !shown.has(n.id));
+    const before = nodes;
+    nodes = nodes.filter((n) => keep(n) || !quiet(n));
+    hidden.cards = before.length - nodes.length;
+    const gone = before.filter((n) => !nodes.includes(n));
+    if (gone.some((n) => n.category === 'exporter')) hidden.kinds.push('exporters');
+    if (gone.some((n) => n.category === 'system')) hidden.kinds.push('system services');
+    const ids = new Set(nodes.map((n) => n.id));
+    edges = edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }
+  const ext = nodes.filter((n) => n.type === 'external' && n.role === 'external' && !keep(n));
+  if (ext.length < 2) return { topology: { ...t, nodes, edges }, parts: new Map<string, string[]>(), hidden };
+  const traffic = new Map<string, number>();
+  for (const e of edges) for (const id of [e.source, e.target]) traffic.set(id, (traffic.get(id) ?? 0) + e.rate_bps);
+  const byOrg = new Map<string, Node[]>();
+  for (const n of ext) byOrg.set(org(n) || n.name, [...(byOrg.get(org(n) || n.name) ?? []), n]);
+  const sum = (ns: Node[]) => ns.reduce((a, n) => a + (traffic.get(n.id) ?? 0), 0);
+  const chips: BoxChip[] = [...byOrg]
+    .sort(([a, x], [b, y]) => sum(y) - sum(x) || a.localeCompare(b))
+    .map(([name, ns]) => ({
+      name,
+      count: ns.length,
+      node_id: [...ns].sort((a, b) => (traffic.get(b.id) ?? 0) - (traffic.get(a.id) ?? 0) || a.key.localeCompare(b.key))[0].node_id,
+    }));
+  const alerted = ext.filter((n) => n.alert_count);
+  const box: Node = {
+    id: externalId,
+    node_id: '',
+    key: `~${externalId}`,
+    type: 'external',
+    role: 'external',
+    parent_id: null,
+    name: 'External services',
+    icon_url: null,
+    status: severity.find((s) => ext.some((n) => n.status === s)) ?? 'healthy',
+    collapsed: false,
+    child_count: ext.length,
+    alert_count: alerted.reduce((a, n) => a + n.alert_count, 0),
+    alert_severity: alerted[0]?.alert_severity,
+    attributes: { caption: plural(ext.length, 'service'), chips: JSON.stringify(chips) },
   };
+  const into = new Map(ext.map((n) => [n.id, externalId]));
+  const joined = joinEdges(edges, into);
+  return { topology: { ...t, nodes: [...nodes.filter((n) => !into.has(n.id)), box], edges: joined.edges }, parts: joined.parts, hidden };
 }
 
 // zoneName names a zone by its range: Private for RFC 1918 and unique local
@@ -422,7 +511,9 @@ export function edgeLabel(e: Edge) {
 // aside; a level with new cards is laid out afresh. cache holds the view's
 // laid-out levels by their input, so a frame that did not change keeps its
 // contents exactly. Node positions are relative to the parent frame, as
-// React Flow expects; link routes are absolute.
+// React Flow expects; link routes are absolute. columns, for the
+// architecture lens, puts each card in the column of its role, links
+// without labels, and lays every view out afresh.
 export async function layout(
   nodes: Node[],
   edges: Edge[],
@@ -430,7 +521,13 @@ export async function layout(
   direction: Direction,
   was?: { boxes: Map<string, Box>; parents: Map<string, string | null> },
   cache?: Map<string, ElkNode>,
+  columns = false,
 ): Promise<Layout> {
+  if (columns) was = undefined;
+  const column = (id: string) => {
+    const r = roles.indexOf((nodes.find((n) => n.id === id)?.role ?? 'apps') as (typeof roles)[number]);
+    return { 'elk.partitioning.partition': String(r) };
+  };
   const level = {
     'elk.algorithm': 'layered',
     'elk.direction': elkDirection[direction],
@@ -471,7 +568,9 @@ export async function layout(
   }
   const root: ElkNode = {
     id: '__root',
-    layoutOptions: { ...level, 'elk.layered.compaction.connectedComponents': 'true', 'elk.aspectRatio': '1.6' },
+    layoutOptions: columns
+      ? { ...level, 'elk.partitioning.activate': 'true', 'elk.separateConnectedComponents': 'false', 'elk.layered.spacing.nodeNodeBetweenLayers': '80' }
+      : { ...level, 'elk.layered.compaction.connectedComponents': 'true', 'elk.aspectRatio': '1.6' },
     children: [],
     edges: [],
   };
@@ -530,7 +629,7 @@ export async function layout(
         sources: [from],
         targets: [to],
         // Room for "ports  rate" (or "N connections") so labels never sit on cards.
-        labels: label ? [{ id: `${e.id}:l`, text, width: (text.length + (isUnix(e) ? 15 : 9)) * 6.4 + 20, height: 22 }] : [],
+        labels: label && !columns ? [{ id: `${e.id}:l`, text, width: (text.length + (isUnix(e) ? 15 : 9)) * 6.4 + 20, height: 22 }] : [],
       });
     };
     // Out of the source's frames, across the level holding both ends, and
@@ -598,12 +697,12 @@ export async function layout(
       width: k.width,
       height: k.height,
       ports: k.ports,
-      layoutOptions: frames.has(k.id) ? { 'elk.portConstraints': 'FIXED_POS' } : undefined,
+      layoutOptions: frames.has(k.id) ? { 'elk.portConstraints': 'FIXED_POS' } : columns ? column(k.id) : undefined,
     });
     // The top level, laid out afresh, starts each layer at its head, so
     // Outside's head sits level with the network's beside it wherever their
     // links happen to be: ELK's own placement lines boxes up by their links.
-    const head = g === root && !seeded;
+    const head = g === root && !seeded && !columns;
     const graph: ElkNode = {
       id: g.id,
       ports: g.ports,
@@ -631,7 +730,7 @@ export async function layout(
     // earlier layout of the view keeps that layout exactly.
     const key = JSON.stringify([
       g.id,
-      kids.map((k) => [k.id, k.width, k.height, k.ports?.map((p) => [p.id, p.x, p.y]).sort()]),
+      kids.map((k) => [k.id, k.width, k.height, k.ports?.map((p) => [p.id, p.x, p.y]).sort(), columns && column(k.id)]),
       g.ports?.map((p) => p.id),
       g.edges?.map((e) => [e.id, e.sources, e.targets, e.labels?.[0]?.width]),
     ]);

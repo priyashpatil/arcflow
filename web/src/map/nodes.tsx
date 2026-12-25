@@ -13,12 +13,13 @@ import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
-import { isUnix, isZone, outsideId, chips, stubLabel, type Route, type XY } from './layout';
+import { boxFirst, boxMore, isUnix, isZone, outsideId, chips, stubLabel, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
 // label is the card's name as shown, when it differs from the name.
 // hidden counts the system services left out of an open frame.
+// onChip selects a stored node from a chip of the External services card.
 export type NodeData = {
   node: Node;
   dir: Direction;
@@ -27,6 +28,7 @@ export type NodeData = {
   onToggle?: (n: Node) => void;
   label?: Label;
   hidden?: number;
+  onChip?: (nodeId: string) => void;
 };
 // noData: a replayed moment when the exporter that counts the link's
 // traffic had not reported. focused: the link has keyboard focus.
@@ -204,6 +206,7 @@ export const alertsText = (n: Node) =>
 // its services; an outside service outside a frame of its organization
 // names the organization.
 const kind = (n: Node, lens: Lens, framed: boolean) => {
+  if (lens === 'architecture' && n.attributes?.caption) return n.attributes.caption;
   if (n.attributes?.clients) return `clients · ${n.attributes.total ?? fmtRate(0)}`;
   if (n.collapsed && n.child_count > 0) return n.attributes?.caption ?? `${n.type} · ${inside(n, lens)}`;
   if (likely(n)) return `${n.type} · a guess`;
@@ -276,6 +279,51 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
         <AlertBadge n={n} />
         {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}
+      </div>
+    </div>
+  );
+}
+
+// BoxNode is the architecture lens's External services card: a chip per
+// organization, busiest first, each selecting its busiest service.
+export function BoxNode({ data, selected }: NodeProps<MapNode>) {
+  const n = data.node;
+  const more = boxMore(n);
+  return (
+    <div className={`card box ${n.status} ${selected ? 'selected' : ''}`}>
+      <Handles dir={data.dir} />
+      <div className={`box-head ${n.status}`}>
+        <span className="icon">
+          <NodeIcon node={n} />
+        </span>
+        <span className="text">
+          <b>{n.name}</b>
+          <small>{n.attributes?.caption}</small>
+        </span>
+        <i className="dot" title={n.status} />
+        <AlertBadge n={n} />
+      </div>
+      <div className="box-chips">
+        {boxFirst(n).map((c) => (
+          <button
+            key={c.name}
+            className="link-chip nodrag"
+            tabIndex={-1}
+            title={`${c.name}${c.count > 1 ? `, ${plural(c.count, 'service')}` : ''}: show it`}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              data.onChip?.(c.node_id);
+            }}
+          >
+            <span>{c.name}</span>
+            {c.count > 1 && <small>{c.count}</small>}
+          </button>
+        ))}
+        {more.length > 0 && (
+          <span className="more" title={more.map((c) => c.name).join(', ')}>
+            +{more.length} more
+          </span>
+        )}
       </div>
     </div>
   );
@@ -358,5 +406,21 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
   );
 }
 
-export const nodeTypes = { card: CardNode, frame: FrameNode, stub: StubNode };
-export const edgeTypes = { traffic: TrafficEdge };
+// ArchEdge is the architecture lens's link: a thin line with an arrow, no
+// label, rate or motion; a plumbing link, shown on request, is dashed.
+export function ArchEdge({ id, data, markerEnd, ...pos }: EdgeProps<MapEdge>) {
+  const route = data!.route;
+  const e = data!.edge;
+  const path = route ? roundedPath(route.points) : getBezierPath(pos)[0];
+  return (
+    <BaseEdge
+      id={id}
+      path={path}
+      markerEnd={markerEnd}
+      className={`flow-line arch ${e.status} ${e.hidden?.length ? 'plumbing' : ''} ${data!.focused ? 'focused' : ''}`}
+    />
+  );
+}
+
+export const nodeTypes = { card: CardNode, frame: FrameNode, stub: StubNode, box: BoxNode };
+export const edgeTypes = { traffic: TrafficEdge, arch: ArchEdge };

@@ -5,9 +5,10 @@ import { useAuth } from 'react-oidc-context';
 import { getTopologyQueryKey } from './api/@tanstack/react-query.gen';
 import type { Patch, Topology } from './api';
 import { signinAgain } from './auth';
+import type { Lens } from './prefs';
 
 // expand is sorted, so the same set is the same cache entry.
-export type TopologyQuery = { lens: 'service' | 'host'; parent?: string; depth: number; expand?: string[] };
+export type TopologyQuery = { lens: Lens; parent?: string; depth: number; expand?: string[] };
 
 // The server sends a heartbeat every 15 s; this much silence means the
 // stream stalled.

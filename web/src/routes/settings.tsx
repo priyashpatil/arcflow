@@ -60,7 +60,8 @@ function SettingsPageBody() {
           <label>
             Lens
             <select name="lens" value={prefs.lens} onChange={(e) => update({ lens: e.target.value as Prefs['lens'] })}>
-              <option value="service">Services</option>
+              <option value="architecture">Architecture</option>
+              <option value="service">Traffic</option>
               <option value="host">Hosts</option>
             </select>
           </label>
