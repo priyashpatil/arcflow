@@ -1671,6 +1671,10 @@
           },
           "node_id": {
             "type": "string"
+          },
+          "stand_in": {
+            "description": "In the architecture lens, a workload whose card stands for this host",
+            "type": "string"
           }
         },
         "required": [

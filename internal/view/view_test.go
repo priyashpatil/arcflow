@@ -466,6 +466,43 @@ func TestListenerReplacesHostEdge(t *testing.T) {
 	}
 }
 
+// A link to a host without a card lists under the card running on it: the
+// workload the same source reaches on that port, else the host's one card.
+func TestStandIn(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil)
+	st := structure()
+	st.Hosts = append(st.Hosts, topology.Host{Network: "lab", Name: "app-1", Instance: "10.0.0.21:9810", Addrs: []string{"10.0.0.21"},
+		Attrs: map[string]string{"instance": "10.0.0.21:9810"}})
+	st.Workloads = append(st.Workloads,
+		topology.Workload{Network: "lab", Host: "app-1", Key: "systemd/app-1/api.service", Kind: "systemd", Name: "api.service",
+			Endpoints: []string{"lab/10.0.0.21/tcp/8443"}},
+		topology.Workload{Network: "lab", Host: "app-1", Key: "systemd/app-1/ssh.service", Kind: "systemd", Name: "ssh.service",
+			Endpoints: []string{"lab/10.0.0.21/tcp/22"}})
+	for _, c := range []struct {
+		proto string
+		port  int
+	}{{"tcp", 8443}, {"udp", 8443}, {"udp", 51820}} {
+		st.Conns = append(st.Conns, topology.Conn{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: c.proto,
+			Direction: "outbound", Peer: "10.0.0.21", Port: c.port})
+	}
+	if _, err := s.Apply(ctx, st, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	app, web := g.ByKey["host:lab/app-1"].ID, g.ByKey["workload:lab/compose/shop/web"].ID
+	api := g.ByKey["workload:lab/systemd/app-1/api.service"]
+	for _, port := range []int{8443, 51820} {
+		if w := StandIn(g, app, web, port); w != api {
+			t.Errorf("port %d: stand-in %v, want api", port, w)
+		}
+	}
+	if w := StandIn(g, api.ID, web, 8443); w != nil {
+		t.Errorf("a workload got a stand-in: %v", w.Name)
+	}
+}
+
 // A container replaced by a deploy's new one leaves the map with its links
 // once the new one is seen; a replica running beside it stays.
 func TestReplacedContainerLeaves(t *testing.T) {

@@ -428,7 +428,7 @@ function LinkGroups(p: {
   // the same link from each host of a card, or from each instance of a
   // container, lists once.
   const card = (r: EdgeLink['to']) => {
-    const n = onMap(r.node_id);
+    const n = onMap(r.node_id) ?? (r.stand_in ? onMap(r.stand_in) : undefined);
     const name = n ? shortName(n.name) : refName(r, shortName(r.name));
     return { id: n ? n.id : `name:${name}`, name };
   };

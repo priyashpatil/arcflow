@@ -54,6 +54,9 @@ type NodeRef struct {
 	Key    string    `json:"key"`
 	Name   string    `json:"name"`
 	Host   string    `json:"host,omitempty" doc:"The host a workload runs on, when it runs on one"`
+	// StandIn lets a link to a host without a card list under the card
+	// that runs on it.
+	StandIn *uuid.UUID `json:"stand_in,omitempty" doc:"In the architecture lens, a workload whose card stands for this host"`
 }
 
 // EdgeRow is a discovered edge with its live traffic.
@@ -358,6 +361,18 @@ func (s *Server) registerNodes() {
 					}
 					edgeSeen[e.ID] = true
 					l := EdgeLink{EdgeRow: edgeRow(e, lv), From: ref(e.FromNodeID), To: ref(e.ToNodeID), Status: "healthy"}
+					if in.Lens == view.LensArchitecture && st.Graph != nil {
+						port := 0
+						if e.Port != nil {
+							port = int(*e.Port)
+						}
+						if w := view.StandIn(st.Graph, e.ToNodeID, e.FromNodeID, port); w != nil {
+							l.To.StandIn = &w.ID
+						}
+						if w := view.StandIn(st.Graph, e.FromNodeID, uuid.Nil, 0); w != nil {
+							l.From.StandIn = &w.ID
+						}
+					}
 					if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
 						l.Status = "stale"
 					}

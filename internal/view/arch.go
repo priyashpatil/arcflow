@@ -85,6 +85,74 @@ func Noise(n *GNode) bool {
 	return n.Type == "workload" && (base == "" || noise[base] || category(n) == "system")
 }
 
+// StandIn is the workload whose card stands for a host in the architecture
+// lens, where only gateways are host cards: the one on the host that `from`
+// reaches on port, else a workload of the host's one card, leaving out OS
+// units, tools and the monitoring stack; nil when there is none.
+func StandIn(g *Graph, host, from uuid.UUID, port int) *GNode {
+	h := g.Nodes[host]
+	if h == nil || h.Type != "host" {
+		return nil
+	}
+	for _, e := range g.Edges {
+		if e.From == from && e.Port == port && e.To != host && slices.Contains(g.HostsOf[e.To], h) {
+			return g.Nodes[e.To]
+		}
+	}
+	// A group is one card, but for its data stores.
+	in := map[uuid.UUID][]int{}
+	for _, e := range g.Edges {
+		in[e.To] = append(in[e.To], e.Port)
+	}
+	cards := map[uuid.UUID]*GNode{}
+	for _, w := range g.OnHost[host] {
+		if Noise(w) || monitors(w) {
+			continue
+		}
+		card := w.ID
+		if p := g.Nodes[w.ParentID]; p != nil && p.Type == "group" && storeKind(w, in[w.ID]) == "" {
+			card = p.ID
+		}
+		cards[card] = w
+	}
+	if len(cards) != 1 {
+		return nil
+	}
+	for _, w := range cards {
+		return w
+	}
+	return nil
+}
+
+// storeKind is the data store kind of a workload reached on ports in, if it
+// is one. A name or image counts only for a workload that serves, one reached or
+// listening, and not for one named as a client or exporter of a store.
+func storeKind(w *GNode, in []int) string {
+	words := append(strings.Split(baseName(w.Name), "-"), strings.Split(baseName(w.Attrs["image"]), "-")...)
+	named := (len(in) > 0 || len(w.Endpoints) > 0) &&
+		!slices.ContainsFunc(words, func(s string) bool { return s == "client" || s == "cli" || s == "exporter" })
+	for _, word := range words {
+		if k := dataKinds[word]; k != "" && named {
+			return k
+		}
+	}
+	ports := slices.Clone(in)
+	for _, ep := range w.Endpoints {
+		if p, err := strconv.Atoi(ep[strings.LastIndexByte(ep, '/')+1:]); err == nil {
+			ports = append(ports, p)
+		}
+	}
+	for _, p := range ports {
+		if k := dataPorts[p]; k != "" {
+			return k
+		}
+	}
+	if named && category(w) == "database" {
+		return "database"
+	}
+	return ""
+}
+
 // monitors says a workload is part of the monitoring stack or ships
 // metrics, by its name or image, or any word of them, as in
 // "grafana-server" or "mcp-victoriametrics".
@@ -155,33 +223,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 	for _, e := range g.Edges {
 		inPorts[e.To] = append(inPorts[e.To], e.Port)
 	}
-	// A name or image counts only for a workload that serves, one reached or
-	// listening, and not for one named as a client or exporter of a store.
-	dataKind := func(w *GNode) string {
-		words := append(strings.Split(baseName(w.Name), "-"), strings.Split(baseName(w.Attrs["image"]), "-")...)
-		named := (len(inPorts[w.ID]) > 0 || len(w.Endpoints) > 0) &&
-			!slices.ContainsFunc(words, func(s string) bool { return s == "client" || s == "cli" || s == "exporter" })
-		for _, word := range words {
-			if k := dataKinds[word]; k != "" && named {
-				return k
-			}
-		}
-		ports := slices.Clone(inPorts[w.ID])
-		for _, ep := range w.Endpoints {
-			if p, err := strconv.Atoi(ep[strings.LastIndexByte(ep, '/')+1:]); err == nil {
-				ports = append(ports, p)
-			}
-		}
-		for _, p := range ports {
-			if k := dataPorts[p]; k != "" {
-				return k
-			}
-		}
-		if named && category(w) == "database" {
-			return "database"
-		}
-		return ""
-	}
+	dataKind := func(w *GNode) string { return storeKind(w, inPorts[w.ID]) }
 
 	var units []*unit
 	unitOf := map[uuid.UUID]*unit{}

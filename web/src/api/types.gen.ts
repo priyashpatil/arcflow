@@ -501,6 +501,10 @@ export type NodeRef = {
     key: string;
     name: string;
     node_id: string;
+    /**
+     * In the architecture lens, a workload whose card stands for this host
+     */
+    stand_in?: string;
 };
 
 export type NodeRow = {
