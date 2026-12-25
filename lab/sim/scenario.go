@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,13 @@ type Scenario struct {
 	Devices     []Device     `yaml:"devices"`
 	Connections []Connection `yaml:"connections"`
 	Events      []Event      `yaml:"events"`
+	// EveryHost adds its workloads and connections to every host, as the
+	// same units run across a fleet; {host} in a key, name, from or to
+	// stands for the host's name.
+	EveryHost struct {
+		Workloads   []Workload   `yaml:"workloads"`
+		Connections []Connection `yaml:"connections"`
+	} `yaml:"every_host"`
 }
 
 // Host is a machine running an arcflow-exporter.
@@ -116,10 +124,27 @@ func loadScenario(path string) (*Scenario, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	s.expand()
 	if err := s.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &s, nil
+}
+
+// expand copies EveryHost's workloads and connections onto each host.
+func (s *Scenario) expand() {
+	for i := range s.Hosts {
+		h := &s.Hosts[i]
+		on := strings.NewReplacer("{host}", h.Name).Replace
+		for _, w := range s.EveryHost.Workloads {
+			w.Key, w.Name, w.Listen = on(w.Key), on(w.Name), slices.Clone(w.Listen)
+			h.Workloads = append(h.Workloads, w)
+		}
+		for _, c := range s.EveryHost.Connections {
+			c.From, c.To = on(c.From), on(c.To)
+			s.Connections = append(s.Connections, c)
+		}
+	}
 }
 
 func (s *Scenario) validate() error {

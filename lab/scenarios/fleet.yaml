@@ -1,0 +1,151 @@
+# A fleet of nine hosts that each run the same OS units, timers and tools,
+# with an exporter and cAdvisor scraped by a metrics project. A gateway
+# takes staff over a VPN to its proxy and forwards them to SSH and the
+# database; a web host takes the Internet. Two app hosts run the same
+# containers, named by a deploy tool with a commit or only a hash, behind a
+# proxy container of the same name on each. Other hosts run compose
+# projects: billing, an identity provider with its own database, metrics,
+# and CI.
+network: fleet
+
+every_host:
+  workloads:
+    - { key: "systemd/{host}/ssh.service", kind: systemd, name: ssh.service, listen: [tcp/22] }
+    - { key: "systemd/{host}/cron.service", kind: systemd, name: cron.service }
+    - { key: "systemd/{host}/rsyslog.service", kind: systemd, name: rsyslog.service }
+    - { key: "systemd/{host}/chrony.service", kind: systemd, name: chrony.service }
+    - { key: "systemd/{host}/systemd-resolved.service", kind: systemd, name: systemd-resolved.service }
+    - { key: "systemd/{host}/systemd-journald.service", kind: systemd, name: systemd-journald.service }
+    - { key: "systemd/{host}/systemd-networkd.service", kind: systemd, name: systemd-networkd.service }
+    - { key: "systemd/{host}/dbus.service", kind: systemd, name: dbus.service }
+    - { key: "systemd/{host}/polkit.service", kind: systemd, name: polkit.service }
+    - { key: "systemd/{host}/ModemManager.service", kind: systemd, name: ModemManager.service }
+    - { key: "systemd/{host}/apport.service", kind: systemd, name: apport.service }
+    - { key: "systemd/{host}/unattended-upgrades.service", kind: systemd, name: unattended-upgrades.service }
+    - { key: "systemd/{host}/snapd.service", kind: systemd, name: snapd.service }
+    - { key: "systemd/{host}/networkd-dispatcher.service", kind: systemd, name: networkd-dispatcher.service }
+    - { key: "systemd/{host}/fwupd.service", kind: systemd, name: fwupd.service }
+    - { key: "systemd/{host}/apt-daily.service", kind: systemd, name: apt-daily.service }
+    - { key: "systemd/{host}/logrotate.service", kind: systemd, name: logrotate.service }
+    - { key: "systemd/{host}/user@1000.service", kind: systemd, name: user@1000.service }
+    - { key: "systemd/{host}/docker.service", kind: systemd, name: docker.service }
+    - { key: "systemd/{host}/containerd.service", kind: systemd, name: containerd.service }
+    - { key: "systemd/{host}/node_exporter.service", kind: systemd, name: node_exporter.service, listen: [tcp/9100] }
+    - { key: "container/{host}/cadvisor", kind: container, name: cadvisor, image: "gcr.io/cadvisor/cadvisor:v0.49.1", listen: [tcp/8080] }
+    - { key: "process/{host}/http", kind: process, name: http }
+    - { key: "process/{host}/https", kind: process, name: https }
+    - { key: "process/{host}/docker", kind: process, name: docker }
+  connections:
+    - { from: "{host}/systemd/{host}/chrony.service", to: "public:123", proto: udp, sent_bps: 10, received_bps: 10 }
+    - { from: "{host}/systemd/{host}/systemd-resolved.service", to: "10.0.255.254:53", proto: udp, sent_bps: 50, received_bps: 80 }
+    - { from: "{host}/process/{host}/http", to: "public:80", name: archive.ubuntu.com, sent_bps: 200, received_bps: 9000 }
+    - { from: "{host}/process/{host}/https", to: "public:443", name: esm.ubuntu.com, sent_bps: 200, received_bps: 3000 }
+    - { from: "{host}/systemd/{host}/snapd.service", to: "public:443", name: api.snapcraft.io, sent_bps: 100, received_bps: 500 }
+    - { from: "{host}/process/{host}/docker", to: "public:443", name: ghcr.io, sent_bps: 300, received_bps: 20000 }
+    - { from: "ops-1/compose/obs/vmagent", to: "{host}:9100", sent_bps: 300, received_bps: 6000 }
+    - { from: "ops-1/compose/obs/vmagent", to: "{host}:8080", sent_bps: 300, received_bps: 9000 }
+
+hosts:
+  - name: gw-1
+    address: 10.0.1.5/24
+    interfaces: { tailscale0: 100.100.0.1/16 }
+    workloads:
+      - { key: systemd/gw-1/haproxy.service, kind: systemd, name: haproxy.service, listen: [tcp/443] }
+
+  - name: web-1
+    address: 10.0.1.11/24
+    interfaces: { eth1: 198.51.100.11/20 }
+    workloads:
+      - { key: systemd/web-1/nginx.service, kind: systemd, name: nginx.service, listen: [tcp/80] }
+
+  - name: app-1
+    address: 10.0.1.21/24
+    workloads:
+      - { key: container/app-1/app-proxy, kind: container, name: app-proxy, image: "ghcr.io/example/app-proxy:1.4", listen: [tcp/80] }
+      - { key: container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, kind: container,
+          name: shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, image: "ghcr.io/example/shop-web:4f1e2d3", listen: [tcp/3000] }
+      - { key: container/app-1/9c4b2a7e1f3d, kind: container, name: 9c4b2a7e1f3d, image: "ghcr.io/example/shop-jobs:3.1" }
+
+  - name: app-2
+    address: 10.0.1.22/24
+    workloads:
+      - { key: container/app-2/app-proxy, kind: container, name: app-proxy, image: "ghcr.io/example/app-proxy:1.4", listen: [tcp/80] }
+      - { key: container/app-2/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, kind: container,
+          name: shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, image: "ghcr.io/example/shop-web:4f1e2d3", listen: [tcp/3000] }
+      - { key: container/app-2/5e8d7c6b4a2f, kind: container, name: 5e8d7c6b4a2f, image: "ghcr.io/example/shop-jobs:3.1" }
+
+  - name: app-3
+    address: 10.0.1.23/24
+    workloads:
+      - { key: compose/billing/api, kind: compose, group: billing, role: backend,
+          name: api, image: "ghcr.io/example/billing-api:1.9", listen: [tcp/8081] }
+      - { key: compose/billing/worker, kind: compose, group: billing, role: worker,
+          name: worker, image: "ghcr.io/example/billing-worker:1.9" }
+
+  - name: db-1
+    address: 10.0.1.31/24
+    workloads:
+      - { key: systemd/db-1/postgresql@18-main.service, kind: systemd, name: postgresql@18-main.service, listen: [tcp/5432] }
+      - { key: systemd/db-1/redis-server.service, kind: systemd, name: redis-server.service, listen: [tcp/6379] }
+      - { key: systemd/db-1/postgres_exporter.service, kind: systemd, name: postgres_exporter.service, listen: [tcp/9187] }
+
+  - name: auth-1
+    address: 10.0.1.41/24
+    workloads:
+      - { key: compose/identity/idp, kind: compose, group: identity, role: frontend,
+          name: idp, image: "ghcr.io/example/idp:4.2", listen: [tcp/8443] }
+      - { key: compose/identity/db, kind: compose, group: identity, role: database,
+          name: db, image: "postgres:17", listen: [tcp/5432] }
+
+  - name: ops-1
+    address: 10.0.1.51/24
+    workloads:
+      - { key: compose/obs/vmagent, kind: compose, group: obs, name: vmagent, image: "victoriametrics/vmagent:v1.159.0" }
+      - { key: compose/obs/victoriametrics, kind: compose, group: obs, name: victoriametrics,
+          image: "victoriametrics/victoria-metrics:v1.159.0", listen: [tcp/8428] }
+      - { key: compose/obs/grafana, kind: compose, group: obs, name: grafana, image: "grafana/grafana:12.1", listen: [tcp/3001] }
+
+  - name: ci-1
+    address: 10.0.1.61/24
+    workloads:
+      - { key: compose/ci/runner, kind: compose, group: ci, name: runner, image: "ghcr.io/example/ci-runner:2.3" }
+
+connections:
+  - { from: public, to: "web-1:80", connections: 30, sent_bps: 60000, received_bps: 500000 }
+  - { from: clients/vpn-clients, to: "gw-1:443", connections: 4, sent_bps: 5000, received_bps: 80000 }
+  - { from: clients/vpn-clients, via: gw-1, to: "db-1:5432", connections: 1, sent_bps: 2000, received_bps: 20000 }
+  - { from: clients/vpn-clients, via: gw-1, to: "app-1:22", connections: 1, sent_bps: 500, received_bps: 2000 }
+  - { from: clients/vpn-clients, via: gw-1, to: "db-1:22", connections: 1, sent_bps: 500, received_bps: 2000 }
+  - { from: web-1/systemd/web-1/nginx.service, to: "app-1:80", connections: 12, sent_bps: 30000, received_bps: 250000 }
+  - { from: web-1/systemd/web-1/nginx.service, to: "app-2:80", connections: 12, sent_bps: 30000, received_bps: 250000 }
+  - { from: gw-1/systemd/gw-1/haproxy.service, to: "auth-1:8443", connections: 2, sent_bps: 2000, received_bps: 20000 }
+  - { from: gw-1/systemd/gw-1/haproxy.service, to: "ops-1:3001", connections: 2, sent_bps: 2000, received_bps: 40000 }
+  - { from: gw-1/systemd/gw-1/haproxy.service, to: "app-1:80", connections: 1, sent_bps: 1000, received_bps: 10000 }
+  - { from: app-1/container/app-1/app-proxy, to: "app-1:3000", connections: 12, sent_bps: 30000, received_bps: 250000 }
+  - { from: app-2/container/app-2/app-proxy, to: "app-2:3000", connections: 12, sent_bps: 30000, received_bps: 250000 }
+  - { from: app-1/container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "db-1:5432", connections: 8, sent_bps: 90000, received_bps: 300000 }
+  - { from: app-2/container/app-2/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "db-1:5432", connections: 8, sent_bps: 90000, received_bps: 300000 }
+  - { from: app-1/container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "db-1:6379", connections: 4, sent_bps: 20000, received_bps: 20000 }
+  - { from: app-1/container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "auth-1:8443", connections: 1, sent_bps: 1000, received_bps: 3000 }
+  - { from: app-1/container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "app-3:8081", connections: 2, sent_bps: 5000, received_bps: 8000 }
+  - { from: app-1/container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "public:443", name: api.stripe.com, connections: 1, sent_bps: 3000, received_bps: 6000 }
+  - { from: app-1/container/app-1/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "public:443", name: o4501.ingest.sentry.io, connections: 1, sent_bps: 800, received_bps: 200 }
+  - { from: app-2/container/app-2/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "public:443", name: api.sendgrid.com, connections: 1, sent_bps: 2000, received_bps: 500 }
+  - { from: app-2/container/app-2/shop-web-4f1e2d3c5b6a79880a1b2c3d4e5f60718293a4b5, to: "public:443", name: hooks.slack.com, connections: 1, sent_bps: 300, received_bps: 300 }
+  - { from: app-3/compose/billing/api, to: "public:443", name: api.paypal.com, connections: 1, sent_bps: 1500, received_bps: 2500 }
+  - { from: ci-1/compose/ci/runner, to: "public:443", name: api.cloudflare.com, connections: 1, sent_bps: 500, received_bps: 1500 }
+  - { from: ci-1/compose/ci/runner, to: "public:443", name: registry.npmjs.org, connections: 1, sent_bps: 500, received_bps: 40000 }
+  - { from: app-1/container/app-1/9c4b2a7e1f3d, to: "db-1:5432", connections: 2, sent_bps: 20000, received_bps: 50000 }
+  - { from: app-2/container/app-2/5e8d7c6b4a2f, to: "db-1:6379", connections: 2, sent_bps: 10000, received_bps: 10000 }
+  - { from: app-1/container/app-1/9c4b2a7e1f3d, to: "public:443", name: s3.ap-south-1.amazonaws.com, connections: 2, sent_bps: 80000, received_bps: 10000 }
+  - { from: app-2/container/app-2/5e8d7c6b4a2f, to: "public:443", name: hc-ping.com, connections: 1, sent_bps: 300, received_bps: 300 }
+  - { from: app-3/compose/billing/api, to: "db-1:5432", connections: 3, sent_bps: 20000, received_bps: 60000 }
+  - { from: app-3/compose/billing/api, to: "public:443", name: api.stripe.com, connections: 1, sent_bps: 2000, received_bps: 4000 }
+  - { from: app-3/compose/billing/worker, to: "db-1:6379", connections: 1, sent_bps: 5000, received_bps: 5000 }
+  - { from: auth-1/compose/identity/idp, to: "auth-1:5432", connections: 4, sent_bps: 10000, received_bps: 30000 }
+  - { from: ops-1/compose/obs/grafana, to: "ops-1:8428", connections: 2, sent_bps: 3000, received_bps: 60000 }
+  - { from: ops-1/compose/obs/vmagent, to: "ops-1:8428", connections: 2, sent_bps: 90000, received_bps: 1000 }
+  - { from: ops-1/compose/obs/vmagent, to: "db-1:9187", connections: 1, sent_bps: 300, received_bps: 5000 }
+  - { from: db-1/systemd/db-1/postgresql@18-main.service, to: "public:443", name: s3.eu-central-003.backblazeb2.com, connections: 2, sent_bps: 150000, received_bps: 3000 }
+  - { from: ci-1/compose/ci/runner, to: "public:443", name: api.github.com, connections: 2, sent_bps: 2000, received_bps: 8000 }
+  - { from: ci-1/compose/ci/runner, to: "public:443", name: objects.githubusercontent.com, connections: 1, sent_bps: 1000, received_bps: 90000 }
