@@ -928,6 +928,26 @@ h3 small {
   letter-spacing: 0;
   font-size: 11px;
 }
+.frame-idle {
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.frame-idle:hover,
+.frame-idle:focus-visible {
+  color: var(--text);
+  text-decoration: underline;
+}
+/* Idle between scheduled runs: a grey ring, neither healthy nor stale. */
+.card.scheduled > .dot {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
 .stub {
   width: 100%;
   height: 100%;

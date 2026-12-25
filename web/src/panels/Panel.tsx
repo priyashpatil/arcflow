@@ -268,6 +268,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           <div className="sub">
             {typeName(node)} <Status value={node.status} />
             {node.status === 'stale' && d && <span className="muted"> · last seen {fmtTime(d.last_seen_at)}</span>}
+            {node.attributes?.last_run && <span className="muted"> · scheduled, last run {fmtTime(node.attributes.last_run)}</span>}
           </div>
         </div>
       </header>

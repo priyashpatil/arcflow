@@ -71,11 +71,12 @@ import {
   placeStubs,
   synthetic,
   systemServices,
+  idle as isIdle,
   type Box,
   type Layout,
   type XY,
 } from './layout';
-import { alertsText, canExpand, cardLabels, edgeTypes, roomyWidth, nodeTypes, type MapEdge, type MapNode } from './nodes';
+import { alertsText, canExpand, cardLabels, edgeTypes, roomyWidth, nodeTypes, type Idle, type MapEdge, type MapNode } from './nodes';
 import { iso, ReplayBar, replayWindow, useReplay } from './Replay';
 import { baseline, tourStops, type Stop } from './tour';
 
@@ -301,17 +302,41 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     return new Set((data.edges ?? []).filter((e) => !parts(e.id).some((id) => counted.has(id))).map((e) => e.id));
   }, [frame, data]);
   const system = useMemo(() => systemServices(data?.nodes ?? [], data?.edges ?? []), [data]);
-  const drawn = useMemo(
-    () =>
-      data && hideSystem && system.size && !(arch && showHidden)
-        ? {
-            ...data,
-            nodes: (data.nodes ?? []).filter((n) => !system.has(n.id)),
-            edges: (data.edges ?? []).filter((e) => !system.has(e.source) && !system.has(e.target)),
-          }
-        : data,
-    [data, hideSystem, system],
-  );
+  // Each open frame folds its stopped and scheduled workloads, past the
+  // system filter, into one line until asked to show them; the selected one
+  // stays out.
+  const [idleShown, setIdleShown] = useState(() => new Set<string>());
+  const idleIn = useMemo(() => {
+    const out = new Map<string, Idle>();
+    if (arch) return out;
+    for (const n of data?.nodes ?? []) {
+      if (n.type !== 'workload' || !n.parent_id || !isIdle(n) || (hideSystem && system.has(n.id)) || n.node_id === selected) continue;
+      const c = out.get(n.parent_id) ?? { stopped: 0, scheduled: 0, shown: idleShown.has(n.parent_id) };
+      if (n.attributes?.last_run) c.scheduled++;
+      else c.stopped++;
+      out.set(n.parent_id, c);
+    }
+    return out;
+  }, [data, arch, hideSystem, system, selected, idleShown]);
+  const showIdle = (frame: string) =>
+    setIdleShown((was) => {
+      const now = new Set(was);
+      if (!now.delete(frame)) now.add(frame);
+      return now;
+    });
+  const drawn = useMemo(() => {
+    const out = (n: Node) =>
+      (hideSystem && !(arch && showHidden) && system.has(n.id)) ||
+      (!!n.parent_id && idleIn.get(n.parent_id)?.shown === false && isIdle(n) && n.node_id !== selected && n.type === 'workload');
+    const dropped = new Set((data?.nodes ?? []).filter(out).map((n) => n.id));
+    return data && dropped.size
+      ? {
+          ...data,
+          nodes: (data.nodes ?? []).filter((n) => !dropped.has(n.id)),
+          edges: (data.edges ?? []).filter((e) => !dropped.has(e.source) && !dropped.has(e.target)),
+        }
+      : data;
+  }, [data, hideSystem, system, idleIn, selected]);
   // The system services left out of each open frame.
   const hiddenIn = useMemo(() => {
     const out = new Map<string, number>();
@@ -803,6 +828,8 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                 reveal={reveal}
                 silent={silent}
                 hidden={hiddenIn}
+                idle={idleIn}
+                onIdle={showIdle}
                 onChip={pickChip}
               />
             )}
@@ -1061,9 +1088,11 @@ function Canvas(props: {
   reveal: RefObject<{ id: string; frame?: boolean } | undefined>;
   silent: Set<string>;
   hidden: Map<string, number>;
+  idle: Map<string, Idle>;
+  onIdle: (frame: string) => void;
   onChip: (nodeId: string) => void;
 }) {
-  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, reveal, silent, hidden, onChip } = props;
+  const { data, scope, direction, lens, expand, sel, setSel, onToggle, anchor, reveal, silent, hidden, idle, onIdle, onChip } = props;
   // The architecture lens's cards come from the server in columns, with no
   // frames, regions or labels to add.
   const arch = lens === 'architecture';
@@ -1460,6 +1489,8 @@ function Canvas(props: {
             onToggle,
             label: labels.get(n.id),
             hidden: hidden.get(n.id),
+            idle: idle.get(n.id),
+            onIdle,
             onChip,
           },
           // A zone is announced as a group, and every card in it says so.
@@ -1492,7 +1523,7 @@ function Canvas(props: {
           className: [lit && !lit.has(n.id) ? 'dim' : '', jump ? 'jump' : ''].join(' ').trim() || undefined,
         };
       });
-  }, [gen, nodes, direction, lens, expand, sel, rove, lit, onToggle, labels, hidden, onChip]);
+  }, [gen, nodes, direction, lens, expand, sel, rove, lit, onToggle, labels, hidden, idle, onChip]);
 
   const names = useMemo(() => new Map(nodes.map((n) => [n.id, n.name])), [nodes]);
   // Stable, so links are not redrawn when setSel changes.

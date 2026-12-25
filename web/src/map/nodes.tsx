@@ -20,6 +20,8 @@ import { boxFirst, boxMore, type BoxChip, isUnix, isZone, outsideId, chips, stub
 // that way, so it can be closed.
 // label is the card's name as shown, when it differs from the name.
 // hidden counts the system services left out of an open frame.
+// idle counts its stopped and scheduled workloads, folded into one line
+// unless shown; onIdle shows or folds them.
 // onChip selects a stored node from a chip of the External services card.
 export type NodeData = {
   node: Node;
@@ -29,8 +31,11 @@ export type NodeData = {
   onToggle?: (n: Node) => void;
   label?: Label;
   hidden?: number;
+  idle?: Idle;
+  onIdle?: (frame: string) => void;
   onChip?: (nodeId: string) => void;
 };
+export type Idle = { stopped: number; scheduled: number; shown: boolean };
 // noData: a replayed moment when the exporter that counts the link's
 // traffic had not reported. focused: the link has keyboard focus.
 // onPick selects the link, from a click on its label.
@@ -230,15 +235,21 @@ const kind = (n: Node, lens: Lens, framed: boolean) => {
   // A commit hash tag shows as its first 7 digits, as git does.
   const tag = n.attributes?.tag;
   if (k && tag) return `${workloadKinds[k] ?? k} · ${/^[0-9a-f]{12,}$/i.test(tag) ? tag.slice(0, 7) : midTrim(tag, 14)}`;
+  if (n.attributes?.last_run) return `scheduled · ran ${when(n.attributes.last_run)}`;
+  if (n.attributes?.stopped) return `stopped · ${when(n.attributes.stopped)}`;
   const started = n.attributes?.started;
-  // The time it started, or the day once older than a day, to fit the card.
-  const old = started && Date.now() - Date.parse(started) > 20 * 3600_000;
-  const when = started && (old ? new Date(started).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : fmtClock(started, { bare: true }));
-  if (k && when) return `${workloadKinds[k] ?? k} · ${when}`;
+  if (k && started) return `${workloadKinds[k] ?? k} · ${when(started)}`;
   if (k) return `workload · ${workloadKinds[k] ?? k}`;
   const o = n.attributes?.org;
   return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;
 };
+
+// when is a time on a card: the clock, or the day once older than a day, to
+// fit.
+const when = (t: string) =>
+  Date.now() - Date.parse(t) > 20 * 3600_000
+    ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    : fmtClock(t, { bare: true });
 
 // likely: an external named after the one provider whose ranges its network
 // holds, though no range holds all of it.
@@ -249,7 +260,7 @@ export function CardNode({ data, selected }: NodeProps<MapNode>) {
   const stack = (n.type === 'group' || n.type === 'network') && n.collapsed;
   return (
     <div
-      className={`card ${n.status} ${stack ? 'stack' : ''} ${likely(n) ? 'likely' : ''} ${selected ? 'selected' : ''}`}
+      className={`card ${n.status} ${stack ? 'stack' : ''} ${likely(n) ? 'likely' : ''} ${n.attributes?.last_run ? 'scheduled' : ''} ${selected ? 'selected' : ''}`}
       title={likely(n) ? `Guessed from ${n.attributes!.provider}'s published IP ranges` : undefined}
     >
       <Handles dir={data.dir} />
@@ -305,6 +316,22 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
         {n.status !== 'healthy' && <span className={`pill ${n.status}`}>{n.status}</span>}
         <AlertBadge n={n} />
         {!!data.hidden && <small className="frame-hidden">{plural(data.hidden, 'system service')} hidden</small>}
+        {data.idle && (
+          <button
+            className="frame-idle nodrag"
+            tabIndex={-1}
+            aria-expanded={data.idle.shown}
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onIdle?.(n.id);
+            }}
+          >
+            {[data.idle.stopped && `${data.idle.stopped} stopped`, data.idle.scheduled && `${data.idle.scheduled} scheduled`]
+              .filter(Boolean)
+              .join(', ')}
+            {data.idle.shown ? ' · hide' : ' · show'}
+          </button>
+        )}
       </div>
     </div>
   );
