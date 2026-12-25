@@ -623,6 +623,10 @@ export type Topology = {
     path: Array<PathItem> | null;
     revision: number;
     truncated: boolean;
+    /**
+     * A datasource's first poll since the server started isn't in yet, so traffic and health are still loading
+     */
+    warming?: boolean;
 };
 
 export type WhoAmI = {
@@ -1179,10 +1183,6 @@ export type GetEdgeData = {
          * Sparkline end, for a replayed moment; omitted means now
          */
         to?: string;
-        /**
-         * The lens to name the ends in
-         */
-        lens?: 'service' | 'host' | 'architecture';
         /**
          * More stored edges of the same map link, such as its edge_ids; unknown ones are ignored
          */

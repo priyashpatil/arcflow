@@ -46,6 +46,7 @@ type Topology struct {
 	Path      []PathItem `json:"path"`
 	Depth     DepthInfo  `json:"depth"`
 	Truncated bool       `json:"truncated"`
+	Warming   bool       `json:"warming,omitempty" doc:"A datasource's first poll since the server started isn't in yet, so traffic and health are still loading"`
 	Layout    Layout     `json:"layout"`
 	Revision  int64      `json:"revision"`
 	Nodes     []Node     `json:"nodes"`
@@ -732,17 +733,13 @@ func (b *builder) hostsUnder(n *GNode) []*GNode {
 
 func (b *builder) name(n *GNode) string { return b.g.Name(n) }
 
-// Name is a stored node's name as the map shows it in a lens, or "" for
-// one the graph doesn't hold.
-func Name(g *Graph, lens string, id uuid.UUID) string {
-	n := g.Nodes[id]
-	if n == nil {
-		return ""
+// Name is a stored node's name as the map shows it, or "" for one the
+// graph doesn't hold.
+func Name(g *Graph, id uuid.UUID) string {
+	if n := g.Nodes[id]; n != nil {
+		return g.Name(n)
 	}
-	if lens == LensArchitecture {
-		return (&builder{g: g}).archName(n)
-	}
-	return g.Name(n)
+	return ""
 }
 
 // reported says the host whose exporter counts a host pair's traffic had a

@@ -182,7 +182,6 @@ type detailInput struct {
 type edgeDetailInput struct {
 	ID string `path:"id" format:"uuid"`
 	SparkQuery
-	Lens string   `query:"lens" enum:"service,host,architecture" default:"service" doc:"The lens to name the ends in"`
 	With []string `query:"with" maxItems:"100" doc:"More stored edges of the same map link, such as its edge_ids; unknown ones are ignored"`
 }
 
@@ -301,11 +300,11 @@ func (s *Server) registerNodes() {
 				if r, ok := refs[id]; ok {
 					return r
 				}
-				r, _ := s.ref(ctx, id, in.Lens)
+				r, _ := s.ref(ctx, id)
 				refs[id] = r
 				return r
 			}
-			if in.Lens == view.LensArchitecture && n.Type == "workload" {
+			if n.Type == "workload" {
 				d.Name = view.CleanName(n.Name, d.Attributes["image"])
 			}
 			listed := map[uuid.UUID]bool{}
@@ -444,8 +443,8 @@ func (s *Server) registerNodes() {
 				if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
 					l.Status = "stale"
 				}
-				l.From, _ = s.ref(ctx, e.FromNodeID, in.Lens)
-				l.To, _ = s.ref(ctx, e.ToNodeID, in.Lens)
+				l.From, _ = s.ref(ctx, e.FromNodeID)
+				l.To, _ = s.ref(ctx, e.ToNodeID)
 				d.Links = append(d.Links, l)
 				d.TotalRateBps += l.RateBps
 				d.TotalConnections += l.Connections
@@ -456,11 +455,11 @@ func (s *Server) registerNodes() {
 				}
 				for _, p := range pairs {
 					hp := HostPair{EdgeID: e.ID, Via: append([]string{}, p.Interfaces...)}
-					hp.FromHost, _ = s.ref(ctx, p.FromHostID, in.Lens)
+					hp.FromHost, _ = s.ref(ctx, p.FromHostID)
 					to := uuid.Nil
 					if p.ToHostID.Valid {
 						to = p.ToHostID.UUID
-						if ref, ok := s.ref(ctx, to, in.Lens); ok {
+						if ref, ok := s.ref(ctx, to); ok {
 							hp.ToHost = &ref
 						}
 					}
@@ -564,16 +563,15 @@ func (s *Server) mergeOverride(ctx context.Context, targetType, key, id string, 
 	return nil
 }
 
-// ref names a stored node as the map does in lens, with the host a workload
-// runs on.
-func (s *Server) ref(ctx context.Context, id uuid.UUID, lens string) (NodeRef, bool) {
+// ref names a stored node as the map does, with the host a workload runs on.
+func (s *Server) ref(ctx context.Context, id uuid.UUID) (NodeRef, bool) {
 	n, err := s.q.GetNode(ctx, id)
 	if err != nil {
 		return NodeRef{NodeID: id}, false
 	}
 	r := NodeRef{NodeID: n.ID, Key: n.Key, Name: n.Name}
 	if st, _ := s.polls.Hub.Current(); st.Graph != nil {
-		r.Name = cmp.Or(view.Name(st.Graph, lens, id), r.Name)
+		r.Name = cmp.Or(view.Name(st.Graph, id), r.Name)
 	}
 	if n.Type != "workload" {
 		return r, true

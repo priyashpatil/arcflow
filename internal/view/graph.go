@@ -98,6 +98,34 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		_ = json.Unmarshal(n.Attributes, &gn.Attrs)
 		g.Nodes[gn.ID], g.ByKey[gn.Key] = gn, gn
 	}
+	// A deploy starts a new container under a new hashed name. The old one
+	// leaves the map once the new one is seen: it was last seen before a
+	// container with the same clean name under the same parent first was,
+	// and not lately, as the store refreshes last_seen_at only every few
+	// minutes. Replicas running side by side keep being seen and all stay.
+	type slot struct {
+		parent uuid.UUID
+		name   string
+	}
+	newest := map[slot]*GNode{}
+	containers := func(yield func(slot, *GNode) bool) {
+		for _, n := range g.Nodes {
+			if n.Type == "workload" && n.Attrs["kind"] == "container" && !yield(slot{n.ParentID, CleanName(n.Name, n.Attrs["image"])}, n) {
+				return
+			}
+		}
+	}
+	for s, n := range containers {
+		if m := newest[s]; m == nil || n.FirstSeen.After(m.FirstSeen) {
+			newest[s] = n
+		}
+	}
+	for s, n := range containers {
+		if n.LastSeen.Before(newest[s].FirstSeen) && n.LastSeen.Before(at.Add(-10*time.Minute)) {
+			delete(g.Nodes, n.ID)
+			delete(g.ByKey, n.Key)
+		}
+	}
 	for _, n := range nodes {
 		gn := g.Nodes[n.ID]
 		if gn == nil {
@@ -197,6 +225,9 @@ func (g *Graph) Name(n *GNode) string {
 	}
 	if p := g.DataPort[n.ID]; p != 0 {
 		return dataPorts[p] + " :" + strconv.Itoa(p)
+	}
+	if n.Type == "workload" {
+		return CleanName(n.Name, n.Attrs["image"])
 	}
 	return n.Name
 }

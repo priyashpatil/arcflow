@@ -2169,6 +2169,10 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "warming": {
+            "description": "A datasource's first poll since the server started isn't in yet, so traffic and health are still loading",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3191,22 +3195,6 @@
             "schema": {
               "description": "Sparkline end, for a replayed moment; omitted means now",
               "format": "date-time",
-              "type": "string"
-            }
-          },
-          {
-            "description": "The lens to name the ends in",
-            "explode": false,
-            "in": "query",
-            "name": "lens",
-            "schema": {
-              "default": "service",
-              "description": "The lens to name the ends in",
-              "enum": [
-                "service",
-                "host",
-                "architecture"
-              ],
               "type": "string"
             }
           },

@@ -153,7 +153,7 @@ func TestBuildServiceLens(t *testing.T) {
 	// The ungrouped backup job sits in db-1's frame, so it offers nothing to
 	// open: its only host is that frame.
 	text := top.Text()
-	for _, want := range []string{"-> db  tcp/5432  1 kB/s", "-> Internet  tcp/443", "-> db  tcp/5432,unix  2 kB/s", "backup.service (workload, stale)"} {
+	for _, want := range []string{"-> db  tcp/5432  1 kB/s", "-> Internet  tcp/443", "-> db  tcp/5432,unix  2 kB/s", "backup (workload, stale)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text lacks %q:\n%s", want, text)
 		}
@@ -463,6 +463,53 @@ func TestListenerReplacesHostEdge(t *testing.T) {
 	cache := g.ByKey["workload:lab/compose/shop/cache"].ID
 	if !slices.ContainsFunc(g.Edges, func(e *GEdge) bool { return e.To == cache && e.Port == 6379 }) {
 		t.Error("no link to the listener")
+	}
+}
+
+// A container replaced by a deploy's new one leaves the map with its links
+// once the new one is seen; a replica running beside it stays.
+func TestReplacedContainerLeaves(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil)
+	now := time.Now().Add(-20 * time.Minute)
+	api := func(hash string) topology.Workload {
+		return topology.Workload{Network: "lab", Host: "web-1", Key: "container/web-1/api-" + hash, Kind: "container",
+			Name: "api-" + hash, Image: "ghcr.io/example/api:1", Endpoints: []string{"lab/10.0.0.11/tcp/3000"}}
+	}
+	call := topology.Conn{Network: "lab", Host: "db-1", Workload: "systemd/db-1/backup.service", Proto: "tcp",
+		Direction: "outbound", Peer: "10.0.0.11", Port: 3000}
+	st := structure()
+	st.Workloads = append(st.Workloads, api("0a1b2c3d4e5f"))
+	st.Conns = append(st.Conns, call)
+	if _, err := s.Apply(ctx, st, now); err != nil {
+		t.Fatal(err)
+	}
+	// The deploy: the old container is gone, the new one listens.
+	st = structure()
+	st.Workloads = append(st.Workloads, api("9f8e7d6c5b4a"))
+	st.Conns = append(st.Conns, call)
+	if _, err := s.Apply(ctx, st, now.Add(30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// A replica starts beside the new one, which is still running.
+	st.Workloads = append(st.Workloads, api("1122334455aa"))
+	if _, err := s.Apply(ctx, st, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	if g.ByKey["workload:lab/container/web-1/api-0a1b2c3d4e5f"] != nil {
+		t.Error("the replaced container stayed")
+	}
+	for _, hash := range []string{"9f8e7d6c5b4a", "1122334455aa"} {
+		if g.ByKey["workload:lab/container/web-1/api-"+hash] == nil {
+			t.Errorf("container api-%s left the map", hash)
+		}
+	}
+	for _, e := range g.Edges {
+		if g.Nodes[e.From] == nil || g.Nodes[e.To] == nil {
+			t.Errorf("edge %s ends outside the map", e.Key)
+		}
 	}
 }
 

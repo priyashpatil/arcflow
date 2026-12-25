@@ -112,7 +112,7 @@ func build(st poll.State, req view.Request, rev int64) (*view.Topology, error) {
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	t.Revision = rev
+	t.Revision, t.Warming = rev, st.Warming
 	return t, nil
 }
 

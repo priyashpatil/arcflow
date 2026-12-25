@@ -30,6 +30,9 @@ import (
 type State struct {
 	Graph  *view.Graph
 	Health *view.Health
+	// Warming is set until every datasource has a first live snapshot or
+	// an error, as after the server starts.
+	Warming bool
 }
 
 // Status is one datasource's poll health, kept in memory.
@@ -88,11 +91,12 @@ func New(q *db.Queries, st *store.Store, sec *secrets.Store, cfg Config, log *sl
 // Run loads the graph, starts a runner per enabled datasource, and blocks
 // until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
-	if err := m.Reload(ctx); err != nil {
-		m.log.Error("load topology", "err", err)
-	}
+	// The runners start first, so the first map published shows them warming.
 	if err := m.Sync(ctx); err != nil {
 		m.log.Error("load datasources", "err", err)
+	}
+	if err := m.Reload(ctx); err != nil {
+		m.log.Error("load topology", "err", err)
 	}
 	<-ctx.Done()
 	m.mu.Lock()
@@ -376,14 +380,16 @@ func (m *Manager) publish() {
 		return
 	}
 	var snaps []live.Snapshot
+	warming := false
 	for _, r := range m.runners {
 		r.mu.Lock()
 		if r.snap != nil {
 			snaps = append(snaps, *r.snap)
 		}
+		warming = warming || r.snap == nil && r.status.LastError == nil
 		r.mu.Unlock()
 	}
-	m.Hub.Publish(State{Graph: m.graph, Health: view.Evaluate(m.graph, live.Merge(snaps...), m.cfg.RetireAfter)})
+	m.Hub.Publish(State{Graph: m.graph, Health: view.Evaluate(m.graph, live.Merge(snaps...), m.cfg.RetireAfter), Warming: warming})
 }
 
 // Clients returns the running datasources' clients.

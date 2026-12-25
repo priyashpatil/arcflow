@@ -93,7 +93,7 @@ type Changes[T any] struct {
 // the subscriber needs a new snapshot; empty reports no change at all.
 func Diff(old, cur *Topology) (p Patch, ok, empty bool) {
 	if !reflect.DeepEqual(old.Path, cur.Path) || old.Depth != cur.Depth || old.Layout != cur.Layout ||
-		old.Truncated != cur.Truncated || !reflect.DeepEqual(old.Alerts, cur.Alerts) {
+		old.Truncated != cur.Truncated || old.Warming != cur.Warming || !reflect.DeepEqual(old.Alerts, cur.Alerts) {
 		return p, false, false
 	}
 	p.Nodes = diff(old.Nodes, cur.Nodes, func(n Node) string { return n.ID })

@@ -125,15 +125,6 @@ type unit struct {
 	role    string
 }
 
-// archName is a card's name: a workload's CleanName unless a display name
-// is set on it, else its name on the map.
-func (b *builder) archName(n *GNode) string {
-	if n.Type != "workload" || b.g.Override("node", n.Key, "display_name") != "" {
-		return b.g.Name(n)
-	}
-	return CleanName(n.Name, n.Attrs["image"])
-}
-
 type archLink struct {
 	src, dst  *unit
 	ids       map[uuid.UUID]bool
@@ -247,7 +238,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 					dropped[w.ID] = true
 					continue
 				}
-				name := b.archName(w)
+				name := b.g.Name(w)
 				u := byName[name]
 				if u == nil {
 					u = add(w, nil, "")
@@ -441,10 +432,10 @@ func (b *builder) architecture(net *GNode) *Topology {
 	}
 	units = slices.DeleteFunc(units, func(u *unit) bool { return !linked[u] })
 	for _, u := range units {
-		names[b.archName(u.v.g)]++
+		names[b.g.Name(u.v.g)]++
 	}
 	for _, u := range units {
-		n := b.card(u, links, names[b.archName(u.v.g)] > 1)
+		n := b.card(u, links, names[b.g.Name(u.v.g)] > 1)
 		n.Plumbing = !open[u]
 		t.Nodes = append(t.Nodes, n)
 	}
@@ -482,7 +473,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node {
 	n := u.v.g
 	out := Node{
-		ID: u.v.id, NodeID: n.ID, Key: n.Key, Type: n.Type, Name: b.archName(n), Status: b.unitStatus(u),
+		ID: u.v.id, NodeID: n.ID, Key: n.Key, Type: n.Type, Name: b.g.Name(n), Status: b.unitStatus(u),
 		IconURL: b.icon(n), Category: category(n), Role: u.role, Attributes: maps.Clone(n.Attrs),
 	}
 	if out.Attributes == nil {
