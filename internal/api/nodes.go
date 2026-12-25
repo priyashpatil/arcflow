@@ -351,7 +351,9 @@ func (s *Server) registerNodes() {
 					return nil, internal(err)
 				}
 				for _, e := range own {
-					if edgeSeen[e.ID] || in.Lens == view.LensArchitecture && st.Graph != nil && noiseEnd(st.Graph, e) {
+					// Links the map left out, such as those of a container a deploy
+					// replaced, stay out of the panel too.
+					if edgeSeen[e.ID] || st.Graph != nil && (st.Graph.EdgeByID[e.ID] == nil || in.Lens == view.LensArchitecture && noiseEnd(st.Graph, e)) {
 						continue
 					}
 					edgeSeen[e.ID] = true
