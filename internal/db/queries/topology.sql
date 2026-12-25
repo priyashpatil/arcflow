@@ -180,6 +180,13 @@ WHERE key = ANY(sqlc.arg(keys)::text[]) AND type = 'workload'
   AND (archived_at IS NOT NULL OR scheduled_seen_at IS NULL
        OR scheduled_seen_at < sqlc.arg(now)::timestamptz - interval '5 minutes');
 
+-- name: MarkRunning :exec
+-- Records that each of the given workloads has a process though it may hold
+-- no sockets, so it counts as seen, and comes back on the map.
+UPDATE nodes SET last_seen_at = sqlc.arg(now)::timestamptz, archived_at = NULL
+WHERE key = ANY(sqlc.arg(keys)::text[]) AND type = 'workload'
+  AND (archived_at IS NOT NULL OR last_seen_at < sqlc.arg(now)::timestamptz - interval '5 minutes');
+
 -- name: ArchiveUnseenNodes :execrows
 UPDATE nodes SET archived_at = sqlc.arg(now)::timestamptz
 WHERE archived_at IS NULL AND last_seen_at < sqlc.arg(before)::timestamptz

@@ -188,6 +188,19 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 			return nil, err
 		}
 	}
+	// A running workload stays seen, and placed on its host, without sockets;
+	// only rows discovery has created are touched.
+	if len(st.Running) > 0 {
+		p := db.MarkRunningParams{Now: now}
+		for _, r := range st.Running {
+			k := workloadKey(r.Network, r.Workload)
+			p.Keys = append(p.Keys, k)
+			placements = append(placements, placement{k, hostKey(r.Network, r.Host)})
+		}
+		if err := q.MarkRunning(ctx, p); err != nil {
+			return nil, fmt.Errorf("mark running: %w", err)
+		}
+	}
 	if len(placements) > 0 {
 		p := db.UpsertPlacementsParams{Now: now}
 		for _, pl := range placements {

@@ -309,6 +309,24 @@ func (q *Queries) LiveExternals(ctx context.Context) ([]LiveExternalsRow, error)
 	return items, nil
 }
 
+const markRunning = `-- name: MarkRunning :exec
+UPDATE nodes SET last_seen_at = $1::timestamptz, archived_at = NULL
+WHERE key = ANY($2::text[]) AND type = 'workload'
+  AND (archived_at IS NOT NULL OR last_seen_at < $1::timestamptz - interval '5 minutes')
+`
+
+type MarkRunningParams struct {
+	Now  time.Time
+	Keys []string
+}
+
+// Records that each of the given workloads has a process though it may hold
+// no sockets, so it counts as seen, and comes back on the map.
+func (q *Queries) MarkRunning(ctx context.Context, arg MarkRunningParams) error {
+	_, err := q.db.Exec(ctx, markRunning, arg.Now, arg.Keys)
+	return err
+}
+
 const markScheduled = `-- name: MarkScheduled :exec
 UPDATE nodes SET scheduled_seen_at = $1::timestamptz, archived_at = NULL
 WHERE key = ANY($2::text[]) AND type = 'workload'

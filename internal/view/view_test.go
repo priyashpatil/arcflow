@@ -626,6 +626,73 @@ func TestUnseenWorkloads(t *testing.T) {
 // A unit a timer starts is idle between runs, not stopped: healthy, with
 // its last run, and kept past the archive window while the timer is
 // reported. A unit no timer starts stops and archives as before.
+// A workload with a process but no sockets stays seen and placed while its
+// exporter reports it running; one never reported running stops as before.
+func TestRunningWorkloads(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 72 * time.Hour}, nil)
+	now := time.Now()
+	getty := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/getty@tty1.service", Kind: "systemd", Name: "getty@tty1.service"}
+	worker := topology.Workload{Network: "lab", Host: "web-1", Key: "compose/shop/worker", Kind: "compose", Group: "shop", Name: "worker"}
+	report := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/report.service", Kind: "systemd", Name: "report.service"}
+	apply := func(at time.Time, running []string, ws ...topology.Workload) {
+		st := structure()
+		st.Workloads = append(st.Workloads, ws...)
+		for _, k := range running {
+			st.Running = append(st.Running, topology.HostWorkload{Network: "lab", Host: "web-1", Workload: k})
+		}
+		if _, err := s.Apply(ctx, st, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := []string{getty.Key, worker.Key, "systemd/web-1/never-discovered.service"}
+	apply(now.Add(-30*time.Hour), nil, getty, worker, report)
+	apply(now.Add(-29*time.Hour), live)
+	apply(now.Add(-time.Minute), live)
+
+	var archived []string
+	rows, err := pool.Query(ctx, `SELECT key FROM nodes WHERE archived_at IS NOT NULL AND type = 'workload' ORDER BY key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var k string
+		rows.Scan(&k)
+		archived = append(archived, k)
+	}
+	if want := []string{"workload:lab/" + report.Key}; !slices.Equal(archived, want) {
+		t.Fatalf("archived %v, want %v", archived, want)
+	}
+	var created bool
+	pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE key LIKE '%never-discovered%')`).Scan(&created)
+	if created {
+		t.Error("a running unit discovery never reported got a node")
+	}
+
+	g := load(t, pool)
+	snap := snapshot(g, nil)
+	snap.At = now
+	h := Evaluate(g, snap, time.Hour)
+	for _, wl := range []topology.Workload{getty, worker} {
+		w := g.ByKey["workload:lab/"+wl.Key]
+		if w == nil || h.Own[w.ID] != StatusHealthy || h.Unseen[w.ID] || h.Scheduled[w.ID] {
+			t.Fatalf("%s on the map %v, want healthy and seen", wl.Key, w != nil)
+		}
+	}
+	top, err := Build(g, h, Request{Lens: LensHost, Depth: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, top, "workload:lab/"+getty.Key); n.Attributes["stopped"] != "" || n.Attributes["last_run"] != "" {
+		t.Errorf("running unit's attributes %v, want neither stopped nor last_run", n.Attributes)
+	}
+	host, w := g.ByKey["host:lab/web-1"], g.ByKey["workload:lab/"+worker.Key]
+	if !slices.Contains(g.HostsOf[w.ID], host) {
+		t.Errorf("running container lost its placement on web-1")
+	}
+}
+
 func TestScheduledJobs(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -633,12 +700,12 @@ func TestScheduledJobs(t *testing.T) {
 	now := time.Now()
 	backup := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/backup.service", Kind: "systemd", Name: "backup.service"}
 	report := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/report.service", Kind: "systemd", Name: "report.service"}
-	timer := topology.Trigger{Network: "lab", Host: "web-1", Workload: backup.Key}
+	timer := topology.HostWorkload{Network: "lab", Host: "web-1", Workload: backup.Key}
 	apply := func(at time.Time, triggered bool, ws ...topology.Workload) {
 		st := structure()
 		st.Workloads = append(st.Workloads, ws...)
 		if triggered {
-			st.Triggers = []topology.Trigger{timer}
+			st.Triggers = []topology.HostWorkload{timer}
 		}
 		if _, err := s.Apply(ctx, st, at); err != nil {
 			t.Fatal(err)

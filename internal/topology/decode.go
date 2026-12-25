@@ -23,7 +23,8 @@ type Structure struct {
 	Workloads []Workload
 	Conns     []Conn
 	Targets   []Target // scrape targets that are not exporters: device candidates
-	Triggers  []Trigger
+	Triggers  []HostWorkload // workloads an enabled timer starts
+	Running   []HostWorkload // workloads with a process, sockets or not
 	Skipped   []string // hosts whose contract version this server cannot read
 }
 
@@ -58,8 +59,8 @@ type Conn struct {
 	Client string
 }
 
-// Trigger is a timer one host reports starting one of its workloads.
-type Trigger struct {
+// HostWorkload is one of a host's workloads, as a fact about it reports.
+type HostWorkload struct {
 	Network, Host, Workload string
 }
 
@@ -95,6 +96,7 @@ func structureQueries(sel string) map[string]string {
 		"addresses": Series(contract.HostAddress, sel, `scope="network"`),
 		"workloads": Series(contract.WorkloadInfo, sel),
 		"triggers":  Series(contract.WorkloadTrigger, sel),
+		"running":   Series(contract.WorkloadRunning, sel),
 		"listeners": Series(contract.Listener, sel, `netns="host"`),
 		"mappings":  Series(contract.PortMapping, sel),
 		"conns": `max by (network, host, workload, proto, direction, peer, peer_host, peer_domain, port) (max_over_time(` +
@@ -310,15 +312,17 @@ func Decode(res map[string][]promql.Sample) Structure {
 		}
 	}
 
-	for _, r := range res["triggers"] {
-		l := r.Labels
-		if t := (Trigger{l[contract.LabelNetwork], l[contract.LabelHost], l[contract.LabelWorkload]}); hosts[hostID{t.Network, t.Host}] != nil && t.Workload != "" {
-			s.Triggers = append(s.Triggers, t)
+	for q, dst := range map[string]*[]HostWorkload{"triggers": &s.Triggers, "running": &s.Running} {
+		for _, r := range res[q] {
+			l := r.Labels
+			if hw := (HostWorkload{l[contract.LabelNetwork], l[contract.LabelHost], l[contract.LabelWorkload]}); hosts[hostID{hw.Network, hw.Host}] != nil && hw.Workload != "" {
+				*dst = append(*dst, hw)
+			}
 		}
+		slices.SortFunc(*dst, func(a, b HostWorkload) int {
+			return strings.Compare(a.Network+"/"+a.Host+"/"+a.Workload, b.Network+"/"+b.Host+"/"+b.Workload)
+		})
 	}
-	slices.SortFunc(s.Triggers, func(a, b Trigger) int {
-		return strings.Compare(a.Network+"/"+a.Host+"/"+a.Workload, b.Network+"/"+b.Host+"/"+b.Workload)
-	})
 
 	for _, h := range hosts {
 		s.Hosts = append(s.Hosts, *h)
