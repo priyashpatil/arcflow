@@ -60,6 +60,11 @@ type Graph struct {
 	DataPort  map[uuid.UUID]int         // device -> the lowest data port it is reached on, which names it
 }
 
+// Unseen is how long discovery can miss a node it saw before it counts as
+// gone: the store advances last_seen_at only every 5 minutes, and a poll
+// or two more may pass.
+const Unseen = 10 * time.Minute
+
 // Load reads the topology that existed at `at`. seenWithin is how recently a
 // row must have been seen: the archive window for the live map, a few
 // structure polls for replay.
@@ -99,15 +104,17 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		g.Nodes[gn.ID], g.ByKey[gn.Key] = gn, gn
 	}
 	// A deploy starts a new container under a new hashed name. The old one
-	// leaves the map once the new one is seen: it was last seen before a
-	// container with the same clean name under the same parent first was,
-	// and not lately, as the store refreshes last_seen_at only every few
-	// minutes. Replicas running side by side keep being seen and all stay.
+	// leaves the map once it has gone unseen for Unseen while another
+	// container with the same clean name under the same parent is still
+	// seen, or was replaced by one first seen after it was last seen,
+	// whichever started first. Replicas running side by side keep being
+	// seen and all stay.
 	type slot struct {
 		parent uuid.UUID
 		name   string
 	}
-	newest := map[slot]*GNode{}
+	newest, seen := map[slot]*GNode{}, map[slot]bool{}
+	gone := func(n *GNode) bool { return n.LastSeen.Before(at.Add(-Unseen)) }
 	containers := func(yield func(slot, *GNode) bool) {
 		for _, n := range g.Nodes {
 			if n.Type == "workload" && n.Attrs["kind"] == "container" && !yield(slot{n.ParentID, CleanName(n.Name, n.Attrs["image"])}, n) {
@@ -119,9 +126,10 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		if m := newest[s]; m == nil || n.FirstSeen.After(m.FirstSeen) {
 			newest[s] = n
 		}
+		seen[s] = seen[s] || !gone(n)
 	}
 	for s, n := range containers {
-		if n.LastSeen.Before(newest[s].FirstSeen) && n.LastSeen.Before(at.Add(-10*time.Minute)) {
+		if gone(n) && (seen[s] || n.LastSeen.Before(newest[s].FirstSeen)) {
 			delete(g.Nodes, n.ID)
 			delete(g.ByKey, n.Key)
 		}
