@@ -146,6 +146,9 @@ const roomy = 20;
 // The scale a selection is shown at, at least: a 240 px card is 180 px wide.
 // A link is shown whole down to linkScale, so both its ends show.
 const readable = 0.75;
+// A selection shown with the cards linked to it zooms out as far as
+// frameScale to show them all.
+const frameScale = 0.6;
 // The height of the architecture lens's column headers above the cards.
 const colHead = 40;
 const linkScale = 0.5;
@@ -1698,11 +1701,50 @@ function Canvas(props: {
     return b && { whole: b, head: g.frames.has(id) ? { ...b, height: 56 } : undefined };
   };
 
-  // focusOn centres a card or a link (see focusLink), and reports whether
-  // this layout has it.
+  // focusCard frames a card with the cards linked to it in the canvas clear
+  // of the panel, the minimap and the controls, at frameScale or larger.
+  // When they can't all show, the card is centred at frameScale with as
+  // many of them as fit, the nearest first; with none, it is centred as
+  // focus does.
+  const focusCard = (g: Gen, id: string, n: NonNullable<ReturnType<typeof nodeBoxes>>) => {
+    if (!wrap.current) return;
+    const scale = (b: Box) => {
+      const a = area(b.width || 1, b.height || 1);
+      return Math.min((a.x1 - a.x0) / (b.width || 1), (a.y1 - a.y0) / (b.height || 1));
+    };
+    const self = scale(n.whole) >= frameScale ? n.whole : (n.head ?? n.whole);
+    const mid = { x: self.x + self.width / 2, y: self.y + self.height / 2 };
+    const peers = [...new Set(edges.flatMap((e) => (e.source === id ? [e.target] : e.target === id ? [e.source] : [])))]
+      .filter((p) => p !== id)
+      .flatMap((p) => {
+        const b = nodeBoxes(g, p);
+        return b ? [b.head ?? b.whole] : [];
+      });
+    const corners = (bs: Box[]) => bs.flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]);
+    const all = around(corners([self, ...peers]));
+    // A box around the card's centre holding every box in bs.
+    const centred = (bs: Box[]) => {
+      const pts = corners(bs);
+      const [dx, dy] = [Math.max(...pts.map((p) => Math.abs(p.x - mid.x))), Math.max(...pts.map((p) => Math.abs(p.y - mid.y)))];
+      return { x: mid.x - dx, y: mid.y - dy, width: 2 * dx, height: 2 * dy };
+    };
+    let [b, z] = [all, scaleFor(scale(all), frameScale)];
+    if (!peers.length || scale(all) < frameScale) {
+      const gap = (p: Box) => Math.hypot(p.x + p.width / 2 - mid.x, p.y + p.height / 2 - mid.y);
+      const keep = [self];
+      for (const p of [...peers].sort((p, q) => gap(p) - gap(q))) if (scale(centred([...keep, p])) >= frameScale) keep.push(p);
+      if (keep.length === 1) return focus(n.whole, n.head);
+      [b, z] = [centred(keep), frameScale];
+    }
+    const a = area(b.width || 1, b.height || 1);
+    moveTo({ x: (a.x0 + a.x1) / 2 - (b.x + b.width / 2) * z, y: (a.y0 + a.y1) / 2 - (b.y + b.height / 2) * z, zoom: z }, 450);
+  };
+
+  // focusOn centres a card (see focusCard) or a link (see focusLink), and
+  // reports whether this layout has it.
   const focusOn = (g: Gen, id: string) => {
     const n = nodeBoxes(g, id);
-    if (n) return focus(n.whole, n.head), true;
+    if (n) return focusCard(g, id, n), true;
     const l = linkBoxes(g, id, true);
     if (l) return focusLink(l), true;
     return false;
