@@ -1306,8 +1306,9 @@ function Canvas(props: {
 
   // area is the free canvas (see free) left uncovered by the minimap and
   // the controls: above them or beside them, whichever shows the box larger.
-  const area = (w: number, h: number) => {
-    const f = wrap.current ? free() : { x0: 0, y0: 0, x1: 800, y1: 600 };
+  // Without panel, it is as if no panel were open.
+  const area = (w: number, h: number, panel = true) => {
+    const f = wrap.current ? free(panel) : { x0: 0, y0: 0, x1: 800, y1: 600 };
     const [W, H, top] = [f.x1, f.y1, f.y0];
     const pad = 32;
     if (matchMedia('(max-width: 760px)').matches) return { x0: pad / 2, y0: top + pad, x1: W - pad / 2, y1: H - 70 };
@@ -1540,20 +1541,20 @@ function Canvas(props: {
     return best;
   };
   // free is the part of the canvas nothing covers, in canvas pixels: left
-  // of the detail panel beside the map or above it as a bottom sheet, below
-  // the banners, and above the replay bar.
-  const free = () => {
+  // of the detail panel beside the map or above it as a bottom sheet, unless
+  // not panel, below the banners, and above the replay bar.
+  const free = (panel = true) => {
     const el = wrap.current!;
     const r = el.getBoundingClientRect();
     const out = { x0: 0, y0: 0, x1: el.clientWidth, y1: el.clientHeight };
     const map = el.closest('.map');
     // Where the panel ends up, while it still slides in: its layout box,
     // which its slide's transform doesn't move.
-    const panel = map?.querySelector<HTMLElement>('.panel');
-    const home = panel?.offsetParent?.getBoundingClientRect();
-    if (panel && home) {
-      const left = home.left + panel.offsetLeft - r.left;
-      const top = home.top + panel.offsetTop - r.top;
+    const sheet = panel ? map?.querySelector<HTMLElement>('.panel') : null;
+    const home = sheet?.offsetParent?.getBoundingClientRect();
+    if (sheet && home) {
+      const left = home.left + sheet.offsetLeft - r.left;
+      const top = home.top + sheet.offsetTop - r.top;
       if (left > 200) out.x1 = Math.min(out.x1, left);
       else if (top > 100) out.y1 = Math.min(out.y1, top);
     }
@@ -1704,17 +1705,20 @@ function Canvas(props: {
   };
 
   // focusCard frames a card with the cards linked to it in the canvas clear
-  // of the panel, the minimap and the controls, at frameScale or larger.
-  // When they can't all show, the card is centred at frameScale with as
-  // many of them as fit, the nearest first; with none, it is centred as
-  // focus does.
+  // of the panel, the minimap and the controls, zooming out as far as the
+  // floor: frameScale, or the scale the whole map fits at when that is
+  // smaller, though not below linkScale. When they can't all show there,
+  // the camera, at the floor, shows the card whole and as many of them as
+  // it can, the nearer ones when it must choose; with no links, the card is
+  // centred as focus does.
   const focusCard = (g: Gen, id: string, n: NonNullable<ReturnType<typeof nodeBoxes>>) => {
     if (!wrap.current) return;
-    const scale = (b: Box) => {
-      const a = area(b.width || 1, b.height || 1);
-      return Math.min((a.x1 - a.x0) / (b.width || 1), (a.y1 - a.y0) / (b.height || 1));
-    };
-    const self = scale(n.whole) >= frameScale ? n.whole : (n.head ?? n.whole);
+    const scale = (b: Box, a = area(b.width || 1, b.height || 1)) =>
+      Math.min((a.x1 - a.x0) / (b.width || 1), (a.y1 - a.y0) / (b.height || 1));
+    const { xs, ys } = bounds(g);
+    const map = around(xs.map((x, i) => ({ x, y: ys[i] })));
+    const floor = Math.max(linkScale, Math.min(frameScale, scale(map, area(map.width || 1, map.height || 1, false))));
+    const self = scale(n.whole) >= floor ? n.whole : (n.head ?? n.whole);
     const mid = { x: self.x + self.width / 2, y: self.y + self.height / 2 };
     const peers = [...new Set(edges.flatMap((e) => (e.source === id ? [e.target] : e.target === id ? [e.source] : [])))]
       .filter((p) => p !== id)
@@ -1722,21 +1726,31 @@ function Canvas(props: {
         const b = nodeBoxes(g, p);
         return b ? [b.head ?? b.whole] : [];
       });
+    if (!peers.length) return focus(n.whole, n.head);
     const corners = (bs: Box[]) => bs.flatMap((b) => [b, { x: b.x + b.width, y: b.y + b.height }]);
-    const all = around(corners([self, ...peers]));
-    // A box around the card's centre holding every box in bs.
-    const centred = (bs: Box[]) => {
-      const pts = corners(bs);
-      const [dx, dy] = [Math.max(...pts.map((p) => Math.abs(p.x - mid.x))), Math.max(...pts.map((p) => Math.abs(p.y - mid.y)))];
-      return { x: mid.x - dx, y: mid.y - dy, width: 2 * dx, height: 2 * dy };
-    };
-    let [b, z] = [all, scaleFor(scale(all), frameScale)];
-    if (!peers.length || scale(all) < frameScale) {
+    let [b, z] = [around(corners([self, ...peers])), 0];
+    if (scale(b) >= floor) z = scaleFor(scale(b), floor);
+    else {
+      // The window the canvas shows at the floor, in map units, tried at
+      // each place where an edge of it meets a card's edge, keeping the
+      // card inside: the place showing the most linked cards whole wins,
+      // then the one whose cards are nearest the selected one.
+      z = floor;
+      const a = area(b.width || 1, b.height || 1);
+      const [W, H] = [(a.x1 - a.x0) / z, (a.y1 - a.y0) / z];
       const gap = (p: Box) => Math.hypot(p.x + p.width / 2 - mid.x, p.y + p.height / 2 - mid.y);
-      const keep = [self];
-      for (const p of [...peers].sort((p, q) => gap(p) - gap(q))) if (scale(centred([...keep, p])) >= frameScale) keep.push(p);
-      if (keep.length === 1) return focus(n.whole, n.head);
-      [b, z] = [centred(keep), frameScale];
+      const starts = (lo: (b: Box) => number, len: (b: Box) => number, size: number) => {
+        const [min, max] = [lo(self) + len(self) - size, lo(self)];
+        return [...new Set([self, ...peers].flatMap((p) => [lo(p), lo(p) + len(p) - size]).map((v) => Math.min(max, Math.max(min, v))))];
+      };
+      let best = { shown: [] as Box[], score: [-1, 0] };
+      for (const x of starts((p) => p.x, (p) => p.width, W))
+        for (const y of starts((p) => p.y, (p) => p.height, H)) {
+          const shown = peers.filter((p) => p.x >= x && p.x + p.width <= x + W && p.y >= y && p.y + p.height <= y + H);
+          const score = [shown.length, -shown.reduce((s, p) => s + gap(p), 0)];
+          if (score[0] > best.score[0] || (score[0] === best.score[0] && score[1] > best.score[1])) best = { shown, score };
+        }
+      b = around(corners([self, ...best.shown]));
     }
     const a = area(b.width || 1, b.height || 1);
     moveTo({ x: (a.x0 + a.x1) / 2 - (b.x + b.width / 2) * z, y: (a.y0 + a.y1) / 2 - (b.y + b.height / 2) * z, zoom: z }, 450);
