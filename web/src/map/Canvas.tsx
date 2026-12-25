@@ -234,6 +234,8 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   const [showHidden, setShowHidden] = useState(false);
   // What a lens switch did to the cards opened in place, said for a while.
   const [lensNote, setLensNote] = useState<string>();
+  // The cards each lens had open in place when it was left.
+  const openIn = useRef(new Map<Lens, string[]>());
   useEffect(() => {
     if (!lensNote) return;
     const t = setTimeout(() => setLensNote(undefined), 10000);
@@ -655,6 +657,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                     // it, as a shared link does. The architecture lens shows
                     // one network: the one open in place, if any.
                     opened.current = search.select;
+                    openIn.current.set(lens, expand);
                     if (l === 'architecture') {
                       setLensNote(undefined);
                       set({ lens: l, parent: data?.path?.[0]?.node_id ?? inPlace(data?.nodes)[0]?.node_id, expand: undefined, orgs: undefined });
@@ -674,7 +677,13 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                           ? `Kept ${names} open; closed ${closed} that ${lensNames[l]} doesn't show.`
                           : `Closed ${plural(closed, 'opened card')}: ${lensNames[l]} doesn't show ${closed === 1 ? 'it' : 'them'}.`,
                     );
-                    set({ lens: l, parent: data?.path?.[0]?.node_id, expand: keep.length ? keep.join(',') : undefined });
+                    // What was open the last time this lens showed opens
+                    // again, as after a look at Architecture, which opens
+                    // nothing in place.
+                    const parent = data?.path?.[0]?.node_id;
+                    const again = (openIn.current.get(l) ?? []).filter((id) => id !== parent && !expand.includes(id));
+                    const open = [...keep, ...again];
+                    set({ lens: l, parent, expand: open.length ? open.join(',') : undefined });
                   }}
                 >
                   {lensNames[l]}
