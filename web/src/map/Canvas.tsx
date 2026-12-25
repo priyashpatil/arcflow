@@ -1246,9 +1246,12 @@ function Canvas(props: {
   // aim is where the camera's last move is going, so a move made while it
   // is still under way starts from there, not from part way.
   const aim = useRef<{ v: Viewport; until: number }>(undefined);
+  // A move that keeps the zoom only pans: the default interpolation zooms
+  // out and back in on the way.
   const moveTo = (v: Viewport, duration: number) => {
+    const pan = Math.abs(view().zoom - v.zoom) < 1e-6;
     aim.current = { v, until: performance.now() + duration };
-    flow.setViewport(v, { duration });
+    flow.setViewport(v, { duration, ...(pan && { interpolate: 'linear' as const }) });
   };
   const view = () => (aim.current && performance.now() < aim.current.until ? aim.current.v : flow.getViewport());
 
