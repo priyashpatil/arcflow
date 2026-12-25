@@ -227,10 +227,12 @@ const kind = (n: Node, lens: Lens, framed: boolean) => {
   // The kind tells apart a unit and a process of the same name on a host,
   // and the tag or start time instances of one app.
   const k = n.type === 'workload' ? n.attributes?.kind : undefined;
+  // A commit hash tag shows as its first 7 digits, as git does.
+  const tag = n.attributes?.tag;
+  if (k && tag) return `${workloadKinds[k] ?? k} · ${/^[0-9a-f]{12,}$/i.test(tag) ? tag.slice(0, 7) : midTrim(tag, 14)}`;
   const started = n.attributes?.started;
-  const when = started && `started ${fmtClock(started, { bare: true, date: Date.now() - Date.parse(started) > 20 * 3600_000 })}`;
-  const which = n.attributes?.tag ?? when;
-  if (k) return which ? `${workloadKinds[k] ?? k} · ${which}` : `workload · ${workloadKinds[k] ?? k}`;
+  if (k && started) return `started ${fmtClock(started, { bare: true, day: Date.now() - Date.parse(started) > 20 * 3600_000 })}`;
+  if (k) return `workload · ${workloadKinds[k] ?? k}`;
   const o = n.attributes?.org;
   return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;
 };

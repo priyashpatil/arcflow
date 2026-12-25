@@ -580,7 +580,19 @@ export async function layout(
     'elk.edgeRouting': 'ORTHOGONAL',
     'elk.edgeLabels.placement': 'CENTER',
   };
-  const sorted = [...nodes].sort((a, b) => a.key.localeCompare(b.key));
+  // Instances of one name side by side go newest first: they rank by the
+  // first of their keys and then by when each started, latest first.
+  const order = new Map<string, string>();
+  const same = new Map<string, Node[]>();
+  for (const n of nodes) if (n.attributes?.started) same.set(`${n.parent_id}\u0000${n.name}`, [...(same.get(`${n.parent_id}\u0000${n.name}`) ?? []), n]);
+  for (const ns of same.values()) {
+    const first = ns.map((n) => n.key).sort()[0];
+    [...ns]
+      .sort((a, b) => b.attributes!.started.localeCompare(a.attributes!.started))
+      .forEach((n, i) => order.set(n.id, `${first}#${String(i).padStart(4, '0')}`));
+  }
+  const key = (n: Node) => order.get(n.id) ?? n.key;
+  const sorted = [...nodes].sort((a, b) => key(a).localeCompare(key(b)));
   const rank = new Map(sorted.map((n, i) => [n.id, i]));
   const elkNodes = new Map<string, ElkNode>();
   for (const n of sorted) {
