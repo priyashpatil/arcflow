@@ -41,12 +41,13 @@ export function nodeSize(n: Node, isFrame: boolean, width = 240): { width: numbe
 export const isUnix = (e: Edge) => (e.ports?.length ?? 0) > 0 && e.ports!.every((p) => p === 'unix');
 
 // systemServices returns OS plumbing rather than the services the map is
-// about. Plumbing candidates are healthy systemd units and plain processes,
-// such as PID 1 outside any service unit, whose every link is a Unix socket.
-// A candidate unit goes; a candidate process goes when every peer is a
-// candidate and the candidates link it to a unit, so two processes linked
-// only to each other stay: that is an app. A workload with a problem always
-// stays on the map.
+// about. Plumbing candidates are systemd units and plain processes, such as
+// PID 1 outside any service unit, whose every link is a Unix socket, and
+// that are healthy, stopped, or idle between scheduled runs. A candidate
+// unit goes; a candidate process goes when every peer is a candidate and the
+// candidates link it to a unit, so two processes linked only to each other
+// stay: that is an app. A running workload with a problem always stays on
+// the map.
 export function systemServices(nodes: Node[], edges: Edge[]) {
   const unixOnly = new Map<string, boolean>();
   const peers = new Map<string, string[]>();
@@ -60,7 +61,7 @@ export function systemServices(nodes: Node[], edges: Edge[]) {
     }
   const kind = new Map(
     nodes
-      .filter((n) => (n.type === 'workload' || n.type === 'stub') && n.status === 'healthy' && unixOnly.get(n.id))
+      .filter((n) => (n.type === 'workload' || n.type === 'stub') && (n.status === 'healthy' || idle(n)) && unixOnly.get(n.id))
       .flatMap((n) => (n.attributes?.kind === 'systemd' || n.attributes?.kind === 'process' ? [[n.id, n.attributes.kind]] : [])),
   );
   // The candidates a unit reaches; a Set walk visits what it adds.
@@ -68,6 +69,10 @@ export function systemServices(nodes: Node[], edges: Edge[]) {
   for (const id of reach) for (const p of peers.get(id)!) if (kind.has(p)) reach.add(p);
   return new Set([...reach].filter((id) => kind.get(id) === 'systemd' || peers.get(id)!.every((p) => kind.has(p))));
 }
+
+// idle: a workload that isn't running: stopped, or idle between the runs a
+// timer starts.
+export const idle = (n: Node) => !!(n.attributes?.stopped || n.attributes?.last_run);
 
 // liftExternals draws a network's externals beside its frame rather than in
 // it: they are outside the network, so their links cross its border.
@@ -119,6 +124,13 @@ export const org = (n: Node) => n.attributes?.org ?? '';
 
 const severity = ['down', 'degraded', 'stale', 'healthy'] as const;
 
+// rollup is a fold's status: the worst of its members', leaving out stopped
+// ones, which say nothing of the rest; stale when all of them stopped.
+const rollup = (ns: Node[]) =>
+  ns.every((n) => n.attributes?.stopped)
+    ? 'stale'
+    : (severity.find((s) => ns.some((n) => !n.attributes?.stopped && n.status === s)) ?? 'healthy');
+
 // foldOrgs closes each organization with more than one service beside the
 // view's networks into one card, outsideId/<org>, unless open names it; the
 // links of its services join on the card, summed. parts lists the links
@@ -142,7 +154,7 @@ export function foldOrgs(t: Topology, open: Set<string>): { topology: Topology; 
       parent_id: null,
       name: o,
       icon_url: ns.find((n) => n.icon_url)?.icon_url ?? null,
-      status: severity.find((s) => ns.some((n) => n.status === s)) ?? 'healthy',
+      status: rollup(ns),
       collapsed: true,
       child_count: ns.length,
       alert_count: alerted.reduce((a, n) => a + n.alert_count, 0),
@@ -258,7 +270,7 @@ export function archFold(t: Topology, showHidden: boolean, selected?: string) {
       parent_id: null,
       name,
       icon_url: null,
-      status: severity.find((s) => ns.some((n) => n.status === s)) ?? 'healthy',
+      status: rollup(ns),
       collapsed: false,
       child_count: ns.length,
       alert_count: alerted.reduce((a, n) => a + n.alert_count, 0),
@@ -350,7 +362,7 @@ export function zoneFrames(nodes: Node[]): Node[] {
       parent_id: parent,
       name: zoneName(z),
       icon_url: null,
-      status: severity.find((s) => ns.some((n) => n.status === s)) ?? 'healthy',
+      status: rollup(ns),
       collapsed: false,
       child_count: ns.length,
       alert_count: 0,
