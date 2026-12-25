@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -181,6 +182,7 @@ type detailInput struct {
 type edgeDetailInput struct {
 	ID string `path:"id" format:"uuid"`
 	SparkQuery
+	Lens string   `query:"lens" enum:"service,host,architecture" default:"service" doc:"The lens to name the ends in"`
 	With []string `query:"with" maxItems:"100" doc:"More stored edges of the same map link, such as its edge_ids; unknown ones are ignored"`
 }
 
@@ -299,13 +301,7 @@ func (s *Server) registerNodes() {
 				if r, ok := refs[id]; ok {
 					return r
 				}
-				r, _ := s.ref(ctx, id)
-				// The architecture lens names workloads as its cards do.
-				if in.Lens == view.LensArchitecture && strings.HasPrefix(r.Key, "workload:") {
-					if n, err := s.q.GetNode(ctx, id); err == nil {
-						r.Name = view.CleanName(n.Name, nodeRow(n).Attributes["image"])
-					}
-				}
+				r, _ := s.ref(ctx, id, in.Lens)
 				refs[id] = r
 				return r
 			}
@@ -322,6 +318,10 @@ func (s *Server) registerNodes() {
 			var sel []string
 			edgeSeen := map[uuid.UUID]bool{}
 			for _, n := range nodes {
+				// A group's card lists the services it holds.
+				if n.ID != id && d.Type == "group" && n.Type == "workload" {
+					list(&d.Workloads, n.ID)
+				}
 				if n.ID != id {
 					if st.Health != nil {
 						d.Alerts = append(d.Alerts, st.Health.Alerts[n.ID]...)
@@ -352,7 +352,7 @@ func (s *Server) registerNodes() {
 					return nil, internal(err)
 				}
 				for _, e := range own {
-					if edgeSeen[e.ID] {
+					if edgeSeen[e.ID] || in.Lens == view.LensArchitecture && st.Graph != nil && noiseEnd(st.Graph, e) {
 						continue
 					}
 					edgeSeen[e.ID] = true
@@ -444,8 +444,8 @@ func (s *Server) registerNodes() {
 				if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
 					l.Status = "stale"
 				}
-				l.From, _ = s.ref(ctx, e.FromNodeID)
-				l.To, _ = s.ref(ctx, e.ToNodeID)
+				l.From, _ = s.ref(ctx, e.FromNodeID, in.Lens)
+				l.To, _ = s.ref(ctx, e.ToNodeID, in.Lens)
 				d.Links = append(d.Links, l)
 				d.TotalRateBps += l.RateBps
 				d.TotalConnections += l.Connections
@@ -456,11 +456,11 @@ func (s *Server) registerNodes() {
 				}
 				for _, p := range pairs {
 					hp := HostPair{EdgeID: e.ID, Via: append([]string{}, p.Interfaces...)}
-					hp.FromHost, _ = s.ref(ctx, p.FromHostID)
+					hp.FromHost, _ = s.ref(ctx, p.FromHostID, in.Lens)
 					to := uuid.Nil
 					if p.ToHostID.Valid {
 						to = p.ToHostID.UUID
-						if ref, ok := s.ref(ctx, to); ok {
+						if ref, ok := s.ref(ctx, to, in.Lens); ok {
 							hp.ToHost = &ref
 						}
 					}
@@ -564,12 +564,17 @@ func (s *Server) mergeOverride(ctx context.Context, targetType, key, id string, 
 	return nil
 }
 
-func (s *Server) ref(ctx context.Context, id uuid.UUID) (NodeRef, bool) {
+// ref names a stored node as the map does in lens, with the host a workload
+// runs on.
+func (s *Server) ref(ctx context.Context, id uuid.UUID, lens string) (NodeRef, bool) {
 	n, err := s.q.GetNode(ctx, id)
 	if err != nil {
 		return NodeRef{NodeID: id}, false
 	}
 	r := NodeRef{NodeID: n.ID, Key: n.Key, Name: n.Name}
+	if st, _ := s.polls.Hub.Current(); st.Graph != nil {
+		r.Name = cmp.Or(view.Name(st.Graph, lens, id), r.Name)
+	}
 	if n.Type != "workload" {
 		return r, true
 	}
@@ -586,6 +591,17 @@ func (s *Server) ref(ctx context.Context, id uuid.UUID) (NodeRef, bool) {
 		}
 	}
 	return r, true
+}
+
+// noiseEnd says an edge reaches an OS unit or tool, which the architecture
+// lens leaves out.
+func noiseEnd(g *view.Graph, e db.Edge) bool {
+	for _, id := range []uuid.UUID{e.FromNodeID, e.ToNodeID} {
+		if n := g.Nodes[id]; n != nil && view.Noise(n) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseRange(s string) (time.Duration, error) {

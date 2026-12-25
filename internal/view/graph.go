@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ type GEdge struct {
 	Port     int // 0 for unix
 }
 
-// HostPair is one current edge_hosts row.
+// HostPair is one edge_hosts row seen within the graph's window.
 type HostPair struct {
 	From, To uuid.UUID
 	Via      []string // interfaces of the To host's addresses reached
@@ -56,6 +57,7 @@ type Graph struct {
 	OnHost    map[uuid.UUID][]*GNode // host -> workloads placed on it
 	Pairs     map[uuid.UUID][]HostPair
 	Overrides map[string]map[string]any // "node:<key>" or "edge:<key>" -> fields
+	DataPort  map[uuid.UUID]int         // device -> the lowest data port it is reached on, which names it
 }
 
 // Load reads the topology that existed at `at`. seenWithin is how recently a
@@ -74,7 +76,7 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 	if err != nil {
 		return nil, fmt.Errorf("read placements: %w", err)
 	}
-	pairs, err := q.EdgeHostsAt(ctx, at)
+	pairs, err := q.EdgeHostsAt(ctx, db.EdgeHostsAtParams{At: at, SeenWithin: seenWithin})
 	if err != nil {
 		return nil, fmt.Errorf("read edge hosts: %w", err)
 	}
@@ -86,7 +88,7 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 	g := &Graph{
 		Nodes: map[uuid.UUID]*GNode{}, ByKey: map[string]*GNode{}, Children: map[uuid.UUID][]*GNode{},
 		EdgeByID: map[uuid.UUID]*GEdge{}, HostsOf: map[uuid.UUID][]*GNode{}, OnHost: map[uuid.UUID][]*GNode{},
-		Pairs: map[uuid.UUID][]HostPair{}, Overrides: map[string]map[string]any{},
+		Pairs: map[uuid.UUID][]HostPair{}, Overrides: map[string]map[string]any{}, DataPort: map[uuid.UUID]int{},
 	}
 	for _, n := range nodes { // in key order
 		gn := &GNode{ID: n.ID, Key: n.Key, Type: n.Type, Name: n.Name, Endpoints: n.Endpoints, FirstSeen: n.FirstSeenAt, LastSeen: n.LastSeenAt}
@@ -118,6 +120,11 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		}
 		g.Edges = append(g.Edges, ge)
 		g.EdgeByID[ge.ID] = ge
+		// A device reached on a data port is that store, such as a secrets
+		// store known only by its address.
+		if to := g.Nodes[ge.To]; to.Type == "device" && dataPorts[ge.Port] != "" && (g.DataPort[to.ID] == 0 || ge.Port < g.DataPort[to.ID]) {
+			g.DataPort[to.ID] = ge.Port
+		}
 	}
 	for _, p := range placements {
 		w, h := g.Nodes[p.WorkloadID], g.Nodes[p.HostID]
@@ -141,6 +148,27 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 	for _, l := range g.OnHost {
 		slices.SortFunc(l, byKey)
 	}
+	// An edge ending at a host was seen before the listener behind its port
+	// was known; once the same source reaches a workload on that host on the
+	// same port, that edge is the one.
+	type end struct {
+		from, host uuid.UUID
+		proto      string
+		port       int
+	}
+	resolved := map[end]bool{}
+	for _, e := range g.Edges {
+		for _, h := range g.HostsOf[e.To] {
+			resolved[end{e.From, h.ID, e.Proto, e.Port}] = true
+		}
+	}
+	g.Edges = slices.DeleteFunc(g.Edges, func(e *GEdge) bool {
+		if g.Nodes[e.To].Type == "host" && resolved[end{e.From, e.To, e.Proto, e.Port}] {
+			delete(g.EdgeByID, e.ID)
+			return true
+		}
+		return false
+	})
 	for _, p := range pairs {
 		if g.EdgeByID[p.EdgeID] == nil {
 			continue
@@ -158,6 +186,19 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 		}
 	}
 	return g, nil
+}
+
+// Name is a node's name on the map: a display name set on it, a data
+// store's kind and port for a device reached on one, as "secrets :8200",
+// else its stored name.
+func (g *Graph) Name(n *GNode) string {
+	if s := g.Override("node", n.Key, "display_name"); s != "" {
+		return s
+	}
+	if p := g.DataPort[n.ID]; p != 0 {
+		return dataPorts[p] + " :" + strconv.Itoa(p)
+	}
+	return n.Name
 }
 
 // Override returns one override field as a string, or "".

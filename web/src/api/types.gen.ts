@@ -1180,6 +1180,10 @@ export type GetEdgeData = {
          */
         to?: string;
         /**
+         * The lens to name the ends in
+         */
+        lens?: 'service' | 'host' | 'architecture';
+        /**
          * More stored edges of the same map link, such as its edge_ids; unknown ones are ignored
          */
         with?: Array<string> | null;

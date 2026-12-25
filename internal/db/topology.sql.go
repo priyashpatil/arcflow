@@ -143,8 +143,13 @@ func (q *Queries) DeleteUnseenPlacements(ctx context.Context, before time.Time) 
 
 const edgeHostsAt = `-- name: EdgeHostsAt :many
 SELECT edge_id, from_host_id, to_host_id, interfaces FROM edge_hosts
-WHERE first_seen_at <= $1::timestamptz AND last_seen_at >= $1::timestamptz - interval '10 minutes'
+WHERE first_seen_at <= $1::timestamptz AND last_seen_at >= $1::timestamptz - $2::interval
 `
+
+type EdgeHostsAtParams struct {
+	At         time.Time
+	SeenWithin time.Duration
+}
 
 type EdgeHostsAtRow struct {
 	EdgeID     uuid.UUID
@@ -153,8 +158,8 @@ type EdgeHostsAtRow struct {
 	Interfaces []string
 }
 
-func (q *Queries) EdgeHostsAt(ctx context.Context, at time.Time) ([]EdgeHostsAtRow, error) {
-	rows, err := q.db.Query(ctx, edgeHostsAt, at)
+func (q *Queries) EdgeHostsAt(ctx context.Context, arg EdgeHostsAtParams) ([]EdgeHostsAtRow, error) {
+	rows, err := q.db.Query(ctx, edgeHostsAt, arg.At, arg.SeenWithin)
 	if err != nil {
 		return nil, err
 	}

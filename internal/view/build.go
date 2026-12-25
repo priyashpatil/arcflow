@@ -730,11 +730,19 @@ func (b *builder) hostsUnder(n *GNode) []*GNode {
 	return out
 }
 
-func (b *builder) name(n *GNode) string {
-	if s := b.g.Override("node", n.Key, "display_name"); s != "" {
-		return s
+func (b *builder) name(n *GNode) string { return b.g.Name(n) }
+
+// Name is a stored node's name as the map shows it in a lens, or "" for
+// one the graph doesn't hold.
+func Name(g *Graph, lens string, id uuid.UUID) string {
+	n := g.Nodes[id]
+	if n == nil {
+		return ""
 	}
-	return n.Name
+	if lens == LensArchitecture {
+		return (&builder{g: g}).archName(n)
+	}
+	return g.Name(n)
 }
 
 // reported says the host whose exporter counts a host pair's traffic had a

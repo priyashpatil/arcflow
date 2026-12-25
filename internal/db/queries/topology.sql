@@ -215,4 +215,4 @@ WHERE first_seen_at <= sqlc.arg(at)::timestamptz AND last_seen_at >= sqlc.arg(at
 
 -- name: EdgeHostsAt :many
 SELECT edge_id, from_host_id, to_host_id, interfaces FROM edge_hosts
-WHERE first_seen_at <= sqlc.arg(at)::timestamptz AND last_seen_at >= sqlc.arg(at)::timestamptz - interval '10 minutes';
+WHERE first_seen_at <= sqlc.arg(at)::timestamptz AND last_seen_at >= sqlc.arg(at)::timestamptz - sqlc.arg(seen_within)::interval;

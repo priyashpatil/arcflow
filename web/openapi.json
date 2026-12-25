@@ -3195,6 +3195,22 @@
             }
           },
           {
+            "description": "The lens to name the ends in",
+            "explode": false,
+            "in": "query",
+            "name": "lens",
+            "schema": {
+              "default": "service",
+              "description": "The lens to name the ends in",
+              "enum": [
+                "service",
+                "host",
+                "architecture"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "More stored edges of the same map link, such as its edge_ids; unknown ones are ignored",
             "explode": false,
             "in": "query",

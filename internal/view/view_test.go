@@ -429,6 +429,43 @@ func TestHostAddressReplacesDevice(t *testing.T) {
 	}
 }
 
+// A link seen before the listener behind its port was known ends at the
+// host; once the listener is known, only the link to it remains.
+func TestListenerReplacesHostEdge(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil)
+	now := time.Now().Add(-time.Minute)
+	st := structure()
+	st.Conns = append(st.Conns, topology.Conn{Network: "lab", Host: "web-1", Workload: "compose/shop/web", Proto: "tcp",
+		Direction: "outbound", Peer: "10.0.0.31", Port: 6379})
+	if _, err := s.Apply(ctx, st, now); err != nil {
+		t.Fatal(err)
+	}
+	g := load(t, pool)
+	db1 := g.ByKey["host:lab/db-1"].ID
+	toHost := func(g *Graph) bool {
+		return slices.ContainsFunc(g.Edges, func(e *GEdge) bool { return e.To == db1 && e.Port == 6379 })
+	}
+	if !toHost(g) {
+		t.Fatal("no link to the host before the listener is known")
+	}
+
+	st.Workloads = append(st.Workloads, topology.Workload{Network: "lab", Host: "db-1", Key: "compose/shop/cache", Kind: "compose",
+		Group: "shop", Name: "cache", Image: "redis:8", Endpoints: []string{"lab/10.0.0.31/tcp/6379"}})
+	if _, err := s.Apply(ctx, st, now.Add(30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	g = load(t, pool)
+	if toHost(g) {
+		t.Error("the link to the host stayed after the listener was known")
+	}
+	cache := g.ByKey["workload:lab/compose/shop/cache"].ID
+	if !slices.ContainsFunc(g.Edges, func(e *GEdge) bool { return e.To == cache && e.Port == 6379 }) {
+		t.Error("no link to the listener")
+	}
+}
+
 func TestIconName(t *testing.T) {
 	for _, c := range []struct{ image, name, want string }{
 		{"postgres:17", "db", "postgres"},
@@ -603,6 +640,11 @@ func TestArchitectureLens(t *testing.T) {
 			// Scrapes an app port outside the plumbing ports.
 			{Network: "lab", Host: "db-1", Key: "systemd/db-1/prometheus.service", Kind: "systemd", Name: "prometheus.service", Endpoints: []string{"lab/10.0.0.31/tcp/9090"}},
 			{Network: "lab", Host: "db-1", Key: "systemd/db-1/epmd.service", Kind: "systemd", Name: "epmd.service", Endpoints: []string{"lab/10.0.0.31/tcp/4369"}},
+			// Monitoring: a dashboard staff reach, the alerting it queries, and
+			// an MCP proxy an app calls.
+			{Network: "lab", Host: "db-1", Key: "systemd/db-1/grafana-server.service", Kind: "systemd", Name: "grafana-server.service", Endpoints: []string{"lab/10.0.0.31/tcp/3000"}},
+			{Network: "lab", Host: "db-1", Key: "systemd/db-1/vmalert.service", Kind: "systemd", Name: "vmalert.service", Endpoints: []string{"lab/10.0.0.31/tcp/8880"}},
+			{Network: "lab", Host: "db-1", Key: "container/db-1/vmauth-mcp", Kind: "container", Name: "vmauth-mcp", Image: "victoriametrics/vmauth:v1.159.0", Endpoints: []string{"lab/10.0.0.31/tcp/8082"}},
 		},
 		Conns: []topology.Conn{
 			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.11", Port: 8080, Client: "vpn"},
@@ -623,6 +665,12 @@ func TestArchitectureLens(t *testing.T) {
 			{Network: "lab", Host: "web-1", Workload: "compose/shop/api", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 4369},
 			// A store known only by its address, behind the gateway.
 			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.90", Port: 8200, Client: "vpn"},
+			// The database also sees the staff the gateway forwards to it as
+			// arriving directly, as when the two report at different moments.
+			{Network: "lab", Host: "db-1", Workload: "compose/shop/db", Proto: "tcp", Direction: "inbound", Peer: "100.100.3.3", Port: 5432, Client: "vpn"},
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.31", Port: 3000, Client: "vpn"},
+			{Network: "lab", Host: "db-1", Workload: "systemd/db-1/grafana-server.service", Proto: "tcp", Direction: "outbound", Peer: "systemd/db-1/vmalert.service", PeerHost: "db-1", Port: 8880},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/api", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 8082},
 		},
 	}
 	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(context.Background(), st, time.Now())
@@ -659,7 +707,8 @@ func TestArchitectureLens(t *testing.T) {
 	}
 	wantRoles := map[string]string{"VPN clients": "entry", "Internet clients": "entry", "haproxy": "edge", "gw-1": "edge",
 		"edge-proxy": "edge", "shop": "apps", "db": "data", "node_exporter": "apps", "outside": "external",
-		"redis-client": "apps", "shop-worker": "apps", "prometheus": "apps", "secrets :8200": "data"}
+		"redis-client": "apps", "shop-worker": "apps", "prometheus": "apps", "secrets :8200": "data",
+		"grafana-server": "apps", "vmalert": "apps", "vmauth-mcp": "apps"}
 	if !maps.Equal(roles, wantRoles) {
 		t.Errorf("roles %v, want %v", roles, wantRoles)
 	}
@@ -667,14 +716,15 @@ func TestArchitectureLens(t *testing.T) {
 		captions["edge-proxy"] != "proxy · ×2 hosts" || captions["secrets :8200"] != "10.0.0.90" || captions["prometheus"] != "monitoring" {
 		t.Errorf("captions %v", captions)
 	}
-	if !plumbing["node_exporter"] || !plumbing["prometheus"] || plumbing["shop"] || plumbing["edge-proxy"] {
-		t.Errorf("plumbing cards %v, want only node_exporter and prometheus", plumbing)
+	if !plumbing["node_exporter"] || !plumbing["prometheus"] || !plumbing["vmalert"] || !plumbing["vmauth-mcp"] ||
+		plumbing["shop"] || plumbing["edge-proxy"] || plumbing["grafana-server"] {
+		t.Errorf("plumbing cards %v, want only node_exporter, prometheus, vmalert and vmauth-mcp", plumbing)
 	}
 	for _, n := range top.Nodes {
 		if n.Name == "edge-proxy" && len(n.Members) != 2 {
 			t.Errorf("edge-proxy stands for %v, want both hosts' containers", n.Members)
 		}
-		onDB := n.Name == "db" || n.Name == "edge-proxy" || n.Name == "node_exporter" || n.Name == "prometheus"
+		onDB := slices.Contains([]string{"db", "edge-proxy", "node_exporter", "prometheus", "grafana-server", "vmalert", "vmauth-mcp"}, n.Name)
 		if added := n.AlertCount - alertsBefore[n.Name]; added != map[bool]int{true: 1}[onDB] || onDB && n.Status != StatusDegraded {
 			t.Errorf("%s is %s with %d more alerts; only the cards on db-1 carry its alert", n.Name, n.Status, added)
 		}
@@ -691,6 +741,7 @@ func TestArchitectureLens(t *testing.T) {
 		"shop -> db": "", "shop -> node_exporter": "monitoring", "shop -> outside": "",
 		"redis-client -> shop": "", "Internet clients -> edge-proxy": "", "shop-worker -> shop": "",
 		"prometheus -> shop": "monitoring", "gw-1 -> secrets :8200": "",
+		"gw-1 -> grafana-server": "", "grafana-server -> vmalert": "monitoring", "shop -> vmauth-mcp": "monitoring",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("links %v, want %v", got, want)

@@ -46,8 +46,10 @@ architecture  networks ▶  one card per group, service, gateway, device
 In the service lens a group holds its workloads and a host holds the per-host
 workloads that have no group. The architecture lens gives one link per pair of
 cards and marks a link `hidden` when all its ports are plumbing
-(`ARCFLOW_HIDDEN_PORTS`), it reaches an exporter or agent, or it starts at a
-metrics scraper, and a card `plumbing` when all its links are hidden.
+(`ARCFLOW_HIDDEN_PORTS`), it reaches an exporter or agent, or either end is
+part of the monitoring stack (scrapers, stores, dashboards and the proxies and
+MCP servers in front of them) unless clients start it, and a card `plumbing`
+when all its links are hidden.
 Same-named workloads without a group share one card across hosts; OS units,
 tools and cards without links are left out; a host gets a card only as a
 gateway forwarding clients' traffic. A card's status and alerts include its

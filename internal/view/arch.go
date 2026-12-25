@@ -70,19 +70,30 @@ var agents = set("cadvisor", "promtail", "fluent-bit", "fluentd", "telegraf", "a
 	"filebeat", "metricbeat", "auditbeat", "otelcol", "otelcol-contrib", "otel-collector", "datadog-agent",
 	"newrelic-infra", "vmagent", "collectd", "netdata", "zabbix-agent", "zabbix-agent2")
 
-// scrapers collect and act on metrics: what they reach, on any port, is
-// plumbing, as are an agent's links.
-var scrapers = set("prometheus", "victoriametrics", "victoria-metrics", "vmagent", "vmalert", "vmauth", "alertmanager",
-	"thanos", "mimir", "cortex", "grafana-agent", "alloy", "otelcol", "otelcol-contrib", "otel-collector", "telegraf",
-	"datadog-agent", "zabbix-server", "zabbix-proxy", "netdata", "blackbox-exporter", "uptime-kuma", "gatus")
+// scrapers are the monitoring stack: what collects, stores, queries, shows
+// and alerts on metrics, logs and traces. Their links with each other and
+// with apps are plumbing, on any port, as are an agent's.
+var scrapers = set("prometheus", "victoriametrics", "victoria-metrics", "victorialogs", "victoria-logs", "vmagent",
+	"vmalert", "vmauth", "vmselect", "vminsert", "vmstorage", "alertmanager", "thanos", "mimir", "cortex", "loki", "tempo",
+	"jaeger", "pyroscope", "grafana", "grafana-agent", "kibana", "chronograf", "alloy", "otelcol", "otelcol-contrib",
+	"otel-collector", "telegraf", "datadog-agent", "zabbix-server", "zabbix-proxy", "netdata", "blackbox-exporter",
+	"uptime-kuma", "gatus")
 
-// monitors says a workload scrapes or ships metrics, by name or image.
+// Noise says a workload gets no card: an OS unit, job or tool.
+func Noise(n *GNode) bool {
+	base := baseName(n.Name)
+	return n.Type == "workload" && (base == "" || noise[base] || category(n) == "system")
+}
+
+// monitors says a workload is part of the monitoring stack or ships
+// metrics, by its name or image, or any word of them, as in
+// "grafana-server" or "mcp-victoriametrics".
 func monitors(n *GNode) bool {
 	if n == nil || n.Type != "workload" {
 		return false
 	}
 	for _, s := range []string{baseName(n.Name), baseName(n.Attrs["image"])} {
-		if scrapers[s] || agents[s] {
+		if scrapers[s] || agents[s] || slices.ContainsFunc(strings.Split(s, "-"), func(w string) bool { return scrapers[w] }) {
 			return true
 		}
 	}
@@ -114,14 +125,11 @@ type unit struct {
 	role    string
 }
 
-// archName is a card's name: a display name set on it, else a workload's
-// CleanName.
+// archName is a card's name: a workload's CleanName unless a display name
+// is set on it, else its name on the map.
 func (b *builder) archName(n *GNode) string {
-	if s := b.g.Override("node", n.Key, "display_name"); s != "" {
-		return s
-	}
-	if n.Type != "workload" {
-		return n.Name
+	if n.Type != "workload" || b.g.Override("node", n.Key, "display_name") != "" {
+		return b.g.Name(n)
 	}
 	return CleanName(n.Name, n.Attrs["image"])
 }
@@ -235,7 +243,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 				if w.Type != "workload" {
 					continue
 				}
-				if base := baseName(w.Name); base == "" || noise[base] || category(w) == "system" {
+				if Noise(w) {
 					dropped[w.ID] = true
 					continue
 				}
@@ -253,14 +261,9 @@ func (b *builder) architecture(net *GNode) *Topology {
 		case "workload":
 			add(c, []*GNode{c}, dataKind(c))
 		case "device":
-			// One reached on a data port is that store, such as a secrets
-			// store known only by its address.
 			u := add(c, []*GNode{c}, "")
-			for _, p := range slices.Sorted(slices.Values(inPorts[c.ID])) {
-				if k := dataPorts[p]; k != "" {
-					u.data, u.port = k, p
-					break
-				}
+			if p := g.DataPort[c.ID]; p != 0 {
+				u.data, u.port = dataPorts[p], p
 			}
 		case "external":
 			add(c, []*GNode{c}, "")
@@ -334,7 +337,9 @@ func (b *builder) architecture(net *GNode) *Topology {
 		l.ports[port] = true
 		if k := b.req.Plumbing[e.Port]; k != "" && e.Proto != "unix" {
 			l.kinds[k] = true
-		} else if src.agent || dst.agent || monitors(g.Nodes[e.From]) {
+		} else if from := g.Nodes[e.From]; src.agent || dst.agent || monitors(from) || monitors(g.Nodes[e.To]) && from.Attrs["clients"] == "" {
+			// Clients reaching a dashboard is a use of it; anything else
+			// reaching the monitoring stack is plumbing.
 			l.kinds["monitoring"] = true
 		} else {
 			l.plumbing = false
@@ -360,14 +365,35 @@ func (b *builder) architecture(net *GNode) *Topology {
 		if g.NetworkOf(from) != net && g.NetworkOf(to) != net {
 			continue
 		}
+		// gateway is the host that forwards pair p of clients' traffic to
+		// another host, if any.
+		gateway := func(p HostPair) *GNode {
+			gw := g.Nodes[p.From]
+			if from.Attrs["clients"] == "" || gw == nil || gw.Type != "host" || gw.ParentID != net.ID || p.To == uuid.Nil || p.To == p.From {
+				return nil
+			}
+			return gw
+		}
+		// Clients' traffic a gateway forwards to a host is the same traffic
+		// that host sees arriving, maybe at other moments; it runs through
+		// the gateway only, so the link stays put whichever end saw it last.
+		routed := map[uuid.UUID]bool{}
 		for _, p := range pairs {
+			if gateway(p) != nil {
+				routed[p.To] = true
+			}
+		}
+		for _, p := range pairs {
+			gw := gateway(p)
+			if gw == nil && routed[p.To] {
+				continue
+			}
 			src, dst := end(from, p.From), end(to, p.To)
 			if src == nil || dst == nil {
 				continue
 			}
 			// Clients' traffic a host forwards to another runs through it.
-			if gw := g.Nodes[p.From]; from.Attrs["clients"] != "" && gw != nil && gw.Type == "host" && gw.ParentID == net.ID &&
-				p.To != uuid.Nil && p.To != p.From {
+			if gw != nil {
 				h := unitOf[gw.ID]
 				link(src, h, e, p, true, false)
 				link(h, dst, e, p, true, true)
@@ -465,9 +491,6 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node 
 	if u.v.stub {
 		out.Type = "stub"
 		return out
-	}
-	if u.port != 0 && b.g.Override("node", n.Key, "display_name") == "" {
-		out.Name = u.data + " :" + strconv.Itoa(u.port)
 	}
 	var alerts alertSum
 	proxy, monitor := false, false
