@@ -221,8 +221,9 @@ export const boxFirst = (n: Node) => boxChips(n).slice(0, boxShown);
 // structure folds the same way on every poll and reload. Plumbing cards,
 // when shown, take a column's slots only after the others. The selected
 // node stays out of a box, and on the map. hidden names the plumbing kinds
-// and counts the plumbing links and cards: all of them while hidden, those
-// on the map while shown, with the cards gathered into a box apart.
+// and counts the plumbing links and cards on the map while shown, with the
+// cards gathered into a box apart; while hidden, the same counts say what
+// showing them would add.
 export function archFold(t: Topology, showHidden: boolean, selected?: string) {
   const all = t.edges ?? [];
   const plumbing = all.filter((e) => e.hidden?.length);
@@ -289,6 +290,10 @@ export function archFold(t: Topology, showHidden: boolean, selected?: string) {
     );
     const rest = ranked.slice(columnCap - 1).filter((n) => !keep(n));
     gather(role, rest, 'More services', rest.map((n) => ({ name: n.name, count: 1, node_id: n.node_id })));
+  }
+  if (!showHidden) {
+    const shown = archFold(t, true, selected).hidden;
+    [hidden.links, hidden.cards, hidden.boxed] = [shown.links, shown.cards, shown.boxed];
   }
   if (!boxes.length) return { topology: { ...t, nodes, edges }, parts: new Map<string, string[]>(), hidden };
   const joined = joinEdges(edges, into);

@@ -747,7 +747,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
             )}
             {data?.warming && <div className="banner">Loading traffic and health: the server's first poll isn't in yet.</div>}
             {noData && <div className="banner">No data at this moment: no exporter reported.</div>}
-            {folded?.hidden && (folded.hidden.links > 0 || folded.hidden.cards > 0) && (
+            {folded?.hidden && (folded.hidden.links > 0 || folded.hidden.cards > 0 || folded.hidden.boxed > 0) && (
               <div className="banner hidden-pill" role="status">
                 {`${showHidden ? 'Showing' : 'Hidden'}: ${folded.hidden.kinds.join(', ')} · ${[
                   folded.hidden.links && plural(folded.hidden.links, 'link'),
