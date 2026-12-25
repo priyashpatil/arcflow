@@ -1254,6 +1254,26 @@ function Canvas(props: {
     flow.setViewport(v, { duration, ...(pan && { interpolate: 'linear' as const }) });
   };
   const view = () => (aim.current && performance.now() < aim.current.until ? aim.current.v : flow.getViewport());
+  // atFit is where the last fit put the camera, and how to fit again: the
+  // map refits when the canvas changes size while the camera is still there.
+  const atFit = useRef<{ v: Viewport; again: (g: Gen) => void }>(undefined);
+  const resized = useRef<() => void>(undefined);
+  resized.current = () => {
+    const f = atFit.current;
+    const v = view();
+    if (f && gen && sel?.kind !== 'node' && sel?.kind !== 'edge' && Math.abs(v.x - f.v.x) < 1 && Math.abs(v.y - f.v.y) < 1 && Math.abs(v.zoom - f.v.zoom) < 1e-4) f.again(gen);
+  };
+  useEffect(() => {
+    if (!wrap.current) return;
+    let size = '';
+    const ro = new ResizeObserver(([e]) => {
+      const now = `${Math.round(e.contentRect.width)}x${Math.round(e.contentRect.height)}`;
+      if (size && now !== size) resized.current?.();
+      size = now;
+    });
+    ro.observe(wrap.current);
+    return () => ro.disconnect();
+  }, []);
 
   const bounds = (g: Gen) => {
     const xs: number[] = [];
@@ -1276,7 +1296,11 @@ function Canvas(props: {
     const { xs, ys } = bounds(g);
     if (!xs.length) return;
     const s = show && absolute(g, show);
-    const go = (v: Viewport) => moveTo(s ? reach(v, s) : v, 320);
+    const go = (v: Viewport) => {
+      const to = s ? reach(v, s) : v;
+      atFit.current = { v: to, again: (g) => fit(g, floor, about) };
+      moveTo(to, 320);
+    };
     const frame = (xs: number[], ys: number[], maxZoom: number, minZoom: number) => go(framing(xs, ys, maxZoom, minZoom));
     const [x, y] = [Math.min(...xs), Math.min(...ys)];
     const [w, h] = [Math.max(...xs) - x || 1, Math.max(...ys) - y || 1];
