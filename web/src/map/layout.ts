@@ -27,7 +27,7 @@ export const stubLabel = (n: Node) => midTrim(`to ${n.name}`, stubChars);
 export function nodeSize(n: Node, isFrame: boolean): { width: number; height: number } | undefined {
   if (isFrame) return undefined;
   if (n.type === 'stub') return { width: Math.max(96, Math.round(stubLabel(n).length * 6.8 + 30)), height: 40 };
-  if (n.id === externalId) {
+  if (isBox(n.id)) {
     const chips = boxChips(n);
     const items = Math.min(chips.length, boxShown) + (chips.length > boxShown ? 1 : 0);
     return { width: 240, height: 52 + Math.ceil(items / 2) * 30 };
@@ -196,22 +196,26 @@ function joinEdges(all: Edge[], into: Map<string, string>) {
 export const roles = ['entry', 'edge', 'apps', 'data', 'external'] as const;
 export const roleNames = { entry: 'Entry', edge: 'Edge', apps: 'Apps', data: 'Data', external: 'External' };
 
-// externalId is the card archFold gathers a network's outside services into.
-export const externalId = '~external';
-// The box shows the first boxShown organizations as chips, the rest as a
-// count.
+// A box is a card archFold gathers other cards into: ~box/external for a
+// network's outside services, with a chip per organization, and
+// ~box/<role> for the cards past a column's cap, with a chip per card.
+const boxId = (role: string) => `~box/${role}`;
+export const isBox = (id: string) => id.startsWith('~box/');
+// The box shows the first boxShown chips, the rest on request; a column
+// shows at most columnCap cards, the busiest, and a box for the rest.
 const boxShown = 6;
+const columnCap = 8;
 export type BoxChip = { name: string; count: number; node_id: string };
 export const boxChips = (n: Node): BoxChip[] => JSON.parse(n.attributes?.chips ?? '[]');
 export const boxMore = (n: Node) => boxChips(n).slice(boxShown);
 export const boxFirst = (n: Node) => boxChips(n).slice(0, boxShown);
 
 // archFold readies an architecture view: unless showHidden, it leaves out
-// the plumbing links the server marks hidden, the cards only those links
-// reach, and exporters and system services; and it gathers two or more
-// outside services into one card, externalId, with a chip per organization,
-// busiest first. The selected node stays out of the card, and on the map.
-// hidden counts the links and cards left out and names their kinds.
+// the plumbing links and the plumbing cards the server marks; it gathers
+// two or more outside services into one box, and a column's cards past the
+// cap, the least busy, into another, with chips in name order. The selected
+// node stays out of a box, and on the map. hidden counts the links and
+// cards left out and names their kinds.
 export function archFold(t: Topology, showHidden: boolean, selected?: string) {
   const all = t.edges ?? [];
   const plumbing = all.filter((e) => e.hidden?.length);
@@ -220,53 +224,61 @@ export function archFold(t: Topology, showHidden: boolean, selected?: string) {
   let nodes = t.nodes ?? [];
   let edges = all;
   if (!showHidden) {
-    edges = all.filter((e) => !e.hidden?.length);
-    const linked = new Set(all.flatMap((e) => [e.source, e.target]));
-    const shown = new Set(edges.flatMap((e) => [e.source, e.target]));
-    const quiet = (n: Node) => n.category === 'exporter' || n.category === 'system' || (linked.has(n.id) && !shown.has(n.id));
     const before = nodes;
-    nodes = nodes.filter((n) => keep(n) || !quiet(n));
+    nodes = nodes.filter((n) => keep(n) || !n.plumbing);
     hidden.cards = before.length - nodes.length;
-    const gone = before.filter((n) => !nodes.includes(n));
-    if (gone.some((n) => n.category === 'exporter')) hidden.kinds.push('exporters');
-    if (gone.some((n) => n.category === 'system')) hidden.kinds.push('system services');
+    if (before.some((n) => n.plumbing && n.category === 'exporter' && !nodes.includes(n))) hidden.kinds.push('exporters');
     const ids = new Set(nodes.map((n) => n.id));
-    edges = edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+    edges = all.filter((e) => !e.hidden?.length && ids.has(e.source) && ids.has(e.target));
   }
-  const ext = nodes.filter((n) => n.type === 'external' && n.role === 'external' && !keep(n));
-  if (ext.length < 2) return { topology: { ...t, nodes, edges }, parts: new Map<string, string[]>(), hidden };
   const traffic = new Map<string, number>();
   for (const e of edges) for (const id of [e.source, e.target]) traffic.set(id, (traffic.get(id) ?? 0) + e.rate_bps);
-  const byOrg = new Map<string, Node[]>();
-  for (const n of ext) byOrg.set(org(n) || n.name, [...(byOrg.get(org(n) || n.name) ?? []), n]);
-  const sum = (ns: Node[]) => ns.reduce((a, n) => a + (traffic.get(n.id) ?? 0), 0);
-  const chips: BoxChip[] = [...byOrg]
-    .sort(([a, x], [b, y]) => sum(y) - sum(x) || a.localeCompare(b))
-    .map(([name, ns]) => ({
+  const busy = (n: Node) => traffic.get(n.id) ?? 0;
+  const byName = (a: BoxChip, b: BoxChip) => a.name.localeCompare(b.name);
+  const boxes: Node[] = [];
+  const into = new Map<string, string>();
+  const gather = (role: (typeof roles)[number], ns: Node[], name: string, chips: BoxChip[]) => {
+    const id = boxId(role);
+    for (const n of ns) into.set(n.id, id);
+    const alerted = ns.filter((n) => n.alert_count);
+    boxes.push({
+      id,
+      node_id: '',
+      key: `~${id}`,
+      type: role === 'external' ? 'external' : 'group',
+      role,
+      parent_id: null,
+      name,
+      icon_url: null,
+      status: severity.find((s) => ns.some((n) => n.status === s)) ?? 'healthy',
+      collapsed: false,
+      child_count: ns.length,
+      alert_count: alerted.reduce((a, n) => a + n.alert_count, 0),
+      alert_severity: alerted[0]?.alert_severity,
+      attributes: { caption: plural(ns.length, 'service'), chips: JSON.stringify(chips.sort(byName)) },
+    });
+  };
+  const ext = nodes.filter((n) => n.type === 'external' && n.role === 'external' && !keep(n));
+  if (ext.length >= 2) {
+    const byOrg = new Map<string, Node[]>();
+    for (const n of ext) byOrg.set(org(n) || n.name, [...(byOrg.get(org(n) || n.name) ?? []), n]);
+    const chips = [...byOrg].map(([name, ns]) => ({
       name,
       count: ns.length,
-      node_id: [...ns].sort((a, b) => (traffic.get(b.id) ?? 0) - (traffic.get(a.id) ?? 0) || a.key.localeCompare(b.key))[0].node_id,
+      node_id: [...ns].sort((a, b) => busy(b) - busy(a) || a.key.localeCompare(b.key))[0].node_id,
     }));
-  const alerted = ext.filter((n) => n.alert_count);
-  const box: Node = {
-    id: externalId,
-    node_id: '',
-    key: `~${externalId}`,
-    type: 'external',
-    role: 'external',
-    parent_id: null,
-    name: 'External services',
-    icon_url: null,
-    status: severity.find((s) => ext.some((n) => n.status === s)) ?? 'healthy',
-    collapsed: false,
-    child_count: ext.length,
-    alert_count: alerted.reduce((a, n) => a + n.alert_count, 0),
-    alert_severity: alerted[0]?.alert_severity,
-    attributes: { caption: plural(ext.length, 'service'), chips: JSON.stringify(chips) },
-  };
-  const into = new Map(ext.map((n) => [n.id, externalId]));
+    gather('external', ext, 'External services', chips);
+  }
+  for (const role of roles.filter((r) => r !== 'external')) {
+    const column = nodes.filter((n) => n.role === role);
+    if (column.length <= columnCap) continue;
+    const ranked = [...column].sort((a, b) => Number(keep(b)) - Number(keep(a)) || busy(b) - busy(a) || a.name.localeCompare(b.name));
+    const rest = ranked.slice(columnCap - 1).filter((n) => !keep(n));
+    gather(role, rest, 'More services', rest.map((n) => ({ name: n.name, count: 1, node_id: n.node_id })));
+  }
+  if (!boxes.length) return { topology: { ...t, nodes, edges }, parts: new Map<string, string[]>(), hidden };
   const joined = joinEdges(edges, into);
-  return { topology: { ...t, nodes: [...nodes.filter((n) => !into.has(n.id)), box], edges: joined.edges }, parts: joined.parts, hidden };
+  return { topology: { ...t, nodes: [...nodes.filter((n) => !into.has(n.id)), ...boxes], edges: joined.edges }, parts: joined.parts, hidden };
 }
 
 // zoneName names a zone by its range: Private for RFC 1918 and unique local
@@ -596,7 +608,13 @@ export async function layout(
   const node = new Map(nodes.map((n) => [n.id, n]));
   const away = (id: string) => node.get(id)?.type === 'external' && !isClients(node.get(id)!);
   const turned = new Set(edges.filter((e) => away(e.source) && !away(e.target)).map((e) => e.id));
+  // In columns, a link between two cards of one column is left out of the
+  // layout, which would give the column a layer per hop, and drawn beside
+  // the column after.
+  const role = (id: string) => node.get(id)?.role ?? 'apps';
+  const beside = columns ? edges.filter((e) => role(e.source) === role(e.target)).sort((a, b) => a.id.localeCompare(b.id)) : [];
   for (const e of [...edges].sort((a, b) => a.id.localeCompare(b.id))) {
+    if (beside.includes(e)) continue;
     const [source, target] = turned.has(e.id) ? [e.target, e.source] : [e.source, e.target];
     const up = chain(source);
     const down = chain(target);
@@ -773,6 +791,20 @@ export async function layout(
     }
     if (turned.has(id)) points.reverse();
     if (points.length) routes.set(id, { points, label });
+  }
+  // A link within a column leaves its source's right side and comes back
+  // into its target's, through a lane just right of the column; each link
+  // of a column gets its own lane.
+  const lanes = new Map<number, number>();
+  for (const e of beside) {
+    const [a, b] = [boxes.get(e.source), boxes.get(e.target)];
+    if (!a || !b) continue;
+    const right = Math.max(a.x + a.width, b.x + b.width);
+    const lane = lanes.get(right) ?? 0;
+    lanes.set(right, lane + 1);
+    const x = right + 12 + lane * 8;
+    const [ay, by] = [a.y + a.height / 2, b.y + b.height / 2];
+    routes.set(e.id, { points: [{ x: a.x + a.width, y: ay }, { x, y: ay }, { x, y: by }, { x: b.x + b.width, y: by }] });
   }
   return { boxes, routes };
 }

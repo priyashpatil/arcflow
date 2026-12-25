@@ -53,7 +53,7 @@ import {
   archFold,
   boxFirst,
   edgeLabel,
-  externalId,
+  isBox,
   roleNames,
   roles,
   foldOrgs,
@@ -253,12 +253,13 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // Links whose counting exporter had no sample in the replayed frame.
 
   // Until a new view's first snapshot lands, the last map stays on screen,
-  // unless the new view failed. The map refits when the view, its depth, or
-  // the filter changes.
+  // unless the new view failed or is in another lens, whose map would read
+  // as this one's. The map refits when the view, its depth, or the filter
+  // changes.
   const view = `${scope}|${depth}|${hideSystem}|${arch && showHidden}`;
   const last = useRef<{ data: Topology; scope: string }>(undefined);
   if (fresh) last.current = { data: fresh, scope: view };
-  const shown = fresh || replay || live.error == null ? last.current : undefined;
+  const shown = (fresh || replay || live.error == null) && last.current?.scope.startsWith(`${lens}|`) ? last.current : undefined;
   // An organization is open when the URL says so, or while a node of it is
   // selected, so the selection shows.
   const orgs = useMemo(() => (search.orgs ? search.orgs.split(',').filter(Boolean).sort() : []), [search.orgs]);
@@ -331,7 +332,7 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
     (n: Node, deselect?: boolean) => {
       // The External services card opens its busiest service; a network in
       // the architecture lens opens as its own view, which has no levels.
-      if (n.id === externalId) return void (boxFirst(n)[0] && pickChip(boxFirst(n)[0].node_id));
+      if (isBox(n.id)) return void (boxFirst(n)[0] && pickChip(boxFirst(n)[0].node_id));
       if (arch && n.type === 'network')
         return navigate({ to: '.', search: (old) => ({ ...old, parent: n.node_id, expand: undefined, select: undefined }) });
       if (n.id.startsWith(`${outsideId}/`)) {
@@ -634,15 +635,17 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                   key={l}
                   className={lens === l ? 'on' : ''}
                   aria-pressed={lens === l}
-                  onClick={() =>
-                    // The architecture lens shows one network: the one open
-                    // in place, if any.
+                  onClick={() => {
+                    // The selection goes along: the new lens opens the way to
+                    // it, as a shared link does. The architecture lens shows
+                    // one network: the one open in place, if any.
+                    opened.current = search.select;
                     set(
                       l === 'architecture'
                         ? { lens: l, parent: data?.path?.[0]?.node_id ?? inPlace(data?.nodes)[0]?.node_id, expand: undefined, orgs: undefined }
                         : { lens: l, parent: data?.path?.[0]?.node_id },
-                    )
-                  }
+                    );
+                  }}
                 >
                   {lensNames[l]}
                 </button>
@@ -935,7 +938,7 @@ type Gen = Layout & { shape: string; scope: string; frames: Set<string>; parents
 
 // takesFocus says a box is a card the keyboard reaches: any node's, and an
 // organization's card or open frame; not a frame the map adds around a view.
-const takesFocus = (n: Node) => !synthetic(n.id) || canExpand(n) || n.id.startsWith(`${outsideId}/`) || n.id === externalId;
+const takesFocus = (n: Node) => !synthetic(n.id) || canExpand(n) || n.id.startsWith(`${outsideId}/`) || isBox(n.id);
 
 // readingOrder lists a layout's boxes as a reader goes along the flow:
 // layer by layer, across each layer, every frame followed by its contents.
@@ -1128,7 +1131,8 @@ function Canvas(props: {
     const fitOrFocus = () => {
       const open = nodes.find((n) => n.type !== 'network' && expand.includes(n.node_id) && gen.frames.has(n.id))?.id;
       if (!(sel && (sel.kind === 'node' || sel.kind === 'edge') && focusOn(gen, sel.id)))
-        fit(gen, 0.5, toggled?.fit ? toggled.id : undefined, toggled ? undefined : open);
+        // The architecture lens is small by design: it always shows whole.
+        fit(gen, arch ? 0 : 0.5, toggled?.fit ? toggled.id : undefined, toggled ? undefined : open);
     };
     if (fitted.current !== view) {
       fitted.current = view;
@@ -1331,7 +1335,7 @@ function Canvas(props: {
         const jump = before?.parents.has(n.id) && before.parents.get(n.id) !== (n.parent_id ?? null);
         return {
           id: n.id,
-          type: n.id === externalId ? 'box' : isFrame ? 'frame' : n.type === 'stub' ? 'stub' : 'card',
+          type: isBox(n.id) ? 'box' : isFrame ? 'frame' : n.type === 'stub' ? 'stub' : 'card',
           position: { x: b.x, y: b.y },
           ...size,
           parentId: n.parent_id ?? undefined,
@@ -1353,8 +1357,8 @@ function Canvas(props: {
               ? `${n.name}, outside this view`
               : isZone(n)
                 ? `${n.name}, ${n.child_count} inside`
-                : n.id === externalId
-                  ? `${n.name}, ${n.attributes?.caption}, ${n.status}; press enter to show the busiest`
+                : isBox(n.id)
+                  ? `${n.name}, ${n.attributes?.caption}, ${n.status}; press enter to show the first`
                 : synthetic(n.id) && canExpand(n)
                   ? `${n.name}, organization, ${n.attributes?.caption}, ${n.status}; press enter to open it`
                   : n.id.startsWith(`${outsideId}/`)

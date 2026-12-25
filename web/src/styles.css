@@ -1645,10 +1645,43 @@ summary {
   color: var(--faint);
 }
 .box-chips .more {
-  align-self: center;
+  justify-self: start;
   font-size: 11.5px;
-  color: var(--muted);
   padding-left: 4px;
+}
+/* The rest of a box's chips, listed over the cards below it. */
+.react-flow__node:has(.box.open) {
+  z-index: 1000 !important;
+}
+.box-more {
+  position: absolute;
+  top: calc(100% - 6px);
+  left: -1px;
+  right: -1px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+  box-shadow: var(--shadow);
+}
+.box-more .link-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  font-family: inherit;
+}
+.box-more .link-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .hidden-pill {
   display: flex;

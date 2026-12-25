@@ -10,10 +10,11 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { BellRing, ChevronDown, ChevronRight, LogIn } from 'lucide-react';
+import { useState } from 'react';
 import type { Edge, Node } from '../api';
 import { fmtRate, midTrim, NodeIcon, plural, severityClass } from '../components/ui';
 import type { Direction, Lens } from '../prefs';
-import { boxFirst, boxMore, isUnix, isZone, outsideId, chips, stubLabel, type Route, type XY } from './layout';
+import { boxFirst, boxMore, type BoxChip, isUnix, isZone, outsideId, chips, stubLabel, type Route, type XY } from './layout';
 
 // onToggle opens a node in place or closes it; open says it was opened
 // that way, so it can be closed.
@@ -284,13 +285,36 @@ export function FrameNode({ data, selected }: NodeProps<MapNode>) {
   );
 }
 
-// BoxNode is the architecture lens's External services card: a chip per
-// organization, busiest first, each selecting its busiest service.
+// BoxNode is a card the architecture lens gathers others into: External
+// services with a chip per organization, or a column's overflow with a chip
+// per card, in name order, each selecting what it names. The chips past the
+// first few open as a list on request.
 export function BoxNode({ data, selected }: NodeProps<MapNode>) {
   const n = data.node;
   const more = boxMore(n);
+  const [open, setOpen] = useState(false);
+  const chip = (c: BoxChip) => (
+    <button
+      key={c.name + c.node_id}
+      className="link-chip nodrag"
+      tabIndex={-1}
+      title={`${c.name}${c.count > 1 ? `, ${plural(c.count, 'service')}` : ''}: show it`}
+      onClick={(ev) => {
+        ev.stopPropagation();
+        setOpen(false);
+        data.onChip?.(c.node_id);
+      }}
+    >
+      <span>{c.name}</span>
+      {c.count > 1 && <small>{c.count}</small>}
+    </button>
+  );
   return (
-    <div className={`card box ${n.status} ${selected ? 'selected' : ''}`}>
+    <div
+      className={`card box ${n.status} ${selected ? 'selected' : ''} ${open ? 'open' : ''}`}
+      onKeyDown={(ev) => open && ev.key === 'Escape' && (ev.stopPropagation(), setOpen(false))}
+      onMouseLeave={() => setOpen(false)}
+    >
       <Handles dir={data.dir} />
       <div className={`box-head ${n.status}`}>
         <span className="icon">
@@ -304,27 +328,22 @@ export function BoxNode({ data, selected }: NodeProps<MapNode>) {
         <AlertBadge n={n} />
       </div>
       <div className="box-chips">
-        {boxFirst(n).map((c) => (
+        {boxFirst(n).map(chip)}
+        {more.length > 0 && (
           <button
-            key={c.name}
-            className="link-chip nodrag"
+            className="more link nodrag"
             tabIndex={-1}
-            title={`${c.name}${c.count > 1 ? `, ${plural(c.count, 'service')}` : ''}: show it`}
+            aria-expanded={open}
             onClick={(ev) => {
               ev.stopPropagation();
-              data.onChip?.(c.node_id);
+              setOpen(!open);
             }}
           >
-            <span>{c.name}</span>
-            {c.count > 1 && <small>{c.count}</small>}
-          </button>
-        ))}
-        {more.length > 0 && (
-          <span className="more" title={more.map((c) => c.name).join(', ')}>
             +{more.length} more
-          </span>
+          </button>
         )}
       </div>
+      {open && <div className="box-more nodrag nowheel">{more.map(chip)}</div>}
     </div>
   );
 }
