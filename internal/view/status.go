@@ -20,7 +20,8 @@ const (
 
 var rank = map[string]int{StatusDown: 3, StatusDegraded: 2, StatusStale: 1, StatusHealthy: 0}
 
-func worst(a, b string) string {
+// Worst is the worse of two statuses.
+func Worst(a, b string) string {
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -95,9 +96,9 @@ func Evaluate(g *Graph, s live.Snapshot, retireAfter time.Duration) *Health {
 		}
 		for _, a := range h.Alerts[id] {
 			if a.Severity == "critical" {
-				st = worst(st, StatusDown)
+				st = Worst(st, StatusDown)
 			} else {
-				st = worst(st, StatusDegraded)
+				st = Worst(st, StatusDegraded)
 			}
 		}
 		h.Own[id] = st

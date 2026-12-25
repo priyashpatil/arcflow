@@ -600,6 +600,9 @@ func TestArchitectureLens(t *testing.T) {
 			{Network: "lab", Host: "web-1", Key: "systemd/web-1/systemd-resolved.service", Kind: "systemd", Name: "systemd-resolved.service"},
 			{Network: "lab", Host: "db-1", Key: "process/db-1/docker", Kind: "process", Name: "docker"},
 			{Network: "lab", Host: "db-1", Key: "systemd/db-1/backup.service", Kind: "systemd", Name: "backup.service"},
+			// Scrapes an app port outside the plumbing ports.
+			{Network: "lab", Host: "db-1", Key: "systemd/db-1/prometheus.service", Kind: "systemd", Name: "prometheus.service", Endpoints: []string{"lab/10.0.0.31/tcp/9090"}},
+			{Network: "lab", Host: "db-1", Key: "systemd/db-1/epmd.service", Kind: "systemd", Name: "epmd.service", Endpoints: []string{"lab/10.0.0.31/tcp/4369"}},
 		},
 		Conns: []topology.Conn{
 			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.11", Port: 8080, Client: "vpn"},
@@ -616,6 +619,10 @@ func TestArchitectureLens(t *testing.T) {
 			{Network: "lab", Host: "web-1", Workload: "container/web-1/3f9a1c2b7d8e", Proto: "tcp", Direction: "outbound", Peer: "compose/shop/api", PeerHost: "web-1", Port: 8080},
 			{Network: "lab", Host: "web-1", Workload: "systemd/web-1/systemd-resolved.service", Proto: "udp", Direction: "outbound", Peer: "10.0.0.53", Port: 53},
 			{Network: "lab", Host: "db-1", Workload: "process/db-1/docker", Proto: "tcp", Direction: "outbound", Peer: "public", Port: 443},
+			{Network: "lab", Host: "db-1", Workload: "systemd/db-1/prometheus.service", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.11", Port: 8080},
+			{Network: "lab", Host: "web-1", Workload: "compose/shop/api", Proto: "tcp", Direction: "outbound", Peer: "10.0.0.31", Port: 4369},
+			// A store known only by its address, behind the gateway.
+			{Network: "lab", Host: "gw-1", Workload: "clients/vpn-clients", Proto: "tcp", Direction: "forwarded", Peer: "10.0.0.90", Port: 8200, Client: "vpn"},
 		},
 	}
 	links, err := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil).Apply(context.Background(), st, time.Now())
@@ -623,7 +630,19 @@ func TestArchitectureLens(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := load(t, pool)
-	h := Evaluate(g, snapshot(g, links), 0)
+	snap := snapshot(g, links)
+	before, err := Build(g, Evaluate(g, snap, 0), Request{Lens: LensArchitecture, Parent: g.Networks[0].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alertsBefore := map[string]int{}
+	for _, n := range before.Nodes {
+		alertsBefore[n.Name] = n.AlertCount
+	}
+	// An alert on the database host shows on the cards that run there.
+	snap.Alerts = append(slices.Clone(snap.Alerts), live.Alert{ID: "disk", Name: "DiskFillingUp", Severity: "warning",
+		Labels: map[string]string{"network": "lab", "host": "db-1"}})
+	h := Evaluate(g, snap, 0)
 	top, err := Build(g, h, Request{Lens: LensArchitecture, Parent: g.Networks[0].ID})
 	if err != nil {
 		t.Fatal(err)
@@ -638,22 +657,26 @@ func TestArchitectureLens(t *testing.T) {
 		}
 		name[n.ID], roles[n.Name], captions[n.Name], plumbing[n.Name] = n.Name, n.Role, n.Attributes["caption"], n.Plumbing
 	}
-	wantRoles := map[string]string{"VPN clients": "entry", "Internet clients": "entry", "haproxy.service": "edge", "gw-1": "edge",
-		"edge-proxy": "edge", "shop": "apps", "db": "data", "node_exporter.service": "apps", "outside": "external",
-		"redis-client.service": "apps", "shop-worker": "apps"}
+	wantRoles := map[string]string{"VPN clients": "entry", "Internet clients": "entry", "haproxy": "edge", "gw-1": "edge",
+		"edge-proxy": "edge", "shop": "apps", "db": "data", "node_exporter": "apps", "outside": "external",
+		"redis-client": "apps", "shop-worker": "apps", "prometheus": "apps", "secrets :8200": "data"}
 	if !maps.Equal(roles, wantRoles) {
 		t.Errorf("roles %v, want %v", roles, wantRoles)
 	}
 	if captions["gw-1"] != "gateway" || captions["db"] != "database" || captions["shop"] != "app · 2 services" ||
-		captions["edge-proxy"] != "proxy · ×2 hosts" {
+		captions["edge-proxy"] != "proxy · ×2 hosts" || captions["secrets :8200"] != "10.0.0.90" || captions["prometheus"] != "monitoring" {
 		t.Errorf("captions %v", captions)
 	}
-	if !plumbing["node_exporter.service"] || plumbing["shop"] || plumbing["edge-proxy"] {
-		t.Errorf("plumbing cards %v, want only node_exporter.service", plumbing)
+	if !plumbing["node_exporter"] || !plumbing["prometheus"] || plumbing["shop"] || plumbing["edge-proxy"] {
+		t.Errorf("plumbing cards %v, want only node_exporter and prometheus", plumbing)
 	}
 	for _, n := range top.Nodes {
 		if n.Name == "edge-proxy" && len(n.Members) != 2 {
 			t.Errorf("edge-proxy stands for %v, want both hosts' containers", n.Members)
+		}
+		onDB := n.Name == "db" || n.Name == "edge-proxy" || n.Name == "node_exporter" || n.Name == "prometheus"
+		if added := n.AlertCount - alertsBefore[n.Name]; added != map[bool]int{true: 1}[onDB] || onDB && n.Status != StatusDegraded {
+			t.Errorf("%s is %s with %d more alerts; only the cards on db-1 carry its alert", n.Name, n.Status, added)
 		}
 	}
 	if shop := find(t, top, "group:lab/shop"); len(shop.Members) != 3 {
@@ -664,9 +687,10 @@ func TestArchitectureLens(t *testing.T) {
 		got[name[e.Source]+" -> "+name[e.Target]] = strings.Join(e.Hidden, ",")
 	}
 	want := map[string]string{
-		"VPN clients -> gw-1": "", "gw-1 -> shop": "", "gw-1 -> db": "", "VPN clients -> haproxy.service": "",
-		"shop -> db": "", "shop -> node_exporter.service": "monitoring", "shop -> outside": "",
-		"redis-client.service -> shop": "", "Internet clients -> edge-proxy": "", "shop-worker -> shop": "",
+		"VPN clients -> gw-1": "", "gw-1 -> shop": "", "gw-1 -> db": "", "VPN clients -> haproxy": "",
+		"shop -> db": "", "shop -> node_exporter": "monitoring", "shop -> outside": "",
+		"redis-client -> shop": "", "Internet clients -> edge-proxy": "", "shop-worker -> shop": "",
+		"prometheus -> shop": "monitoring", "gw-1 -> secrets :8200": "",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("links %v, want %v", got, want)

@@ -61,13 +61,46 @@ var noise = set("modemmanager", "apport", "apt", "apt-get", "apt-daily", "apt-da
 	"sysstat-summary", "ua-timer", "ubuntu-advantage", "snap", "thermald", "upower", "accounts-daemon", "atd", "anacron",
 	"run-parts", "sh", "bash", "sudo", "sleep", "curl", "wget", "git", "ssh-agent", "tailscaled", "wpa-supplicant",
 	"qemu-guest-agent", "rpcbind", "lxcfs", "iscsid", "dm-event", "lvm2-monitor", "kmod", "rsync", "pollinate",
-	"certbot", "droplet-agent", "do-agent", "amazon-ssm-agent", "google-guest-agent", "google-osconfig-agent", "waagent")
+	"certbot", "droplet-agent", "droplet-agent-update", "do-agent", "amazon-ssm-agent", "google-guest-agent",
+	"google-osconfig-agent", "waagent", "epmd", "coredns")
 
 // agents ship metrics, logs or traces, as exporters do: their cards and
 // links are plumbing.
 var agents = set("cadvisor", "promtail", "fluent-bit", "fluentd", "telegraf", "alloy", "grafana-agent", "vector",
 	"filebeat", "metricbeat", "auditbeat", "otelcol", "otelcol-contrib", "otel-collector", "datadog-agent",
 	"newrelic-infra", "vmagent", "collectd", "netdata", "zabbix-agent", "zabbix-agent2")
+
+// scrapers collect and act on metrics: what they reach, on any port, is
+// plumbing, as are an agent's links.
+var scrapers = set("prometheus", "victoriametrics", "victoria-metrics", "vmagent", "vmalert", "vmauth", "alertmanager",
+	"thanos", "mimir", "cortex", "grafana-agent", "alloy", "otelcol", "otelcol-contrib", "otel-collector", "telegraf",
+	"datadog-agent", "zabbix-server", "zabbix-proxy", "netdata", "blackbox-exporter", "uptime-kuma", "gatus")
+
+// monitors says a workload scrapes or ships metrics, by name or image.
+func monitors(n *GNode) bool {
+	if n == nil || n.Type != "workload" {
+		return false
+	}
+	for _, s := range []string{baseName(n.Name), baseName(n.Attrs["image"])} {
+		if scrapers[s] || agents[s] {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanName is a workload's name as the architecture lens shows it: without
+// a unit suffix such as ".service" or hash words such as a deploy tool's
+// commit, or its image's name when the name is only a hash.
+func CleanName(name, image string) string {
+	for _, suffix := range []string{".service", ".socket", ".timer"} {
+		name = strings.TrimSuffix(name, suffix)
+	}
+	if words := slices.DeleteFunc(strings.Split(name, "-"), isHash); len(words) > 0 {
+		return strings.Join(words, "-")
+	}
+	return cmp.Or(baseName(image), name)
+}
 
 // unit is one card of the architecture lens: a group with the workloads it
 // holds, the same-named workloads across hosts, a gateway host, a device,
@@ -76,13 +109,13 @@ type unit struct {
 	v       *vnode
 	members []*GNode
 	data    string // the data store kind, for one
+	port    int    // the data port a device is reached on, which names it
 	agent   bool   // an exporter or agent: its links are plumbing
 	role    string
 }
 
-// archName is a card's name: a display name set on it, else its name
-// without hash words, such as a deploy tool's commit suffix, or its image's
-// when the name is only a hash.
+// archName is a card's name: a display name set on it, else a workload's
+// CleanName.
 func (b *builder) archName(n *GNode) string {
 	if s := b.g.Override("node", n.Key, "display_name"); s != "" {
 		return s
@@ -90,10 +123,7 @@ func (b *builder) archName(n *GNode) string {
 	if n.Type != "workload" {
 		return n.Name
 	}
-	if words := slices.DeleteFunc(strings.Split(n.Name, "-"), isHash); len(words) > 0 {
-		return strings.Join(words, "-")
-	}
-	return cmp.Or(baseName(n.Attrs["image"]), n.Name)
+	return CleanName(n.Name, n.Attrs["image"])
 }
 
 type archLink struct {
@@ -222,7 +252,17 @@ func (b *builder) architecture(net *GNode) *Topology {
 			}
 		case "workload":
 			add(c, []*GNode{c}, dataKind(c))
-		case "device", "external":
+		case "device":
+			// One reached on a data port is that store, such as a secrets
+			// store known only by its address.
+			u := add(c, []*GNode{c}, "")
+			for _, p := range slices.Sorted(slices.Values(inPorts[c.ID])) {
+				if k := dataPorts[p]; k != "" {
+					u.data, u.port = k, p
+					break
+				}
+			}
+		case "external":
 			add(c, []*GNode{c}, "")
 		}
 	}
@@ -294,7 +334,7 @@ func (b *builder) architecture(net *GNode) *Topology {
 		l.ports[port] = true
 		if k := b.req.Plumbing[e.Port]; k != "" && e.Proto != "unix" {
 			l.kinds[k] = true
-		} else if src.agent || dst.agent {
+		} else if src.agent || dst.agent || monitors(g.Nodes[e.From]) {
 			l.kinds["monitoring"] = true
 		} else {
 			l.plumbing = false
@@ -426,12 +466,20 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node 
 		out.Type = "stub"
 		return out
 	}
+	if u.port != 0 && b.g.Override("node", n.Key, "display_name") == "" {
+		out.Name = u.data + " :" + strconv.Itoa(u.port)
+	}
 	var alerts alertSum
-	proxy := false
+	proxy, monitor := false, false
 	for _, m := range u.members {
 		out.Members = append(out.Members, m.ID)
 		alerts = alerts.add(b.alertsOn(m, false))
 		proxy = proxy || category(m) == "proxy"
+		monitor = monitor || monitors(m)
+	}
+	// A card shows its hosts' alerts too, as a full disk on a database host.
+	for _, h := range b.unitHosts(u) {
+		alerts = alerts.add(b.alertsOn(h, false))
 	}
 	out.AlertCount, out.AlertSeverity = alerts.count, alerts.severity
 	gateway := false
@@ -443,13 +491,15 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node 
 		out.Attributes["caption"] = "clients"
 	case n.Type == "external":
 		out.Attributes["caption"] = cmp.Or(n.Attrs["org"], "outside")
-	case u.data != "":
+	case u.data != "" && u.port == 0:
 		out.Attributes["caption"], out.Category = u.data, "database"
 	case n.Type == "host" && gateway:
 		out.Attributes["caption"] = "gateway"
+	case u.port != 0:
+		out.Attributes["caption"] = n.Name
 	case n.Type == "host" || n.Type == "device":
 		out.Attributes["caption"] = n.Type
-	case u.agent:
+	case u.agent || monitor && n.Type == "workload":
 		out.Attributes["caption"] = "monitoring"
 	case proxy:
 		out.Attributes["caption"], out.Category = "proxy", "proxy"
@@ -482,8 +532,9 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node 
 	return out
 }
 
-// unitStatus is a card's health: the worst of what it stands for, a host's
-// own for a host, which stands for none of its workloads here.
+// unitStatus is a card's health: the worst of what it stands for and of
+// the hosts it runs on, a host's own for a host, which stands for none of
+// its workloads here.
 func (b *builder) unitStatus(u *unit) string {
 	if u.v.stub {
 		return b.agg(u.v.g)
@@ -493,10 +544,35 @@ func (b *builder) unitStatus(u *unit) string {
 		switch {
 		case b.h.Retired[m.ID]:
 		case m.Type == "workload" || m.Type == "device" || m.Type == "external":
-			s = worst(s, b.agg(m))
+			s = Worst(s, b.agg(m))
 		default:
-			s = worst(s, cmp.Or(b.h.Own[m.ID], StatusHealthy))
+			s = Worst(s, cmp.Or(b.h.Own[m.ID], StatusHealthy))
 		}
 	}
+	for _, h := range b.unitHosts(u) {
+		s = Worst(s, cmp.Or(b.h.Own[h.ID], StatusHealthy))
+	}
 	return s
+}
+
+// unitHosts lists the hosts a card's workloads run on, once each, leaving
+// out retired ones and the card's own host members.
+func (b *builder) unitHosts(u *unit) []*GNode {
+	var out []*GNode
+	seen := map[uuid.UUID]bool{}
+	for _, m := range u.members {
+		seen[m.ID] = seen[m.ID] || m.Type == "host"
+	}
+	for _, m := range u.members {
+		if m.Type != "workload" {
+			continue
+		}
+		for _, h := range b.hostsUnder(m) {
+			if !seen[h.ID] && !b.h.Retired[h.ID] {
+				seen[h.ID] = true
+				out = append(out, h)
+			}
+		}
+	}
+	return out
 }
