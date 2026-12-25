@@ -34,18 +34,23 @@ type Health struct {
 	// Retired nodes have been stale and unseen for the retire period, as a
 	// host that was shut down for good: their own cards stay stale, but they
 	// no longer count toward their parents' status.
-	Retired  map[uuid.UUID]bool
+	Retired map[uuid.UUID]bool
+	// Unseen workloads are ones discovery stopped reporting: stale on their
+	// own cards, but a stopped unit or a replaced container says nothing of
+	// its host, group, or network, so they don't count toward those.
+	Unseen   map[uuid.UUID]bool
 	Alerts   map[uuid.UUID][]live.Alert
 	Unplaced []live.Alert
 	Live     live.Snapshot
 }
 
 // Evaluate places alerts and derives each node's own status from a live
-// snapshot. A stale host or device last seen more than retireAfter before
-// the snapshot is retired, and so is a workload all of whose hosts are;
-// zero retires nothing.
+// snapshot. A workload is stale when all its hosts are, or when discovery
+// hasn't seen it for Unseen before the snapshot. A stale host or device
+// last seen more than retireAfter before the snapshot is retired, and so
+// is a workload all of whose hosts are; zero retires nothing.
 func Evaluate(g *Graph, s live.Snapshot, retireAfter time.Duration) *Health {
-	h := &Health{Own: map[uuid.UUID]string{}, Retired: map[uuid.UUID]bool{}, Alerts: map[uuid.UUID][]live.Alert{}, Live: s}
+	h := &Health{Own: map[uuid.UUID]string{}, Retired: map[uuid.UUID]bool{}, Unseen: map[uuid.UUID]bool{}, Alerts: map[uuid.UUID][]live.Alert{}, Live: s}
 	stale := map[uuid.UUID]bool{}
 	for _, n := range g.Nodes {
 		switch n.Type {
@@ -64,7 +69,8 @@ func Evaluate(g *Graph, s live.Snapshot, retireAfter time.Duration) *Health {
 			for _, host := range hosts {
 				all = all && stale[host.ID]
 			}
-			stale[n.ID] = all
+			h.Unseen[n.ID] = !s.At.IsZero() && n.LastSeen.Before(s.At.Add(-Unseen))
+			stale[n.ID] = all || h.Unseen[n.ID]
 		}
 	}
 	if retireAfter > 0 && !s.At.IsZero() {

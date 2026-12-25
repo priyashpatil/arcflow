@@ -829,7 +829,7 @@ func (b *builder) agg(n *GNode) string {
 	}
 	if n.Type == "network" || n.Type == "group" || n.Type == "host" {
 		for _, c := range b.lensChildren(&vnode{g: n}) {
-			if !b.h.Retired[c.ID] {
+			if !b.h.Retired[c.ID] && !b.h.Unseen[c.ID] {
 				s = Worst(s, b.agg(c))
 			}
 		}

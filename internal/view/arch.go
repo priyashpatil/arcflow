@@ -596,14 +596,22 @@ func (b *builder) unitStatus(u *unit) string {
 		return b.agg(u.v.g)
 	}
 	s := StatusHealthy
+	// A card all of whose workloads discovery stopped reporting is stale;
+	// otherwise the ones still running speak for it.
+	unseen := 0
 	for _, m := range u.members {
 		switch {
+		case b.h.Unseen[m.ID]:
+			unseen++
 		case b.h.Retired[m.ID]:
 		case m.Type == "workload" || m.Type == "device" || m.Type == "external":
 			s = Worst(s, b.agg(m))
 		default:
 			s = Worst(s, cmp.Or(b.h.Own[m.ID], StatusHealthy))
 		}
+	}
+	if unseen > 0 && unseen == len(u.members) {
+		s = Worst(s, StatusStale)
 	}
 	for _, h := range b.unitHosts(u) {
 		s = Worst(s, cmp.Or(b.h.Own[h.ID], StatusHealthy))

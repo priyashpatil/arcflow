@@ -568,6 +568,61 @@ func TestReplacedContainerLeaves(t *testing.T) {
 	}
 }
 
+// Instances that ran side by side with a newer one and then stopped leave
+// the map while it runs, and a workload discovery no longer reports reads
+// stale on its own card without making its host stale.
+func TestUnseenWorkloads(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 24 * time.Hour}, nil)
+	now := time.Now()
+	api := func(hash string) topology.Workload {
+		return topology.Workload{Network: "lab", Host: "web-1", Key: "container/web-1/api-" + hash, Kind: "container",
+			Name: "api-" + hash, Image: "ghcr.io/example/api:" + hash}
+	}
+	job := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/report.service", Kind: "systemd", Name: "report.service"}
+	apply := func(at time.Time, ws ...topology.Workload) {
+		st := structure()
+		st.Workloads = append(st.Workloads, ws...)
+		if _, err := s.Apply(ctx, st, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two old instances run, a new one starts beside them, then only the
+	// new one is reported.
+	apply(now.Add(-40*time.Minute), api("0a1b2c3"), api("1b2c3d4"), job)
+	apply(now.Add(-34*time.Minute), api("0a1b2c3"), api("1b2c3d4"), api("2c3d4e5"), job)
+	apply(now.Add(-time.Minute), api("2c3d4e5"))
+	g := load(t, pool)
+	for hash, want := range map[string]bool{"0a1b2c3": false, "1b2c3d4": false, "2c3d4e5": true} {
+		if got := g.ByKey["workload:lab/container/web-1/api-"+hash] != nil; got != want {
+			t.Errorf("container api-%s on the map: %v, want %v", hash, got, want)
+		}
+	}
+	snap := snapshot(g, nil)
+	snap.At = now
+	w := g.ByKey["workload:lab/systemd/web-1/report.service"]
+	h := Evaluate(g, snap, time.Hour)
+	if h.Own[w.ID] != StatusStale || !h.Unseen[w.ID] {
+		t.Errorf("unseen workload: %s, unseen %v; want stale and unseen", h.Own[w.ID], h.Unseen[w.ID])
+	}
+	if h.Own[g.ByKey["workload:lab/container/web-1/api-2c3d4e5"].ID] != StatusHealthy {
+		t.Error("the running instance is not healthy")
+	}
+	// The stopped unit reads stale on its own card only: its host is fine.
+	top, err := Build(g, h, Request{Lens: LensHost, Depth: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, top, "workload:lab/systemd/web-1/report.service"); n.Status != StatusStale {
+		t.Errorf("stopped unit's card is %s, want stale", n.Status)
+	}
+	// Degraded by the snapshot's alert on its compose app, but not stale.
+	if n := find(t, top, "host:lab/web-1"); n.Status == StatusStale {
+		t.Error("the host of a stopped unit reads stale")
+	}
+}
+
 func TestImageTag(t *testing.T) {
 	for image, want := range map[string]string{
 		"ghcr.io/example/api:1.4":                 "1.4",

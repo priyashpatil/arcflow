@@ -267,6 +267,7 @@ function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay
           <h2>{node.name}</h2>
           <div className="sub">
             {typeName(node)} <Status value={node.status} />
+            {node.status === 'stale' && d && <span className="muted"> · last seen {fmtTime(d.last_seen_at)}</span>}
           </div>
         </div>
       </header>

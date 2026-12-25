@@ -106,7 +106,8 @@ web app and API clients. Auth and secrets are covered in
 - Status, worst first: `down` (a firing alert with `severity="critical"`),
   `degraded` (any other firing alert; `severity="none"` alerts such as
   Watchdog are ignored), `stale` (its exporter target is
-  `up == 0`, or no data for 3 live polls), else `healthy`.
+  `up == 0`, no data for 3 live polls, or, on a workload's own card,
+  discovery hasn't reported it for 10 minutes), else `healthy`.
 - A firing alert goes on the node its own labels name: `workload` (with
   `network`, or unique across networks); Kubernetes `namespace` plus
   `deployment`, `statefulset`, or `daemonset`, which build the workload key;
