@@ -226,6 +226,13 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
   // The architecture lens hides plumbing links until asked to show them.
   const arch = lens === 'architecture';
   const [showHidden, setShowHidden] = useState(false);
+  // What a lens switch did to the cards opened in place, said for a while.
+  const [lensNote, setLensNote] = useState<string>();
+  useEffect(() => {
+    if (!lensNote) return;
+    const t = setTimeout(() => setLensNote(undefined), 10000);
+    return () => clearTimeout(t);
+  }, [lensNote]);
   // Replay without to ends at the minute it began, kept while it lasts; a
   // picked frame writes that end down, so the link replays the same frames.
   const began = useRef<string>(undefined);
@@ -642,11 +649,26 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
                     // it, as a shared link does. The architecture lens shows
                     // one network: the one open in place, if any.
                     opened.current = search.select;
-                    set(
-                      l === 'architecture'
-                        ? { lens: l, parent: data?.path?.[0]?.node_id ?? inPlace(data?.nodes)[0]?.node_id, expand: undefined, orgs: undefined }
-                        : { lens: l, parent: data?.path?.[0]?.node_id },
+                    if (l === 'architecture') {
+                      setLensNote(undefined);
+                      set({ lens: l, parent: data?.path?.[0]?.node_id ?? inPlace(data?.nodes)[0]?.node_id, expand: undefined, orgs: undefined });
+                      return;
+                    }
+                    // Cards opened in place stay open where the new lens has
+                    // them: Hosts has no groups and opens only hosts.
+                    const types = l === 'host' ? ['network', 'host'] : ['network', 'group', 'host', 'workload'];
+                    const byId = new Map((data?.nodes ?? []).map((n) => [n.node_id, n]));
+                    const keep = expand.filter((id) => types.includes(byId.get(id)?.type ?? ''));
+                    const closed = expand.length - keep.length;
+                    const names = keep.map((id) => byId.get(id)!.name).join(', ');
+                    setLensNote(
+                      !closed
+                        ? undefined
+                        : keep.length
+                          ? `Kept ${names} open; closed ${closed} that ${lensNames[l]} doesn't show.`
+                          : `Closed ${plural(closed, 'opened card')}: ${lensNames[l]} doesn't show ${closed === 1 ? 'it' : 'them'}.`,
                     );
+                    set({ lens: l, parent: data?.path?.[0]?.node_id, expand: keep.length ? keep.join(',') : undefined });
                   }}
                 >
                   {lensNames[l]}
@@ -715,6 +737,11 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               </div>
             )}
             {fresh?.truncated && <div className="banner">Showing the first 500 nodes; see New nodes for the rest.</div>}
+            {lensNote && (
+              <div className="banner" role="status">
+                {lensNote}
+              </div>
+            )}
             {data?.warming && <div className="banner">Loading traffic and health: the server's first poll isn't in yet.</div>}
             {noData && <div className="banner">No data at this moment: no exporter reported.</div>}
             {folded?.hidden && (folded.hidden.links > 0 || folded.hidden.cards > 0) && (
