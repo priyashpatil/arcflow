@@ -231,7 +231,10 @@ const kind = (n: Node, lens: Lens, framed: boolean) => {
   const tag = n.attributes?.tag;
   if (k && tag) return `${workloadKinds[k] ?? k} · ${/^[0-9a-f]{12,}$/i.test(tag) ? tag.slice(0, 7) : midTrim(tag, 14)}`;
   const started = n.attributes?.started;
-  if (k && started) return `started ${fmtClock(started, { bare: true, day: Date.now() - Date.parse(started) > 20 * 3600_000 })}`;
+  // The time it started, or the day once older than a day, to fit the card.
+  const old = started && Date.now() - Date.parse(started) > 20 * 3600_000;
+  const when = started && (old ? new Date(started).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : fmtClock(started, { bare: true }));
+  if (k && when) return `${workloadKinds[k] ?? k} · ${when}`;
   if (k) return `workload · ${workloadKinds[k] ?? k}`;
   const o = n.attributes?.org;
   return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;
