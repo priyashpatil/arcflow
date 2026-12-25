@@ -172,9 +172,18 @@ FROM input i
 WHERE p.workload_id = i.workload_id AND p.host_id = i.host_id
   AND p.last_seen_at < sqlc.arg(now)::timestamptz - interval '5 minutes';
 
+-- name: MarkScheduled :exec
+-- Records that a timer starts each of the given workloads, keeping them on
+-- the map, and back on it, while the timer exists.
+UPDATE nodes SET scheduled_seen_at = sqlc.arg(now)::timestamptz, archived_at = NULL
+WHERE key = ANY(sqlc.arg(keys)::text[]) AND type = 'workload'
+  AND (archived_at IS NOT NULL OR scheduled_seen_at IS NULL
+       OR scheduled_seen_at < sqlc.arg(now)::timestamptz - interval '5 minutes');
+
 -- name: ArchiveUnseenNodes :execrows
 UPDATE nodes SET archived_at = sqlc.arg(now)::timestamptz
-WHERE archived_at IS NULL AND last_seen_at < sqlc.arg(before)::timestamptz;
+WHERE archived_at IS NULL AND last_seen_at < sqlc.arg(before)::timestamptz
+  AND (scheduled_seen_at IS NULL OR scheduled_seen_at < sqlc.arg(before)::timestamptz);
 
 -- name: ArchiveUnseenEdges :execrows
 UPDATE edges SET archived_at = sqlc.arg(now)::timestamptz
@@ -194,11 +203,12 @@ DELETE FROM nodes WHERE archived_at < sqlc.arg(before)::timestamptz
   AND NOT EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = nodes.id);
 
 -- name: NodesAt :many
-SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at
+SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, scheduled_seen_at
 FROM nodes
 WHERE first_seen_at <= sqlc.arg(at)::timestamptz
   AND (archived_at IS NULL OR archived_at > sqlc.arg(at)::timestamptz)
-  AND last_seen_at >= sqlc.arg(at)::timestamptz - sqlc.arg(seen_within)::interval
+  AND (last_seen_at >= sqlc.arg(at)::timestamptz - sqlc.arg(seen_within)::interval
+       OR scheduled_seen_at >= sqlc.arg(at)::timestamptz - sqlc.arg(seen_within)::interval)
 ORDER BY key;
 
 -- name: EdgesAt :many

@@ -27,6 +27,7 @@ type GNode struct {
 	Endpoints []string
 	FirstSeen time.Time
 	LastSeen  time.Time
+	Scheduled time.Time // when a timer that starts it was last reported; zero for none
 }
 
 // GEdge is one stored edge.
@@ -97,6 +98,9 @@ func Load(ctx context.Context, q *db.Queries, at time.Time, seenWithin time.Dura
 	}
 	for _, n := range nodes { // in key order
 		gn := &GNode{ID: n.ID, Key: n.Key, Type: n.Type, Name: n.Name, Endpoints: n.Endpoints, FirstSeen: n.FirstSeenAt, LastSeen: n.LastSeenAt}
+		if n.ScheduledSeenAt != nil {
+			gn.Scheduled = *n.ScheduledSeenAt
+		}
 		if n.ParentID.Valid {
 			gn.ParentID = n.ParentID.UUID
 		}

@@ -720,8 +720,46 @@ func (b *builder) node(v *vnode) Node {
 		}
 		n.Attributes["zone"] = z
 	}
+	if v.g.Type == "workload" && !v.stub {
+		n.Attributes = b.idle(n.Attributes, []*GNode{v.g})
+	}
 	n.Collapsed = !v.expanded && n.ChildCount > 0
 	return n
+}
+
+// idle adds to attrs, a copy when it adds anything, what the workloads ws
+// stand for are doing when none of them runs: stopped, when discovery last
+// saw any of them, once all are unseen; else last_run, when all are unseen
+// or scheduled and a timer starts at least one.
+func (b *builder) idle(attrs map[string]string, ws []*GNode) map[string]string {
+	var last time.Time
+	unseen, scheduled := 0, 0
+	for _, w := range ws {
+		switch {
+		case b.h.Unseen[w.ID]:
+			unseen++
+		case b.h.Scheduled[w.ID]:
+			scheduled++
+		default:
+			continue
+		}
+		if w.LastSeen.After(last) {
+			last = w.LastSeen
+		}
+	}
+	key := "stopped"
+	switch {
+	case len(ws) == 0 || unseen+scheduled < len(ws):
+		return attrs
+	case scheduled > 0:
+		key = "last_run"
+	}
+	attrs = maps.Clone(attrs)
+	if attrs == nil {
+		attrs = map[string]string{}
+	}
+	attrs[key] = last.UTC().Format(time.RFC3339)
+	return attrs
 }
 
 // zone is the zone a group, workload or device sits in, as a host's zone

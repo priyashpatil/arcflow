@@ -71,16 +71,17 @@ type EdgeHost struct {
 }
 
 type Node struct {
-	ID          uuid.UUID
-	Key         string
-	Type        string
-	ParentID    uuid.NullUUID
-	Name        string
-	Attributes  json.RawMessage
-	Endpoints   []string
-	FirstSeenAt time.Time
-	LastSeenAt  time.Time
-	ArchivedAt  *time.Time
+	ID              uuid.UUID
+	Key             string
+	Type            string
+	ParentID        uuid.NullUUID
+	Name            string
+	Attributes      json.RawMessage
+	Endpoints       []string
+	FirstSeenAt     time.Time
+	LastSeenAt      time.Time
+	ArchivedAt      *time.Time
+	ScheduledSeenAt *time.Time
 }
 
 type Override struct {

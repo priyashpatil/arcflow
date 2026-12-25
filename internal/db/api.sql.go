@@ -252,7 +252,7 @@ func (q *Queries) GetEdge(ctx context.Context, id uuid.UUID) (Edge, error) {
 }
 
 const getNode = `-- name: GetNode :one
-SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at FROM nodes WHERE id = $1
+SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at, scheduled_seen_at FROM nodes WHERE id = $1
 `
 
 func (q *Queries) GetNode(ctx context.Context, id uuid.UUID) (Node, error) {
@@ -269,12 +269,13 @@ func (q *Queries) GetNode(ctx context.Context, id uuid.UUID) (Node, error) {
 		&i.FirstSeenAt,
 		&i.LastSeenAt,
 		&i.ArchivedAt,
+		&i.ScheduledSeenAt,
 	)
 	return i, err
 }
 
 const getNodeByKey = `-- name: GetNodeByKey :one
-SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at FROM nodes WHERE key = $1
+SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at, scheduled_seen_at FROM nodes WHERE key = $1
 `
 
 func (q *Queries) GetNodeByKey(ctx context.Context, key string) (Node, error) {
@@ -291,6 +292,7 @@ func (q *Queries) GetNodeByKey(ctx context.Context, key string) (Node, error) {
 		&i.FirstSeenAt,
 		&i.LastSeenAt,
 		&i.ArchivedAt,
+		&i.ScheduledSeenAt,
 	)
 	return i, err
 }
@@ -594,7 +596,7 @@ func (q *Queries) ListDatasources(ctx context.Context, arg ListDatasourcesParams
 }
 
 const listNewNodes = `-- name: ListNewNodes :many
-SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at FROM nodes
+SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at, scheduled_seen_at FROM nodes
 WHERE first_seen_at > $1::timestamptz
   AND (first_seen_at, id) > ($2::timestamptz, $3::uuid)
   AND ($4::text = '' OR type = $4::text)
@@ -638,6 +640,7 @@ func (q *Queries) ListNewNodes(ctx context.Context, arg ListNewNodesParams) ([]N
 			&i.FirstSeenAt,
 			&i.LastSeenAt,
 			&i.ArchivedAt,
+			&i.ScheduledSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -650,7 +653,7 @@ func (q *Queries) ListNewNodes(ctx context.Context, arg ListNewNodesParams) ([]N
 }
 
 const listNodes = `-- name: ListNodes :many
-SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at FROM nodes
+SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, archived_at, scheduled_seen_at FROM nodes
 WHERE key > $1::text
   AND ($2::text = '' OR type = $2::text)
   AND ($3::uuid IS NULL OR parent_id = $3::uuid)
@@ -702,6 +705,7 @@ func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]Node, e
 			&i.FirstSeenAt,
 			&i.LastSeenAt,
 			&i.ArchivedAt,
+			&i.ScheduledSeenAt,
 		); err != nil {
 			return nil, err
 		}

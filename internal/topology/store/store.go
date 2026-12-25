@@ -198,6 +198,15 @@ func apply(ctx context.Context, q *db.Queries, st topology.Structure, ranges *ip
 			return nil, fmt.Errorf("upsert placements: %w", err)
 		}
 	}
+	if len(st.Triggers) > 0 {
+		p := db.MarkScheduledParams{Now: now}
+		for _, t := range st.Triggers {
+			p.Keys = append(p.Keys, workloadKey(t.Network, t.Workload))
+		}
+		if err := q.MarkScheduled(ctx, p); err != nil {
+			return nil, fmt.Errorf("mark scheduled: %w", err)
+		}
+	}
 
 	// Peers no node explains are named outside the network (see outside),
 	// or else are devices in it: a private address is something on the

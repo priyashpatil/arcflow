@@ -614,12 +614,84 @@ func TestUnseenWorkloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := find(t, top, "workload:lab/systemd/web-1/report.service"); n.Status != StatusStale {
-		t.Errorf("stopped unit's card is %s, want stale", n.Status)
+	if n := find(t, top, "workload:lab/systemd/web-1/report.service"); n.Status != StatusStale || n.Attributes["stopped"] != w.LastSeen.UTC().Format(time.RFC3339) {
+		t.Errorf("stopped unit's card is %s with %v, want stale with stopped", n.Status, n.Attributes)
 	}
 	// Degraded by the snapshot's alert on its compose app, but not stale.
 	if n := find(t, top, "host:lab/web-1"); n.Status == StatusStale {
 		t.Error("the host of a stopped unit reads stale")
+	}
+}
+
+// A unit a timer starts is idle between runs, not stopped: healthy, with
+// its last run, and kept past the archive window while the timer is
+// reported. A unit no timer starts stops and archives as before.
+func TestScheduledJobs(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := store.New(pool, store.Windows{ArchiveAfter: 24 * time.Hour, Retention: 72 * time.Hour}, nil)
+	now := time.Now()
+	backup := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/backup.service", Kind: "systemd", Name: "backup.service"}
+	report := topology.Workload{Network: "lab", Host: "web-1", Key: "systemd/web-1/report.service", Kind: "systemd", Name: "report.service"}
+	timer := topology.Trigger{Network: "lab", Host: "web-1", Workload: backup.Key}
+	apply := func(at time.Time, triggered bool, ws ...topology.Workload) {
+		st := structure()
+		st.Workloads = append(st.Workloads, ws...)
+		if triggered {
+			st.Triggers = []topology.Trigger{timer}
+		}
+		if _, err := s.Apply(ctx, st, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(now.Add(-30*time.Hour), true, backup, report)
+	apply(now.Add(-29*time.Hour), true)
+	apply(now.Add(-time.Minute), true)
+
+	var archived []string
+	rows, err := pool.Query(ctx, `SELECT key FROM nodes WHERE archived_at IS NOT NULL AND key LIKE 'workload:lab/systemd/web-1/%' ORDER BY key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var k string
+		rows.Scan(&k)
+		archived = append(archived, k)
+	}
+	if want := []string{"workload:lab/systemd/web-1/report.service"}; !slices.Equal(archived, want) {
+		t.Fatalf("archived %v, want %v", archived, want)
+	}
+
+	g := load(t, pool)
+	snap := snapshot(g, nil)
+	snap.At = now
+	h := Evaluate(g, snap, time.Hour)
+	w := g.ByKey["workload:lab/"+backup.Key]
+	if w == nil || h.Own[w.ID] != StatusHealthy || !h.Scheduled[w.ID] || h.Unseen[w.ID] {
+		t.Fatalf("scheduled job on the map %v, status %s; want healthy, scheduled, not unseen", w != nil, h.Own[w.ID])
+	}
+	top, err := Build(g, h, Request{Lens: LensHost, Depth: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, top, "workload:lab/"+backup.Key); n.Attributes["last_run"] != w.LastSeen.UTC().Format(time.RFC3339) || n.Attributes["stopped"] != "" {
+		t.Errorf("scheduled job's attributes %v, want last_run %s", n.Attributes, w.LastSeen.UTC().Format(time.RFC3339))
+	}
+
+	// The timer is gone: the unit is stopped, and archives with the window.
+	apply(now.Add(25*time.Hour), false)
+	snap.At = now.Add(time.Hour)
+	g, err = Load(ctx, db.New(pool), now.Add(time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = Evaluate(g, snap, time.Hour)
+	if w := g.ByKey["workload:lab/"+backup.Key]; w == nil || !h.Unseen[w.ID] || h.Own[w.ID] != StatusStale {
+		t.Errorf("job whose timer went: want on the map, unseen and stale an hour later")
+	}
+	var gone bool
+	if err := pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM nodes WHERE key = $1`, "workload:lab/"+backup.Key).Scan(&gone); err != nil || !gone {
+		t.Errorf("job whose timer went a day ago: archived %v, err %v", gone, err)
 	}
 }
 

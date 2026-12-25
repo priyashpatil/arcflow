@@ -77,6 +77,7 @@ func (q *Queries) ArchiveUnseenEdges(ctx context.Context, arg ArchiveUnseenEdges
 const archiveUnseenNodes = `-- name: ArchiveUnseenNodes :execrows
 UPDATE nodes SET archived_at = $1::timestamptz
 WHERE archived_at IS NULL AND last_seen_at < $2::timestamptz
+  AND (scheduled_seen_at IS NULL OR scheduled_seen_at < $2::timestamptz)
 `
 
 type ArchiveUnseenNodesParams struct {
@@ -308,12 +309,32 @@ func (q *Queries) LiveExternals(ctx context.Context) ([]LiveExternalsRow, error)
 	return items, nil
 }
 
+const markScheduled = `-- name: MarkScheduled :exec
+UPDATE nodes SET scheduled_seen_at = $1::timestamptz, archived_at = NULL
+WHERE key = ANY($2::text[]) AND type = 'workload'
+  AND (archived_at IS NOT NULL OR scheduled_seen_at IS NULL
+       OR scheduled_seen_at < $1::timestamptz - interval '5 minutes')
+`
+
+type MarkScheduledParams struct {
+	Now  time.Time
+	Keys []string
+}
+
+// Records that a timer starts each of the given workloads, keeping them on
+// the map, and back on it, while the timer exists.
+func (q *Queries) MarkScheduled(ctx context.Context, arg MarkScheduledParams) error {
+	_, err := q.db.Exec(ctx, markScheduled, arg.Now, arg.Keys)
+	return err
+}
+
 const nodesAt = `-- name: NodesAt :many
-SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at
+SELECT id, key, type, parent_id, name, attributes, endpoints, first_seen_at, last_seen_at, scheduled_seen_at
 FROM nodes
 WHERE first_seen_at <= $1::timestamptz
   AND (archived_at IS NULL OR archived_at > $1::timestamptz)
-  AND last_seen_at >= $1::timestamptz - $2::interval
+  AND (last_seen_at >= $1::timestamptz - $2::interval
+       OR scheduled_seen_at >= $1::timestamptz - $2::interval)
 ORDER BY key
 `
 
@@ -323,15 +344,16 @@ type NodesAtParams struct {
 }
 
 type NodesAtRow struct {
-	ID          uuid.UUID
-	Key         string
-	Type        string
-	ParentID    uuid.NullUUID
-	Name        string
-	Attributes  json.RawMessage
-	Endpoints   []string
-	FirstSeenAt time.Time
-	LastSeenAt  time.Time
+	ID              uuid.UUID
+	Key             string
+	Type            string
+	ParentID        uuid.NullUUID
+	Name            string
+	Attributes      json.RawMessage
+	Endpoints       []string
+	FirstSeenAt     time.Time
+	LastSeenAt      time.Time
+	ScheduledSeenAt *time.Time
 }
 
 func (q *Queries) NodesAt(ctx context.Context, arg NodesAtParams) ([]NodesAtRow, error) {
@@ -353,6 +375,7 @@ func (q *Queries) NodesAt(ctx context.Context, arg NodesAtParams) ([]NodesAtRow,
 			&i.Endpoints,
 			&i.FirstSeenAt,
 			&i.LastSeenAt,
+			&i.ScheduledSeenAt,
 		); err != nil {
 			return nil, err
 		}

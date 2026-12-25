@@ -38,19 +38,24 @@ type Health struct {
 	// Unseen workloads are ones discovery stopped reporting: stale on their
 	// own cards, but a stopped unit or a replaced container says nothing of
 	// its host, group, or network, so they don't count toward those.
-	Unseen   map[uuid.UUID]bool
-	Alerts   map[uuid.UUID][]live.Alert
-	Unplaced []live.Alert
-	Live     live.Snapshot
+	Unseen map[uuid.UUID]bool
+	// Scheduled workloads are ones a timer starts that discovery hasn't seen
+	// for Unseen while the timer is still reported: idle between runs, not
+	// stopped, so neither unseen nor stale.
+	Scheduled map[uuid.UUID]bool
+	Alerts    map[uuid.UUID][]live.Alert
+	Unplaced  []live.Alert
+	Live      live.Snapshot
 }
 
 // Evaluate places alerts and derives each node's own status from a live
 // snapshot. A workload is stale when all its hosts are, or when discovery
-// hasn't seen it for Unseen before the snapshot. A stale host or device
-// last seen more than retireAfter before the snapshot is retired, and so
-// is a workload all of whose hosts are; zero retires nothing.
+// hasn't seen it for Unseen before the snapshot, unless a timer that starts
+// it was reported within Unseen. A stale host or device last seen more than
+// retireAfter before the snapshot is retired, and so is a workload all of
+// whose hosts are; zero retires nothing.
 func Evaluate(g *Graph, s live.Snapshot, retireAfter time.Duration) *Health {
-	h := &Health{Own: map[uuid.UUID]string{}, Retired: map[uuid.UUID]bool{}, Unseen: map[uuid.UUID]bool{}, Alerts: map[uuid.UUID][]live.Alert{}, Live: s}
+	h := &Health{Own: map[uuid.UUID]string{}, Retired: map[uuid.UUID]bool{}, Unseen: map[uuid.UUID]bool{}, Scheduled: map[uuid.UUID]bool{}, Alerts: map[uuid.UUID][]live.Alert{}, Live: s}
 	stale := map[uuid.UUID]bool{}
 	for _, n := range g.Nodes {
 		switch n.Type {
@@ -69,7 +74,9 @@ func Evaluate(g *Graph, s live.Snapshot, retireAfter time.Duration) *Health {
 			for _, host := range hosts {
 				all = all && stale[host.ID]
 			}
-			h.Unseen[n.ID] = !s.At.IsZero() && n.LastSeen.Before(s.At.Add(-Unseen))
+			idle := !s.At.IsZero() && n.LastSeen.Before(s.At.Add(-Unseen))
+			h.Scheduled[n.ID] = idle && !n.Scheduled.Before(s.At.Add(-Unseen))
+			h.Unseen[n.ID] = idle && !h.Scheduled[n.ID]
 			stale[n.ID] = all || h.Unseen[n.ID]
 		}
 	}

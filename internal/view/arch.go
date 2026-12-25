@@ -538,6 +538,9 @@ func (b *builder) card(u *unit, links map[[2]*unit]*archLink, shared bool) Node 
 		alerts = alerts.add(b.alertsOn(h, false))
 	}
 	out.AlertCount, out.AlertSeverity = alerts.count, alerts.severity
+	if !slices.ContainsFunc(u.members, func(m *GNode) bool { return m.Type != "workload" }) {
+		out.Attributes = b.idle(out.Attributes, u.members)
+	}
 	gateway := false
 	for _, l := range links {
 		gateway = gateway || l.forwarded && l.src == u

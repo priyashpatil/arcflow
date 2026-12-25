@@ -52,7 +52,8 @@ web app and API clients. Auth and secrets are covered in
   that range's), else per published range, else the network's `Internet`;
   a private peer no node owns is a device in its network; inbound clients
   from outside, and those a gateway forwards, join one clients node per
-  kind (Internet, VPN, or a fold name); archives what has gone unseen.
+  kind (Internet, VPN, or a fold name); archives what has gone unseen,
+  except a workload a reported timer starts.
 - **IP ranges** (`internal/ipranges`): providers' published IP ranges,
   downloaded daily or read from `ARCFLOW_IP_RANGES_DIR`, which name public
   peers, such as "AWS S3 ap-south-1"; loaded on the first public peer.
@@ -107,7 +108,8 @@ web app and API clients. Auth and secrets are covered in
   `degraded` (any other firing alert; `severity="none"` alerts such as
   Watchdog are ignored), `stale` (its exporter target is
   `up == 0`, no data for 3 live polls, or, on a workload's own card,
-  discovery hasn't reported it for 10 minutes), else `healthy`.
+  discovery hasn't reported it for 10 minutes and no timer that starts it
+  is reported), else `healthy`.
 - A firing alert goes on the node its own labels name: `workload` (with
   `network`, or unique across networks); Kubernetes `namespace` plus
   `deployment`, `statefulset`, or `daemonset`, which build the workload key;
