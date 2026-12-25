@@ -217,11 +217,16 @@ export const alertsText = (n: Node) =>
 // kind is a card's second line. An organization closed into one card counts
 // its services; an outside service outside a frame of its organization
 // names the organization.
+const workloadKinds: Record<string, string> = { systemd: 'systemd unit', k8s: 'kubernetes' };
+
 const kind = (n: Node, lens: Lens, framed: boolean) => {
   if (lens === 'architecture' && n.attributes?.caption) return n.attributes.caption;
   if (n.attributes?.clients) return `clients · ${n.attributes.total ?? fmtRate(0)}`;
   if (n.collapsed && n.child_count > 0) return n.attributes?.caption ?? `${n.type} · ${inside(n, lens)}`;
   if (likely(n)) return `${n.type} · a guess`;
+  // The kind tells apart a unit and a process of the same name on a host.
+  const k = n.type === 'workload' ? n.attributes?.kind : undefined;
+  if (k) return `workload · ${workloadKinds[k] ?? k}`;
   const o = n.attributes?.org;
   return o && !framed && o !== n.name && o !== 'Internet' ? `${n.type} · ${o}` : n.type;
 };
