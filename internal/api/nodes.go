@@ -174,7 +174,8 @@ type SparkQuery struct {
 type detailInput struct {
 	ID string `path:"id" format:"uuid"`
 	SparkQuery
-	Lens string `query:"lens" enum:"service,host,architecture" default:"service" doc:"The lens to give the path in"`
+	Lens string   `query:"lens" enum:"service,host,architecture" default:"service" doc:"The lens to give the path in"`
+	With []string `query:"with" maxItems:"100" doc:"More stored nodes of the same map card, such as an architecture card's members; their hosts, workloads, links and alerts are merged in; unknown ones are ignored"`
 }
 
 type edgeDetailInput struct {
@@ -278,59 +279,129 @@ func (s *Server) registerNodes() {
 			if o, err := s.q.GetOverride(ctx, db.GetOverrideParams{TargetType: "node", TargetKey: n.Key}); err == nil {
 				_ = json.Unmarshal(o.Fields, &d.Overrides)
 			}
-			placements, err := s.q.PlacementsOfNode(ctx, id)
-			if err != nil {
-				return nil, internal(err)
-			}
-			for _, p := range placements {
-				other, list := p.HostID, &d.Hosts
-				if p.HostID == id {
-					other, list = p.WorkloadID, &d.Workloads
+			// The node and the others of its card, in that order; each one's
+			// hosts, workloads and links are listed once.
+			nodes, seen := []db.Node{n}, map[uuid.UUID]bool{id: true}
+			for _, w := range in.With {
+				wid, err := uuid.Parse(w)
+				if err != nil || seen[wid] {
+					continue
 				}
-				if ref, ok := s.ref(ctx, other); ok {
-					*list = append(*list, ref)
+				seen[wid] = true
+				if wn, err := s.q.GetNode(ctx, wid); err == nil {
+					nodes = append(nodes, wn)
+				} else if !poll.IsNotFound(err) {
+					return nil, internal(err)
 				}
-			}
-			edges, err := s.q.EdgesOfNode(ctx, id)
-			if err != nil {
-				return nil, internal(err)
 			}
 			refs := map[uuid.UUID]NodeRef{}
 			ref := func(id uuid.UUID) NodeRef {
 				if r, ok := refs[id]; ok {
 					return r
 				}
-				refs[id], _ = s.ref(ctx, id)
-				return refs[id]
-			}
-			for _, e := range edges {
-				l := EdgeLink{EdgeRow: edgeRow(e, lv), From: ref(e.FromNodeID), To: ref(e.ToNodeID), Status: "healthy"}
-				if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
-					l.Status = "stale"
-				}
-				// An outside end's pair starts at that end, unless a gateway
-				// forwards it.
-				if strings.HasPrefix(l.From.Key, "external:") {
-					pairs, err := s.q.EdgeHostsOfEdge(ctx, e.ID)
-					if err != nil {
-						return nil, internal(err)
+				r, _ := s.ref(ctx, id)
+				// The architecture lens names workloads as its cards do.
+				if in.Lens == view.LensArchitecture && strings.HasPrefix(r.Key, "workload:") {
+					if n, err := s.q.GetNode(ctx, id); err == nil {
+						r.Name = view.CleanName(n.Name, nodeRow(n).Attributes["image"])
 					}
-					for _, p := range pairs {
-						if name := ref(p.FromHostID).Name; p.FromHostID != e.FromNodeID && time.Since(p.LastSeenAt) < 10*time.Minute && !slices.Contains(l.Through, name) {
-							l.Through = append(l.Through, name)
+				}
+				refs[id] = r
+				return r
+			}
+			if in.Lens == view.LensArchitecture && n.Type == "workload" {
+				d.Name = view.CleanName(n.Name, d.Attributes["image"])
+			}
+			listed := map[uuid.UUID]bool{}
+			list := func(to *[]NodeRef, id uuid.UUID) {
+				if r := ref(id); r.Key != "" && !listed[id] {
+					listed[id] = true
+					*to = append(*to, r)
+				}
+			}
+			var sel []string
+			edgeSeen := map[uuid.UUID]bool{}
+			for _, n := range nodes {
+				if n.ID != id {
+					if st.Health != nil {
+						d.Alerts = append(d.Alerts, st.Health.Alerts[n.ID]...)
+						if st.Graph != nil {
+							d.Status = view.Worst(d.Status, view.Status(st.Graph, st.Health, in.Lens, n.ID))
 						}
 					}
-					slices.Sort(l.Through)
 				}
-				d.Edges = append(d.Edges, l)
+				placements, err := s.q.PlacementsOfNode(ctx, n.ID)
+				if err != nil {
+					return nil, internal(err)
+				}
+				for _, p := range placements {
+					if p.HostID == n.ID {
+						list(&d.Workloads, p.WorkloadID)
+					} else {
+						list(&d.Hosts, p.HostID)
+					}
+				}
+				// A workload without a group runs on the host it sits under.
+				if n.Type == "workload" && n.ParentID.Valid {
+					if h, err := s.q.GetNode(ctx, n.ParentID.UUID); err == nil && h.Type == "host" {
+						list(&d.Hosts, h.ID)
+					}
+				}
+				own, err := s.q.EdgesOfNode(ctx, n.ID)
+				if err != nil {
+					return nil, internal(err)
+				}
+				for _, e := range own {
+					if edgeSeen[e.ID] {
+						continue
+					}
+					edgeSeen[e.ID] = true
+					l := EdgeLink{EdgeRow: edgeRow(e, lv), From: ref(e.FromNodeID), To: ref(e.ToNodeID), Status: "healthy"}
+					if st.Health != nil && (st.Health.Own[e.FromNodeID] == "stale" || st.Health.Own[e.ToNodeID] == "stale") {
+						l.Status = "stale"
+					}
+					// An outside end's pair starts at that end, unless a gateway
+					// forwards it.
+					if strings.HasPrefix(l.From.Key, "external:") {
+						pairs, err := s.q.EdgeHostsOfEdge(ctx, e.ID)
+						if err != nil {
+							return nil, internal(err)
+						}
+						for _, p := range pairs {
+							if name := ref(p.FromHostID).Name; p.FromHostID != e.FromNodeID && time.Since(p.LastSeenAt) < 10*time.Minute && !slices.Contains(l.Through, name) {
+								l.Through = append(l.Through, name)
+							}
+						}
+						slices.Sort(l.Through)
+					}
+					d.Edges = append(d.Edges, l)
+				}
+				sel = append(sel, nodeSelectors(nodeRow(n), own, s)...)
 			}
+			// In the architecture lens a card carries its hosts' alerts.
+			if in.Lens == view.LensArchitecture && st.Health != nil {
+				for _, h := range d.Hosts {
+					d.Alerts = append(d.Alerts, st.Health.Alerts[h.NodeID]...)
+					if st.Graph != nil {
+						d.Status = view.Worst(d.Status, st.Health.Own[h.NodeID])
+					}
+				}
+			}
+			ids := map[string]bool{}
+			d.Alerts = slices.DeleteFunc(d.Alerts, func(a live.Alert) bool {
+				dup := ids[a.ID]
+				ids[a.ID] = true
+				return dup
+			})
 			if st.Graph != nil {
 				d.Path = view.Path(st.Graph, in.Lens, id)
 			}
 			if d.Path == nil {
 				d.Path = []uuid.UUID{}
 			}
-			d.Sparkline = s.sparkline(ctx, nodeSelectors(d.NodeRow, edges, s), rng, in.To)
+			slices.Sort(sel)
+			sel = slices.Compact(sel)
+			d.Sparkline = s.sparkline(ctx, sel[:min(len(sel), maxSparkSeries)], rng, in.To)
 			return &struct{ Body NodeDetail }{d}, nil
 		})
 

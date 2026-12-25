@@ -1349,6 +1349,10 @@ export type GetNodeData = {
          * The lens to give the path in
          */
         lens?: 'service' | 'host' | 'architecture';
+        /**
+         * More stored nodes of the same map card, such as an architecture card's members; their hosts, workloads, links and alerts are merged in; unknown ones are ignored
+         */
+        with?: Array<string> | null;
     };
     url: '/api/v1alpha1/nodes/{id}';
 };

@@ -3608,6 +3608,23 @@
               ],
               "type": "string"
             }
+          },
+          {
+            "description": "More stored nodes of the same map card, such as an architecture card's members; their hosts, workloads, links and alerts are merged in; unknown ones are ignored",
+            "explode": false,
+            "in": "query",
+            "name": "with",
+            "schema": {
+              "description": "More stored nodes of the same map card, such as an architecture card's members; their hosts, workloads, links and alerts are merged in; unknown ones are ignored",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {

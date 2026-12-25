@@ -237,8 +237,11 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
 
 function NodePanel({ node, nodes, edges, canEdit, lens, onSelect, onOpen, replay }: Props & { node: Node }) {
   const chart = spark(replay);
+  // An architecture card that stands for one service on several hosts
+  // lists all of them.
+  const others = lens === 'architecture' && node.type === 'workload' ? (node.members ?? []).filter((m) => m !== node.node_id).slice(0, 100) : [];
   const detail = useQuery({
-    ...getNodeOptions({ path: { id: node.node_id }, query: { lens, ...chart.query } }),
+    ...getNodeOptions({ path: { id: node.node_id }, query: { lens, ...chart.query, ...(others.length && { with: others }) } }),
     // Fresh on each opening, unless just fetched, as by going to a peer.
     refetchOnMount: (q) => (Date.now() - q.state.dataUpdatedAt > 2000 ? 'always' : false),
   });
