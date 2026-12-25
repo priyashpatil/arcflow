@@ -4,8 +4,10 @@
 # database; a web host takes the Internet. Two app hosts run the same
 # containers, named by a deploy tool with a commit or only a hash, behind a
 # proxy container of the same name on each. Other hosts run compose
-# projects: billing, an identity provider with its own database, metrics,
-# and CI.
+# projects: billing, an identity provider with its own database, metrics
+# with alerting, and CI. A Prometheus scrapes app ports outside the usual
+# metrics ports, the gateway also forwards staff to a secrets store known
+# only by its address, and the database host has an alert firing.
 network: fleet
 
 every_host:
@@ -30,6 +32,7 @@ every_host:
     - { key: "systemd/{host}/user@1000.service", kind: systemd, name: user@1000.service }
     - { key: "systemd/{host}/docker.service", kind: systemd, name: docker.service }
     - { key: "systemd/{host}/containerd.service", kind: systemd, name: containerd.service }
+    - { key: "systemd/{host}/droplet-agent-update.service", kind: systemd, name: droplet-agent-update.service }
     - { key: "systemd/{host}/node_exporter.service", kind: systemd, name: node_exporter.service, listen: [tcp/9100] }
     - { key: "container/{host}/cadvisor", kind: container, name: cadvisor, image: "gcr.io/cadvisor/cadvisor:v0.49.1", listen: [tcp/8080] }
     - { key: "process/{host}/http", kind: process, name: http }
@@ -42,6 +45,7 @@ every_host:
     - { from: "{host}/process/{host}/https", to: "public:443", name: esm.ubuntu.com, sent_bps: 200, received_bps: 3000 }
     - { from: "{host}/systemd/{host}/snapd.service", to: "public:443", name: api.snapcraft.io, sent_bps: 100, received_bps: 500 }
     - { from: "{host}/process/{host}/docker", to: "public:443", name: ghcr.io, sent_bps: 300, received_bps: 20000 }
+    - { from: "{host}/systemd/{host}/droplet-agent-update.service", to: "public:443", name: updates.example.net, sent_bps: 50, received_bps: 200 }
     - { from: "ops-1/compose/obs/vmagent", to: "{host}:9100", sent_bps: 300, received_bps: 6000 }
     - { from: "ops-1/compose/obs/vmagent", to: "{host}:8080", sent_bps: 300, received_bps: 9000 }
 
@@ -50,7 +54,8 @@ hosts:
     address: 10.0.1.5/24
     interfaces: { tailscale0: 100.100.0.1/16 }
     workloads:
-      - { key: systemd/gw-1/haproxy.service, kind: systemd, name: haproxy.service, listen: [tcp/443] }
+      - { key: systemd/gw-1/haproxy.service, kind: systemd, name: haproxy.service, listen: [tcp/443, tcp/8405] }
+      - { key: systemd/gw-1/coredns.service, kind: systemd, name: coredns.service, listen: [udp/53, tcp/9153] }
 
   - name: web-1
     address: 10.0.1.11/24
@@ -88,6 +93,8 @@ hosts:
       - { key: systemd/db-1/postgresql@18-main.service, kind: systemd, name: postgresql@18-main.service, listen: [tcp/5432] }
       - { key: systemd/db-1/redis-server.service, kind: systemd, name: redis-server.service, listen: [tcp/6379] }
       - { key: systemd/db-1/postgres_exporter.service, kind: systemd, name: postgres_exporter.service, listen: [tcp/9187] }
+      - { key: systemd/db-1/rabbitmq-server.service, kind: systemd, name: rabbitmq-server.service, listen: [tcp/5672, tcp/15692] }
+      - { key: systemd/db-1/epmd.service, kind: systemd, name: epmd.service, listen: [tcp/4369] }
 
   - name: auth-1
     address: 10.0.1.41/24
@@ -104,6 +111,9 @@ hosts:
       - { key: compose/obs/victoriametrics, kind: compose, group: obs, name: victoriametrics,
           image: "victoriametrics/victoria-metrics:v1.159.0", listen: [tcp/8428] }
       - { key: compose/obs/grafana, kind: compose, group: obs, name: grafana, image: "grafana/grafana:12.1", listen: [tcp/3001] }
+      - { key: compose/obs/vmalert, kind: compose, group: obs, name: vmalert, image: "victoriametrics/vmalert:v1.159.0" }
+      - { key: compose/obs/alertmanager, kind: compose, group: obs, name: alertmanager, image: "prom/alertmanager:v0.28.1", listen: [tcp/9093] }
+      - { key: systemd/ops-1/prometheus.service, kind: systemd, name: prometheus.service, listen: [tcp/9090] }
 
   - name: ci-1
     address: 10.0.1.61/24
@@ -116,6 +126,7 @@ connections:
   - { from: clients/vpn-clients, via: gw-1, to: "db-1:5432", connections: 1, sent_bps: 2000, received_bps: 20000 }
   - { from: clients/vpn-clients, via: gw-1, to: "app-1:22", connections: 1, sent_bps: 500, received_bps: 2000 }
   - { from: clients/vpn-clients, via: gw-1, to: "db-1:22", connections: 1, sent_bps: 500, received_bps: 2000 }
+  - { from: clients/vpn-clients, via: gw-1, to: "10.0.1.90:8200", connections: 1, sent_bps: 1000, received_bps: 4000 }
   - { from: web-1/systemd/web-1/nginx.service, to: "app-1:80", connections: 12, sent_bps: 30000, received_bps: 250000 }
   - { from: web-1/systemd/web-1/nginx.service, to: "app-2:80", connections: 12, sent_bps: 30000, received_bps: 250000 }
   - { from: gw-1/systemd/gw-1/haproxy.service, to: "auth-1:8443", connections: 2, sent_bps: 2000, received_bps: 20000 }
@@ -149,3 +160,13 @@ connections:
   - { from: db-1/systemd/db-1/postgresql@18-main.service, to: "public:443", name: s3.eu-central-003.backblazeb2.com, connections: 2, sent_bps: 150000, received_bps: 3000 }
   - { from: ci-1/compose/ci/runner, to: "public:443", name: api.github.com, connections: 2, sent_bps: 2000, received_bps: 8000 }
   - { from: ci-1/compose/ci/runner, to: "public:443", name: objects.githubusercontent.com, connections: 1, sent_bps: 1000, received_bps: 90000 }
+  - { from: app-3/compose/billing/worker, to: "db-1:5672", connections: 2, sent_bps: 8000, received_bps: 8000 }
+  - { from: app-1/container/app-1/9c4b2a7e1f3d, to: "db-1:5672", connections: 2, sent_bps: 6000, received_bps: 6000 }
+  - { from: app-3/compose/billing/api, to: "gw-1:53", proto: udp, sent_bps: 50, received_bps: 80 }
+  - { from: ops-1/systemd/ops-1/prometheus.service, to: "gw-1:8405", connections: 1, sent_bps: 300, received_bps: 8000 }
+  - { from: ops-1/systemd/ops-1/prometheus.service, to: "gw-1:9153", connections: 1, sent_bps: 300, received_bps: 3000 }
+  - { from: ops-1/systemd/ops-1/prometheus.service, to: "db-1:15692", connections: 1, sent_bps: 300, received_bps: 9000 }
+  - { from: ops-1/compose/obs/grafana, to: "ops-1:9090", connections: 1, sent_bps: 1000, received_bps: 20000 }
+  - { from: ops-1/compose/obs/vmalert, to: "ops-1:8428", connections: 1, sent_bps: 2000, received_bps: 10000 }
+  - { from: ops-1/compose/obs/vmalert, to: "ops-1:9093", connections: 1, sent_bps: 500, received_bps: 200 }
+  - { from: ops-1/compose/obs/alertmanager, to: "public:443", name: hooks.slack.com, connections: 1, sent_bps: 300, received_bps: 300 }

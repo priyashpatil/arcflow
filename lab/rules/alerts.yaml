@@ -24,3 +24,10 @@ groups:
         for: 30s
         labels:
           severity: warning
+
+      - alert: DiskFillingUp
+        expr: max by (network, host) (arcflow_exporter_info{network="fleet", host="db-1"}) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Always firing on the fleet's database host, to show a data host's alert on the map.
