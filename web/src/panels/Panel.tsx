@@ -424,11 +424,13 @@ function LinkGroups(p: {
 }) {
   const onMap = (id: string) => p.nodes.find((n) => (n.node_id === id || n.members?.includes(id)) && n.type !== 'stub');
   const carrier = (id: string) => p.edges.find((e) => e.edge_ids?.includes(id));
-  // An end on the map stands as its card, so the same link from each host
-  // of a card lists once.
+  // An end on the map stands as its card, and one off it as its name, so
+  // the same link from each host of a card, or from each instance of a
+  // container, lists once.
   const card = (r: EdgeLink['to']) => {
     const n = onMap(r.node_id);
-    return n ? { id: n.id, name: shortName(n.name) } : { id: r.node_id, name: refName(r, shortName(r.name)) };
+    const name = n ? shortName(n.name) : refName(r, shortName(r.name));
+    return { id: n ? n.id : `name:${name}`, name };
   };
   const groups = (['out', 'in', 'fwd'] as const).map((dir) => {
     const peers = new Map<string, { key: string; id: string; name: string; links: EdgeLink[]; rate: number; conns: number; unix: boolean }>();
@@ -652,7 +654,7 @@ const refName = (r: { name: string; host?: string }, name = r.name) => (r.host ?
 // EdgePanel shows a map link, which may combine several stored edges: the
 // totals and chart cover all of them; Discovered and Presentation the one
 // picked.
-function EdgePanel({ edge, nodes, canEdit, lens, live, replay }: Props & { edge: Edge }) {
+function EdgePanel({ edge, nodes, canEdit, live, replay }: Props & { edge: Edge }) {
   const ids = edge.edge_ids ?? [];
   const [pick, setPick] = useState(0);
   const id = ids[Math.min(pick, ids.length - 1)];
@@ -662,7 +664,7 @@ function EdgePanel({ edge, nodes, canEdit, lens, live, replay }: Props & { edge:
   const partial = ids.length > rest.length + 1;
   const chart = spark(replay);
   const detail = useQuery({
-    ...getEdgeOptions({ path: { id: id ?? '' }, query: { lens, ...chart.query, ...(rest.length ? { with: rest } : {}) } }),
+    ...getEdgeOptions({ path: { id: id ?? '' }, query: { ...chart.query, ...(rest.length ? { with: rest } : {}) } }),
     enabled: !!id,
     refetchOnMount: 'always',
   });

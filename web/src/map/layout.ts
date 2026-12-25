@@ -8,7 +8,8 @@ const elk = new ELK({ workerFactory: () => new ElkWorker() });
 
 export type XY = { x: number; y: number };
 export type Box = XY & { width: number; height: number };
-export type Route = { points: XY[]; label?: XY };
+// back marks a link from a column to one left of it, against the flow.
+export type Route = { points: XY[]; label?: XY; back?: boolean };
 export type Layout = { boxes: Map<string, Box>; routes: Map<string, Route> };
 
 const elkDirection = { right: 'RIGHT', down: 'DOWN', left: 'LEFT', up: 'UP' } as const;
@@ -217,13 +218,15 @@ export const boxFirst = (n: Node) => boxChips(n).slice(0, boxShown);
 // two or more outside services into one box, and a column's cards past the
 // cap, those with the fewest links, into another, with chips in name order
 // and the Internet last. Links rank cards rather than traffic, so the same
-// structure folds the same way on every poll and reload. The selected node
-// stays out of a box, and on the map. hidden counts the plumbing links and
-// cards, shown or not, and names their kinds.
+// structure folds the same way on every poll and reload. Plumbing cards,
+// when shown, take a column's slots only after the others. The selected
+// node stays out of a box, and on the map. hidden names the plumbing kinds
+// and counts the plumbing links and cards: all of them while hidden, those
+// on the map while shown, with the cards gathered into a box apart.
 export function archFold(t: Topology, showHidden: boolean, selected?: string) {
   const all = t.edges ?? [];
   const plumbing = all.filter((e) => e.hidden?.length);
-  const hidden = { links: plumbing.length, cards: 0, kinds: [...new Set(plumbing.flatMap((e) => e.hidden!))].sort() };
+  const hidden = { links: plumbing.length, cards: 0, boxed: 0, kinds: [...new Set(plumbing.flatMap((e) => e.hidden!))].sort() };
   const keep = (n: Node) => !!selected && (n.node_id === selected || !!n.members?.includes(selected));
   let nodes = t.nodes ?? [];
   let edges = all;
@@ -277,13 +280,23 @@ export function archFold(t: Topology, showHidden: boolean, selected?: string) {
     const column = nodes.filter((n) => n.role === role);
     if (column.length <= columnCap) continue;
     const ranked = [...column].sort(
-      (a, b) => Number(keep(b)) - Number(keep(a)) || links(b) - links(a) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
+      (a, b) =>
+        Number(keep(b)) - Number(keep(a)) ||
+        Number(!!a.plumbing) - Number(!!b.plumbing) ||
+        links(b) - links(a) ||
+        a.name.localeCompare(b.name) ||
+        a.key.localeCompare(b.key),
     );
     const rest = ranked.slice(columnCap - 1).filter((n) => !keep(n));
     gather(role, rest, 'More services', rest.map((n) => ({ name: n.name, count: 1, node_id: n.node_id })));
   }
   if (!boxes.length) return { topology: { ...t, nodes, edges }, parts: new Map<string, string[]>(), hidden };
   const joined = joinEdges(edges, into);
+  if (showHidden) {
+    hidden.boxed = folded.filter((n) => into.has(n.id)).length;
+    hidden.cards -= hidden.boxed;
+    hidden.links = joined.edges.filter((e) => e.hidden?.length).length;
+  }
   return { topology: { ...t, nodes: [...nodes.filter((n) => !into.has(n.id)), ...boxes], edges: joined.edges }, parts: joined.parts, hidden };
 }
 
@@ -588,13 +601,15 @@ export async function layout(
     id: '__root',
     // Columns order each column's cards to cross fewer links, with key
     // order only breaking ties; the same cards and links still lay out the
-    // same way every time.
+    // same way every time. The links into or out of a card meet at one
+    // point on its side, so they run together as a trunk.
     layoutOptions: columns
       ? {
           ...level,
           'elk.partitioning.activate': 'true',
           'elk.separateConnectedComponents': 'false',
           'elk.layered.spacing.nodeNodeBetweenLayers': '80',
+          'elk.layered.mergeEdges': 'true',
           'elk.layered.crossingMinimization.forceNodeModelOrder': 'false',
           'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
           'elk.layered.considerModelOrder.crossingCounterNodeInfluence': '0.001',
@@ -629,7 +644,8 @@ export async function layout(
   const away = (id: string) => node.get(id)?.type === 'external' && !isClients(node.get(id)!);
   const role = (id: string) => node.get(id)?.role ?? 'apps';
   const back = (e: Edge) => columns && roles.indexOf(role(e.source) as Role) > roles.indexOf(role(e.target) as Role);
-  const turned = new Set(edges.filter((e) => (away(e.source) && !away(e.target)) || back(e)).map((e) => e.id));
+  const against = new Set(edges.filter(back).map((e) => e.id));
+  const turned = new Set(edges.filter((e) => (away(e.source) && !away(e.target)) || against.has(e.id)).map((e) => e.id));
   // In columns, a link between two cards of one column is left out of the
   // layout, which would give the column a layer per hop, and drawn beside
   // the column after.
@@ -811,7 +827,7 @@ export async function layout(
       if (l?.x != null) label = { x: o.x + l.x + (l.width ?? 0) / 2, y: o.y + (l.y ?? 0) + (l.height ?? 0) / 2 };
     }
     if (turned.has(id)) points.reverse();
-    if (points.length) routes.set(id, { points, label });
+    if (points.length) routes.set(id, { points, label, ...(against.has(id) && { back: true }) });
   }
   // A link within a column leaves its source's right side and comes back
   // into its target's, through a lane just right of the column; each link

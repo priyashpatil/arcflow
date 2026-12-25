@@ -426,7 +426,8 @@ export function TrafficEdge({ id, data, selected, markerEnd, ...pos }: EdgeProps
 }
 
 // ArchEdge is the architecture lens's link: a thin line with an arrow, no
-// label, rate or motion; a plumbing link, shown on request, is dashed.
+// label, rate or motion; a plumbing link, shown on request, is dashed, and
+// one against the flow, such as a store calling an app, dotted.
 export function ArchEdge({ id, data, markerEnd, ...pos }: EdgeProps<MapEdge>) {
   const route = data!.route;
   const e = data!.edge;
@@ -437,7 +438,7 @@ export function ArchEdge({ id, data, markerEnd, ...pos }: EdgeProps<MapEdge>) {
       path={path}
       markerEnd={markerEnd}
       interactionWidth={28}
-      className={`flow-line arch ${e.status} ${e.hidden?.length ? 'plumbing' : ''} ${data!.focused ? 'focused' : ''}`}
+      className={`flow-line arch ${e.status} ${e.hidden?.length ? 'plumbing' : ''} ${route?.back ? 'against' : ''} ${data!.focused ? 'focused' : ''}`}
     />
   );
 }

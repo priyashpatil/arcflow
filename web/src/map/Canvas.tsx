@@ -141,6 +141,8 @@ const dirIcons = { right: ArrowRight, down: ArrowDown, left: ArrowLeft, up: Arro
 const lensNames = { architecture: 'Architecture', service: 'Traffic', host: 'Hosts' };
 const lineColor = { healthy: '#3ea2ff', stale: '#5f6570' };
 const minimap = { width: 160, height: 110 };
+// An architecture map of at most roomy cards shows their names larger.
+const roomy = 20;
 // The scale a selection is shown at, at least: a 240 px card is 180 px wide.
 // A link is shown whole down to linkScale, so both its ends show.
 const readable = 0.75;
@@ -713,12 +715,14 @@ export function MapView({ search, children }: { search: MapSearch; children: Rea
               </div>
             )}
             {fresh?.truncated && <div className="banner">Showing the first 500 nodes; see New nodes for the rest.</div>}
+            {data?.warming && <div className="banner">Loading traffic and health: the server's first poll isn't in yet.</div>}
             {noData && <div className="banner">No data at this moment: no exporter reported.</div>}
             {folded?.hidden && (folded.hidden.links > 0 || folded.hidden.cards > 0) && (
               <div className="banner hidden-pill" role="status">
                 {`${showHidden ? 'Showing' : 'Hidden'}: ${folded.hidden.kinds.join(', ')} · ${[
                   folded.hidden.links && plural(folded.hidden.links, 'link'),
                   folded.hidden.cards && plural(folded.hidden.cards, 'card'),
+                  folded.hidden.boxed && `${folded.hidden.boxed} folded`,
                 ]
                   .filter(Boolean)
                   .join(', ')}`}
@@ -1413,7 +1417,7 @@ function Canvas(props: {
           source: e.source,
           target: e.target,
           type: arch ? 'arch' : 'traffic',
-          ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}${e.hidden?.length ? `, ${e.hidden.join(', ')}` : ''}`,
+          ariaLabel: `Link from ${names.get(e.source)} to ${names.get(e.target)}${gen!.routes.get(e.id)?.back ? ', against the flow' : ''}${e.hidden?.length ? `, ${e.hidden.join(', ')}` : ''}`,
           deletable: false,
           data: { edge: e, route: gen!.routes.get(e.id), noData: silent.has(e.id), focused: e.id === focusEdge, onPick: pickEdge },
           zIndex: sel?.id === e.id ? 2 : 1,
@@ -1784,12 +1788,13 @@ function Canvas(props: {
   return (
     <div
       ref={wrap}
-      className={`canvas ${settling ? 'settling' : ''}`}
+      className={`canvas ${settling ? 'settling' : ''} ${arch && nodes.length <= roomy ? 'roomy' : ''}`}
       onKeyDown={onKeyDown}
       onFocus={onFocusIn}
       onPointerDownCapture={() => (pressed.current = performance.now())}
       onBlur={() => setFocusEdge(null)}
     >
+      {!gen && <Empty>Laying out the map...</Empty>}
       <ReactFlow
         forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
