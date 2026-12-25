@@ -142,6 +142,8 @@ type Registry struct {
 	domains       map[string]time.Time   // domains on peers, last used
 	names         map[peerName]time.Time // names behind them, last used
 	triggers      []workload.Trigger     // published timers
+	running       []string               // workloads with a process, sockets or not
+	hidden        map[string]bool        // workloads the netns filter dropped at the last sample
 }
 
 // New returns an empty registry.
@@ -197,6 +199,15 @@ func (r *Registry) SetTriggers(ts []workload.Trigger) {
 	ts = slices.DeleteFunc(slices.Clone(ts), func(t workload.Trigger) bool { return !r.opt.Filter.Workload(t.Workload) })
 	r.mu.Lock()
 	r.triggers = ts
+	r.mu.Unlock()
+}
+
+// SetRunning replaces the workloads that have a process, keeping those the
+// workload filters publish.
+func (r *Registry) SetRunning(keys []string) {
+	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !r.opt.Filter.Workload(k) })
+	r.mu.Lock()
+	r.running = keys
 	r.mu.Unlock()
 }
 
@@ -796,6 +807,7 @@ func (r *Registry) Update(s collect.Snapshot, resolve func(pid int) (workload.Wo
 	}
 	maps.DeleteFunc(r.localAddrs, func(_ netip.Addr, n int) bool { return n >= missedSamples })
 	r.addrs, r.listeners, r.unixListeners, r.mappings = hostAddrs, curListeners, curUnixListeners, curMappings
+	r.hidden = hidden
 	// Over the series cap, absent workloads go after missedSamples, not
 	// staleAfter, so the workloads present keep the room; connection keys
 	// with nothing open that the caps did not publish go at once.
@@ -947,7 +959,7 @@ var (
 
 // fixedSeries counts the series WriteTo always writes.
 func (r *Registry) fixedSeries() int {
-	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs) + len(r.names) + len(r.triggers)
+	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs) + len(r.names) + len(r.triggers) + len(r.running)
 }
 
 // seriesOf counts the series a connection key writes: Unix sockets and UDP
@@ -1015,6 +1027,11 @@ func (r *Registry) render() *contract.Writer {
 	for _, t := range r.triggers {
 		w.Add(contract.WorkloadTrigger, contract.Gauge, base(
 			contract.LabelWorkload, t.Workload, contract.LabelKind, contract.TriggerTimer, contract.LabelName, t.Timer), 1)
+	}
+	for _, k := range r.running {
+		if !r.hidden[k] {
+			w.Add(contract.WorkloadRunning, contract.Gauge, base(contract.LabelWorkload, k), 1)
+		}
 	}
 	for l := range r.listeners {
 		if r.dropped[l] {

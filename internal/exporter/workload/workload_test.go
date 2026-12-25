@@ -105,6 +105,28 @@ func TestSystemCgroupsAreNamed(t *testing.T) {
 	}
 }
 
+func TestRunning(t *testing.T) {
+	socket, _ := fakeDocker(t, http.StatusOK, `{"Name":"/web"}`)
+	root := t.TempDir()
+	for pid, cgroup := range map[string]string{
+		"1":   "0::/init.scope\n",
+		"2":   "0::/\n", // a kernel thread
+		"10":  "0::/system.slice/getty@tty1.service\n",
+		"11":  "0::/system.slice/getty@tty1.service\n",
+		"20":  "0::/system.slice/docker-" + strings.Repeat("ab", 32) + ".scope\n",
+		"30":  "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service\n",
+		"net": "",
+	} {
+		os.MkdirAll(filepath.Join(root, pid), 0o755)
+		os.WriteFile(filepath.Join(root, pid, "cgroup"), []byte(cgroup), 0o644)
+		os.WriteFile(filepath.Join(root, pid, "comm"), []byte("x\n"), 0o644)
+	}
+	got := strings.Join(New("h1", root, socket).Running(), " ")
+	if want := "container/h1/web systemd/h1/getty@tty1.service systemd/h1/user@1000.service"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestOversizedInspectFails(t *testing.T) {
 	socket, _ := fakeDocker(t, http.StatusOK, `{"Name":"/web","Config":{"Image":"`+strings.Repeat("a", 2<<20)+`"}}`)
 	r := New("h1", fakeProc(t, "42", podmanCgroup, "postgres"), socket)

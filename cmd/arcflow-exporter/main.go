@@ -120,11 +120,12 @@ func main() {
 	if *rootfs == "" {
 		*rootfs = filepath.Join(*procRoot, "1/root")
 	}
-	var timersRead time.Time
+	var unitsRead time.Time
 	sample := func() {
-		if time.Since(timersRead) >= time.Minute {
+		if time.Since(unitsRead) >= time.Minute {
 			reg.SetTriggers(workload.Timers(*rootfs, *host))
-			timersRead = time.Now()
+			reg.SetRunning(res.Running())
+			unitsRead = time.Now()
 		}
 		snap, err := collect.Sample(*procRoot, collectors, func(collector string, err error) {
 			reg.Error(collector)

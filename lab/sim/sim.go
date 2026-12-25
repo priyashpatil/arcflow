@@ -168,6 +168,9 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 			contract.LabelName: strings.TrimSuffix(path.Base(key), ".service") + ".timer",
 		}), 1)
 	}
+	for _, key := range h.Running {
+		w.Add(contract.WorkloadRunning, contract.Gauge, base(contract.Labels{contract.LabelWorkload: key}), 1)
+	}
 	for _, wl := range h.Workloads {
 		w.Add(contract.WorkloadInfo, contract.Gauge, base(contract.Labels{
 			contract.LabelWorkload: wl.Key, contract.LabelKind: wl.Kind, contract.LabelGroup: wl.Group,

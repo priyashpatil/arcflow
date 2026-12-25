@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +97,24 @@ func (r *Resolver) Resolve(pid int) (Workload, error) {
 	comm, _ := os.ReadFile(filepath.Join(dir, "comm"))
 	name := strings.TrimSpace(string(comm))
 	return Workload{Key: "process/" + r.host + "/" + name, Kind: contract.KindProcess, Name: name}, nil
+}
+
+// Running lists the systemd units and containers that have a process on
+// this host, sockets or not, by resolving every PID under the proc root.
+// Plain processes are left out: anyone can name one.
+func (r *Resolver) Running() []string {
+	entries, _ := os.ReadDir(r.procRoot)
+	seen := map[string]bool{}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if w, err := r.Resolve(pid); err == nil && w.Kind != contract.KindProcess {
+			seen[w.Key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // Sweep forgets containers not resolved since the previous Sweep and

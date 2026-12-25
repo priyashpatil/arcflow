@@ -25,6 +25,7 @@ arcflow_exporter_last_sample_timestamp_seconds                       gauge
 arcflow_host_address{interface, address, scope, prefix}              1
 arcflow_workload_info{workload, kind, group, role, name, image}      1
 arcflow_workload_trigger{workload, kind, name}                       1
+arcflow_workload_running{workload}                                   1
 
 # TCP and UDP
 arcflow_listener{workload, proto, address, port, netns}              1
@@ -76,6 +77,9 @@ per exporter, so carrying it everywhere adds no series.
   workload on a schedule: `timer`, an enabled systemd timer, whose `name` is
   the timer unit and whose `workload` is the service it starts. The series
   stays while the timer is enabled, whether or not the service is running.
+- **workload** on `arcflow_workload_running`: a systemd unit or container
+  with at least one process on the host, whether or not it holds sockets.
+  Plain `process` workloads are not listed.
 - **group**: the application the workload belongs to: the
   `app.kubernetes.io/part-of` label on the pod or container, else the Compose
   project, else the Kubernetes namespace, else empty.
@@ -200,6 +204,8 @@ scaling.
   these links show connection counts only.
 - Triggers: the `timers.target.wants` links in systemd's unit directories
   under `--path.rootfs`, and each timer's `Unit=`, read once a minute.
+- Running workloads: every PID's cgroup under `--path.procfs`, resolved as
+  for sockets, read once a minute.
 - Peer domains: systemd-resolved's Monitor, its cache and the results of
   later lookups, through `--collector.dns.socket`.
 - L7: eBPF, later.

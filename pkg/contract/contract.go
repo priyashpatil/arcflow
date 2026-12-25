@@ -18,6 +18,7 @@ const (
 	HostAddress     = "arcflow_host_address"
 	WorkloadInfo    = "arcflow_workload_info"
 	WorkloadTrigger = "arcflow_workload_trigger"
+	WorkloadRunning = "arcflow_workload_running"
 
 	Listener        = "arcflow_listener"
 	Connections     = "arcflow_connections"

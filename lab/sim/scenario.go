@@ -45,6 +45,9 @@ type Host struct {
 	Workloads  []Workload        `yaml:"workloads"`
 	// Timers are the workload keys enabled systemd timers start.
 	Timers []string `yaml:"timers"`
+	// Running are the workload keys with a process whether or not they hold
+	// sockets.
+	Running []string `yaml:"running"`
 }
 
 // Workload is one service on a host.

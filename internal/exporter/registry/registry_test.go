@@ -164,6 +164,11 @@ func TestFilters(t *testing.T) {
 	expect(t, scrape(r), []string{
 		`arcflow_workload_trigger{host="h1",kind="timer",name="backup.timer",network="lab",workload="systemd/h1/backup.service"} 1`,
 	}, []string{"cache.timer"})
+
+	r.SetRunning([]string{"systemd/h1/getty@tty1.service", "systemd/h1/cache"})
+	expect(t, scrape(r), []string{
+		`arcflow_workload_running{host="h1",network="lab",workload="systemd/h1/getty@tty1.service"} 1`,
+	}, []string{`arcflow_workload_running{host="h1",network="lab",workload="systemd/h1/cache"}`})
 }
 
 // A host with a vpn.service, a vpn container whose namespace an app
@@ -214,8 +219,10 @@ func TestNetnsExclude(t *testing.T) {
 		`arcflow_connections{direction="outbound",` + common + `,peer="compose/shop/app",peer_host="h1",port="8080",proto="tcp",workload="compose/shop/api"} 1`,
 	}, nil)
 
+	r.SetRunning([]string{"compose/shop/api", "compose/shop/app", "compose/shop/vpn"})
 	r.Update(netnsSnapshot(true), resolve)
 	expect(t, scrape(r), []string{
+		`arcflow_workload_running{host="h1",network="lab",workload="compose/shop/api"} 1`,
 		// The host namespace stays though its workload matches.
 		`arcflow_listener{address="0.0.0.0",host="h1",netns="host",network="lab",port="22",proto="tcp",workload="systemd/h1/vpn.service"} 1`,
 		`arcflow_workload_info{group="",host="h1",image="",kind="compose",name="api",network="lab",role="",workload="compose/shop/api"} 1`,
