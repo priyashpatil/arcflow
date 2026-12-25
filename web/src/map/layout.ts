@@ -585,8 +585,20 @@ export async function layout(
   }
   const root: ElkNode = {
     id: '__root',
+    // Columns order each column's cards to cross fewer links, with key
+    // order only breaking ties; the same cards and links still lay out the
+    // same way every time.
     layoutOptions: columns
-      ? { ...level, 'elk.partitioning.activate': 'true', 'elk.separateConnectedComponents': 'false', 'elk.layered.spacing.nodeNodeBetweenLayers': '80' }
+      ? {
+          ...level,
+          'elk.partitioning.activate': 'true',
+          'elk.separateConnectedComponents': 'false',
+          'elk.layered.spacing.nodeNodeBetweenLayers': '80',
+          'elk.layered.crossingMinimization.forceNodeModelOrder': 'false',
+          'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+          'elk.layered.considerModelOrder.crossingCounterNodeInfluence': '0.001',
+          'elk.layered.considerModelOrder.crossingCounterPortInfluence': '0.001',
+        }
       : { ...level, 'elk.layered.compaction.connectedComponents': 'true', 'elk.aspectRatio': '1.6' },
     children: [],
     edges: [],
