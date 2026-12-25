@@ -202,7 +202,8 @@ export const roleNames = { entry: 'Entry', edge: 'Edge', apps: 'Apps', data: 'Da
 const boxId = (role: string) => `~box/${role}`;
 export const isBox = (id: string) => id.startsWith('~box/');
 // The box shows the first boxShown chips, the rest on request; a column
-// shows at most columnCap cards, the busiest, and a box for the rest.
+// shows at most columnCap cards, those with the most links, and a box for
+// the rest.
 const boxShown = 6;
 const columnCap = 8;
 export type BoxChip = { name: string; count: number; node_id: string };
@@ -213,9 +214,11 @@ export const boxFirst = (n: Node) => boxChips(n).slice(0, boxShown);
 // archFold readies an architecture view: unless showHidden, it leaves out
 // the plumbing links and the plumbing cards the server marks; it gathers
 // two or more outside services into one box, and a column's cards past the
-// cap, the least busy, into another, with chips in name order. The selected
-// node stays out of a box, and on the map. hidden counts the links and
-// cards left out and names their kinds.
+// cap, those with the fewest links, into another, with chips in name order
+// and the Internet last. Links rank cards rather than traffic, so the same
+// structure folds the same way on every poll and reload. The selected node
+// stays out of a box, and on the map. hidden counts the plumbing links and
+// cards, shown or not, and names their kinds.
 export function archFold(t: Topology, showHidden: boolean, selected?: string) {
   const all = t.edges ?? [];
   const plumbing = all.filter((e) => e.hidden?.length);
@@ -223,18 +226,18 @@ export function archFold(t: Topology, showHidden: boolean, selected?: string) {
   const keep = (n: Node) => !!selected && (n.node_id === selected || !!n.members?.includes(selected));
   let nodes = t.nodes ?? [];
   let edges = all;
+  const folded = nodes.filter((n) => !keep(n) && n.plumbing);
+  hidden.cards = folded.length;
+  if (folded.some((n) => n.category === 'exporter')) hidden.kinds.push('exporters');
   if (!showHidden) {
-    const before = nodes;
-    nodes = nodes.filter((n) => keep(n) || !n.plumbing);
-    hidden.cards = before.length - nodes.length;
-    if (before.some((n) => n.plumbing && n.category === 'exporter' && !nodes.includes(n))) hidden.kinds.push('exporters');
+    nodes = nodes.filter((n) => !folded.includes(n));
     const ids = new Set(nodes.map((n) => n.id));
     edges = all.filter((e) => !e.hidden?.length && ids.has(e.source) && ids.has(e.target));
   }
-  const traffic = new Map<string, number>();
-  for (const e of edges) for (const id of [e.source, e.target]) traffic.set(id, (traffic.get(id) ?? 0) + e.rate_bps);
-  const busy = (n: Node) => traffic.get(n.id) ?? 0;
-  const byName = (a: BoxChip, b: BoxChip) => a.name.localeCompare(b.name);
+  const degree = new Map<string, number>();
+  for (const e of all) for (const id of [e.source, e.target]) degree.set(id, (degree.get(id) ?? 0) + 1);
+  const links = (n: Node) => degree.get(n.id) ?? 0;
+  const byName = (a: BoxChip, b: BoxChip) => Number(a.name === 'Internet') - Number(b.name === 'Internet') || a.name.localeCompare(b.name);
   const boxes: Node[] = [];
   const into = new Map<string, string>();
   const gather = (role: (typeof roles)[number], ns: Node[], name: string, chips: BoxChip[]) => {
@@ -265,14 +268,16 @@ export function archFold(t: Topology, showHidden: boolean, selected?: string) {
     const chips = [...byOrg].map(([name, ns]) => ({
       name,
       count: ns.length,
-      node_id: [...ns].sort((a, b) => busy(b) - busy(a) || a.key.localeCompare(b.key))[0].node_id,
+      node_id: [...ns].sort((a, b) => links(b) - links(a) || a.key.localeCompare(b.key))[0].node_id,
     }));
     gather('external', ext, 'External services', chips);
   }
   for (const role of roles.filter((r) => r !== 'external')) {
     const column = nodes.filter((n) => n.role === role);
     if (column.length <= columnCap) continue;
-    const ranked = [...column].sort((a, b) => Number(keep(b)) - Number(keep(a)) || busy(b) - busy(a) || a.name.localeCompare(b.name));
+    const ranked = [...column].sort(
+      (a, b) => Number(keep(b)) - Number(keep(a)) || links(b) - links(a) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
+    );
     const rest = ranked.slice(columnCap - 1).filter((n) => !keep(n));
     gather(role, rest, 'More services', rest.map((n) => ({ name: n.name, count: 1, node_id: n.node_id })));
   }

@@ -436,6 +436,7 @@ export function ArchEdge({ id, data, markerEnd, ...pos }: EdgeProps<MapEdge>) {
       id={id}
       path={path}
       markerEnd={markerEnd}
+      interactionWidth={28}
       className={`flow-line arch ${e.status} ${e.hidden?.length ? 'plumbing' : ''} ${data!.focused ? 'focused' : ''}`}
     />
   );
