@@ -40,7 +40,8 @@ The user's Prometheus or VictoriaMetrics scrapes it; ArcFlow never talks to it.
   process to a stable workload name and group: Compose project and service,
   container name, systemd unit, Kubernetes owner, or executable; resolves
   peers on this host, loopback included, and Kubernetes pod and Service IPs
-  through a read-only watch, to workload keys.
+  through a read-only watch, to workload keys; lists the enabled systemd
+  timers and the services they start, once a minute.
 - **Port mappings** (`internal/exporter/ports`): reads Docker published ports
   and conntrack translations so a peer's `host:port` resolves to the right
   container; a mapped port replaces its `docker-proxy` listener.

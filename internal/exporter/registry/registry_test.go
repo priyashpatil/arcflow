@@ -159,6 +159,11 @@ func TestFilters(t *testing.T) {
 		`arcflow_exporter_filtered_total{collector="addresses",` + common + `} 1`,
 		`arcflow_listener{address="0.0.0.0",host="h1",netns="host",network="lab",port="80",proto="tcp",workload="systemd/h1/nginx.service"} 1`,
 	}, []string{"compose/shop/cache", "10.0.0.5", `port="443"`})
+
+	r.SetTriggers([]workload.Trigger{{Workload: "systemd/h1/backup.service", Timer: "backup.timer"}, {Workload: "systemd/h1/cache", Timer: "cache.timer"}})
+	expect(t, scrape(r), []string{
+		`arcflow_workload_trigger{host="h1",kind="timer",name="backup.timer",network="lab",workload="systemd/h1/backup.service"} 1`,
+	}, []string{"cache.timer"})
 }
 
 // A host with a vpn.service, a vpn container whose namespace an app

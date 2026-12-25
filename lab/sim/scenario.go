@@ -43,6 +43,8 @@ type Host struct {
 	Labels     map[string]string `yaml:"labels"` // target labels from service discovery
 	JoinAt     Duration          `yaml:"join_at"`
 	Workloads  []Workload        `yaml:"workloads"`
+	// Timers are the workload keys enabled systemd timers start.
+	Timers []string `yaml:"timers"`
 }
 
 // Workload is one service on a host.

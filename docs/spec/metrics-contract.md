@@ -24,6 +24,7 @@ arcflow_exporter_last_sample_timestamp_seconds                       gauge
 # host and workloads
 arcflow_host_address{interface, address, scope, prefix}              1
 arcflow_workload_info{workload, kind, group, role, name, image}      1
+arcflow_workload_trigger{workload, kind, name}                       1
 
 # TCP and UDP
 arcflow_listener{workload, proto, address, port, netns}              1
@@ -71,7 +72,10 @@ per exporter, so carrying it everywhere adds no series.
   v0.1.31.
 - **workload**: the workload key; see below.
 - **kind**: how the workload was identified: `compose`, `k8s`, `container`,
-  `systemd`, `process`.
+  `systemd`, `process`. On `arcflow_workload_trigger`, what starts the
+  workload on a schedule: `timer`, an enabled systemd timer, whose `name` is
+  the timer unit and whose `workload` is the service it starts. The series
+  stays while the timer is enabled, whether or not the service is running.
 - **group**: the application the workload belongs to: the
   `app.kubernetes.io/part-of` label on the pod or container, else the Compose
   project, else the Kubernetes namespace, else empty.
@@ -111,7 +115,8 @@ per exporter, so carrying it everywhere adds no series.
   public suffix plus one label) of the name this host last looked an
   outbound public peer up by, such as `amazonaws.com`; absent otherwise.
   Connections to one `peer` value split into a series per domain.
-- **name**: on `arcflow_peer_name`, a full name looked up for a peer and
+- **name**: on `arcflow_workload_trigger`, the trigger's own name, such as
+  `logrotate.timer`. On `arcflow_peer_name`, a full name looked up for a peer and
   domain, such as `s3.ap-south-1.amazonaws.com`; at most 100 per host, each
   kept for an hour after its last use.
 - **flow**: `sent` or `received`.
@@ -193,6 +198,8 @@ scaling.
   known. A port mapping replaces the `docker-proxy` listener on that port.
 - Unix sockets: the kernel's peer information; no byte counters exist, so
   these links show connection counts only.
+- Triggers: the `timers.target.wants` links in systemd's unit directories
+  under `--path.rootfs`, and each timer's `Unit=`, read once a minute.
 - Peer domains: systemd-resolved's Monitor, its cache and the results of
   later lookups, through `--collector.dns.socket`.
 - L7: eBPF, later.

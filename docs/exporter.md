@@ -229,6 +229,7 @@ never hidden this way. Workload keys are listed in the
 | `--web.config.file`             | none               | TLS and basic auth       |
 | `--docker.socket`               | Docker's socket    | empty: no container names|
 | `--path.procfs`                 | `/proc`            | procfs mount             |
+| `--path.rootfs`                 | PID 1's root       | read for systemd timers  |
 | `--sample.interval`             | `5s`               | how often to read        |
 | `--peer.public-addresses`       | off                | keep public peer IPs     |
 | `--peer.public-prefixes`        | off                | keep them as /24 or /48  |

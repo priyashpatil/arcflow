@@ -15,8 +15,9 @@ const (
 	ExporterFiltered      = "arcflow_exporter_filtered_total"
 	ExporterLastSample    = "arcflow_exporter_last_sample_timestamp_seconds"
 
-	HostAddress  = "arcflow_host_address"
-	WorkloadInfo = "arcflow_workload_info"
+	HostAddress     = "arcflow_host_address"
+	WorkloadInfo    = "arcflow_workload_info"
+	WorkloadTrigger = "arcflow_workload_trigger"
 
 	Listener        = "arcflow_listener"
 	Connections     = "arcflow_connections"
@@ -96,4 +97,7 @@ const (
 	KindContainer = "container"
 	KindSystemd   = "systemd"
 	KindProcess   = "process"
+
+	// TriggerTimer is a systemd timer that starts a workload on a schedule.
+	TriggerTimer = "timer"
 )

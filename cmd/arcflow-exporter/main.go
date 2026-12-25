@@ -37,6 +37,7 @@ func main() {
 		host        = flag.String("host", hostname, "the host label")
 		network     = flag.String("network", "default", "the network label")
 		procRoot    = flag.String("path.procfs", "/proc", "procfs mount point")
+		rootfs      = flag.String("path.rootfs", "", "the host's root directory, read for enabled systemd timers; empty is the root of PID 1 under --path.procfs")
 		docker      = flag.String("docker.socket", "/var/run/docker.sock", "Docker API socket; empty disables container names")
 		interval    = flag.Duration("sample.interval", 5*time.Second, "how often to read sockets")
 		publicPeers = flag.Bool("peer.public-addresses", false, "keep outbound public addresses instead of collapsing them to public")
@@ -116,7 +117,15 @@ func main() {
 	}
 	reg := registry.New(opt)
 	res := workload.New(*host, *procRoot, *docker)
+	if *rootfs == "" {
+		*rootfs = filepath.Join(*procRoot, "1/root")
+	}
+	var timersRead time.Time
 	sample := func() {
+		if time.Since(timersRead) >= time.Minute {
+			reg.SetTriggers(workload.Timers(*rootfs, *host))
+			timersRead = time.Now()
+		}
 		snap, err := collect.Sample(*procRoot, collectors, func(collector string, err error) {
 			reg.Error(collector)
 			slog.Debug("Collector failed in a namespace", "collector", collector, "err", err)

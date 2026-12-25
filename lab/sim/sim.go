@@ -8,8 +8,10 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,6 +162,12 @@ func (s *Sim) metrics(h *Host) *contract.Writer {
 		contract.LabelInterface: "lo", contract.LabelAddress: "127.0.0.1", contract.LabelScope: contract.ScopeHost,
 	}), 1)
 
+	for _, key := range h.Timers {
+		w.Add(contract.WorkloadTrigger, contract.Gauge, base(contract.Labels{
+			contract.LabelWorkload: key, contract.LabelKind: contract.TriggerTimer,
+			contract.LabelName: strings.TrimSuffix(path.Base(key), ".service") + ".timer",
+		}), 1)
+	}
 	for _, wl := range h.Workloads {
 		w.Add(contract.WorkloadInfo, contract.Gauge, base(contract.Labels{
 			contract.LabelWorkload: wl.Key, contract.LabelKind: wl.Kind, contract.LabelGroup: wl.Group,

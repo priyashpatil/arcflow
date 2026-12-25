@@ -141,6 +141,7 @@ type Registry struct {
 	sampled       time.Time              // end of the last Update
 	domains       map[string]time.Time   // domains on peers, last used
 	names         map[peerName]time.Time // names behind them, last used
+	triggers      []workload.Trigger     // published timers
 }
 
 // New returns an empty registry.
@@ -188,6 +189,15 @@ func (r *Registry) domainOf(peer string, ip netip.Addr, now time.Time) string {
 		r.names[n] = now
 	}
 	return d
+}
+
+// SetTriggers replaces the timers that start workloads, keeping those
+// the workload filters publish.
+func (r *Registry) SetTriggers(ts []workload.Trigger) {
+	ts = slices.DeleteFunc(slices.Clone(ts), func(t workload.Trigger) bool { return !r.opt.Filter.Workload(t.Workload) })
+	r.mu.Lock()
+	r.triggers = ts
+	r.mu.Unlock()
 }
 
 // Error counts a failure in collector.
@@ -937,7 +947,7 @@ var (
 
 // fixedSeries counts the series WriteTo always writes.
 func (r *Registry) fixedSeries() int {
-	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs) + len(r.names)
+	return 3 + len(healthCollectors) + len(filteredCollectors) + len(truncatedCollectors) + len(r.addrs) + len(r.names) + len(r.triggers)
 }
 
 // seriesOf counts the series a connection key writes: Unix sockets and UDP
@@ -1001,6 +1011,10 @@ func (r *Registry) render() *contract.Writer {
 		w.Add(contract.WorkloadInfo, contract.Gauge, base(
 			contract.LabelWorkload, wl.Key, contract.LabelKind, wl.Kind, contract.LabelGroup, wl.Group,
 			contract.LabelRole, wl.Role, contract.LabelName, wl.Name, contract.LabelImage, wl.Image), 1)
+	}
+	for _, t := range r.triggers {
+		w.Add(contract.WorkloadTrigger, contract.Gauge, base(
+			contract.LabelWorkload, t.Workload, contract.LabelKind, contract.TriggerTimer, contract.LabelName, t.Timer), 1)
 	}
 	for l := range r.listeners {
 		if r.dropped[l] {
